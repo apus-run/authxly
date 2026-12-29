@@ -1,10 +1,10 @@
 # Authxly 轻量接入与组合扩展规格
 
-> 评审稿 · 2026-12-29 · 基于 `main` 的 `5500e0d` 和当前工作区。本文的 P0、P1、P2 表示本轮改进优先级，与[主规格](../docs/SPEC.md)的历史里程碑分开。工作区已有实现不代表已发布。
+> 已验收 · 2026-12-29 · 根模块 `v0.1.1`，七个公开子模块各为 `v0.1.0`。本文的 P0、P1、P2 表示本轮改进优先级，与[主规格](../docs/SPEC.md)的历史里程碑分开。
 
 **目标**　宿主按业务场景引入最少的模块。只保护 API 的服务无需启动身份提供方。只签发机器令牌的服务无需模拟用户登录。只给令牌端点限流的宿主无需重写路由。
 
-**优先完成七个公开子模块的正式版本安装验收。** 本地预演已通过。完整 DPoP 令牌绑定、双引擎扩展对齐和新协议按实际业务需求另行评估。
+**七个公开子模块均已通过正式版本的独立安装验收。** 版本、提交、结果及上游依赖警告见[发布记录](../docs/RELEASE_CANDIDATE.md#53-正式版本安装验收)。完整 DPoP 令牌绑定、双引擎扩展对齐和新协议按实际业务需求另行评估。
 
 ## 1. 从四个项目取舍
 
@@ -38,19 +38,19 @@
 
 ## 3. 优先级与完成条件
 
-| 优先级 | 当前状态 | 验收条件与剩余工作 |
+| 优先级 | 验收状态 | 验收条件 |
 |---|---|---|
-| P0 能力声明 | 工作区已修正 | 只发布已接入的端点与授权类型。启用 DPoP 证明校验后，发现文档仍省略 `dpop_signing_alg_values_supported`，成功响应仍为 Bearer |
-| P0 独立安装 | 本地预演已通过，正式发布待验收 | 七个公开子模块使用可解析的依赖版本，无本地 `replace`。发布后从空项目逐个按真实版本安装并编译，执行机器授权示例。记录实际版本和结果 |
-| P1 机器授权 | 工作区已实现 | [最小示例](../examples/service_test.go)无需回调地址、用户会话、同意页或签名密钥。静态和动态机密客户端均能接入。缺少必要依赖时构造失败 |
+| P0 能力声明 | 已验证 | 只发布已接入的端点与授权类型。启用 DPoP 证明校验后，发现文档仍省略 `dpop_signing_alg_values_supported`，成功响应仍为 Bearer |
+| P0 独立安装 | 7/7 正式版本通过 | 七个公开子模块使用可解析的依赖版本，无本地 `replace`。发布后从空项目逐个按真实版本安装并编译，执行机器授权示例。记录实际版本和结果 |
+| P1 机器授权 | 已验证 | [最小示例](../examples/service_test.go)无需回调地址、用户会话、同意页或签名密钥。静态和动态机密客户端均能接入。缺少必要依赖时构造失败 |
 | P1 包装与配置 | 端点包装已合入，持续约束 | 复用现有 `Dependencies`，不增加必填字段。只包装 Token 时，登录、同意、回调及其他协议端点继续走原路由 |
-| P2 适配器维护 | 工作区已按职责拆分 | Fosite 保持同一个包和导入路径。多种授权流程复用客户端认证和表单解析。发现文档与令牌分派共用已启用的授权类型。双引擎基础流程继续通过相同契约测试 |
+| P2 适配器维护 | 已按职责拆分 | Fosite 保持同一个包和导入路径。多种授权流程复用客户端认证和表单解析。发现文档与令牌分派共用已启用的授权类型。双引擎基础流程继续通过相同契约测试 |
 
 ### 机器授权的 HTTP 契约
 
 - 宿主显式选择 `NewService`，返回 `http.Handler`。禁止根据空依赖把 `New` 自动降级为机器模式。自动降级会掩盖浏览器配置遗漏。
-- 静态机密客户端提供至少 32 字节密钥，或交给 `AuthenticateClient` 验证。动态目录必须同时提供 `LookupClient` 和 `AuthenticateClient`。公共客户端不能使用机器授权。
-- `GET /.well-known/oauth-authorization-server` 只列出 `client_credentials`。不注册 OIDC 发现、JWKS、UserInfo、授权或登录页面。只有配置 `ResourceAuth` 后，才注册并公布内省和撤销端点。
+- 静态机密客户端提供至少 32 字节密钥，或交给 `AuthenticateClient` 验证。动态目录必须同时提供 `LookupClient` 和 `AuthenticateClient`。公共客户端不能使用机器授权。`Ledger.SaveClient` 允许无浏览器和登出路由的机密客户端省略回调地址。该注册不能启动授权码流程。
+- `GET /.well-known/oauth-authorization-server` 只列出 `client_credentials`。不注册 OIDC 发现、JWKS、UserInfo、授权或登录页面。只有配置 `ResourceAuth` 后，才注册并公布内省和撤销端点。内省按请求上下文复核动态客户端。撤销时先认证客户端，事务内只解码存储记录并检查归属。
 - `POST /token` 使用 HTTP Basic 和不超过 16 KiB 的表单正文。成功返回访问令牌、类型、有效期和范围，响应禁止缓存，不签发 ID Token 或刷新令牌。
 
 | 失败条件 | 结果 |
@@ -78,7 +78,7 @@
 
 | 公开验收入口 | 验证什么 | 无法证明什么 |
 |---|---|---|
-| 宿主调用构造器和真实 HTTP 路由 | `TestServiceOnly`、`TestServiceRequirements`、`TestDynamicServiceClient` 验证最小接入。`TestCompare`、`TestSSOM14` 验证双引擎和会话。`TestP2RFCExtensionsFositeEndToEnd` 验证声明与实际响应 | 不能证明外部项目能独立安装，也不代表通过协议认证 |
+| 宿主调用构造器和真实 HTTP 路由 | `TestServiceOnly`、`TestServiceRequirements`、`TestDynamicServiceClient` 验证最小接入。`TestServiceUnknownCommit` 检查 503 和单次提交。`TestCompare`、`TestSSOM14` 验证双引擎和会话。`TestP2RFCExtensionsFositeEndToEnd` 验证声明与实际响应 | 不能证明外部项目能独立安装，也不代表通过协议认证 |
 | 仓库外的空 Go 项目 | [独立消费检查](../scripts/check_consumer.py)逐个编译已打包的适配器，运行 `Example_service`。发布后再使用真实版本复验 | 本地文件代理不能证明远端标签、公共代理或版本可用性 |
 
 从仓库根目录执行下列命令。只改文档时检查链接和契约描述即可。
@@ -87,6 +87,7 @@
 ./verify.sh --root-only
 AUTHXLY_PG=1 ./verify.sh
 python3 scripts/check_consumer.py
+GOPROXY=direct python3 scripts/check_consumer.py --version v0.1.0
 ```
 
 发布按根模块、存储模块、适配器的依赖顺序进行。外部安装验收按[发布说明 §5.2](../docs/RELEASE_CANDIDATE.md#52-子模块发布与验证)执行。历史设计与详细协议行为见[主规格](../docs/SPEC.md)。

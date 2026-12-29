@@ -97,3 +97,24 @@ python3 scripts/ablation.py
 3. 对外发版先发布根模块，再发布存储模块，最后发布依赖它们的适配器。子模块标签使用完整目录前缀，例如 `contrib/fosite/vX.Y.Z`。更新依赖时在对应模块目录用 `GOWORK=off go get 模块路径@已发布版本或提交` 并执行 `go mod tidy`，由 Go 生成版本和校验和。
 4. 发布后运行 `python3 scripts/check_consumer.py --version v0.1.0`。脚本在每个空项目中按正式版本执行 `go get`，核对最终选择的版本，编译并确认 `Example_service` 在 Fosite 项目中实际运行。
 5. 手动复跑时在空目录运行 `go mod init example.org/consumer`，用 `GOWORK=off go get github.com/apus-run/authxly/contrib/fosite@vX.Y.Z` 安装实际发布版本，再复制 `examples/service_test.go` 并运行 `GOWORK=off go test -v .`。正式版本应替换示意版本号。仓库内的文件代理验证不能替代这一步。
+
+### 5.3 正式版本安装验收
+
+2026-12-29 在 macOS arm64 完成。每个模块使用单独的空 Go 项目，关闭工作区，不复制仓库的 `go.mod`、`go.sum` 或本地替换。使用 `GOPROXY=direct` 从 Git 源解析版本，允许 Go 复用已下载的依赖。下表不保证第三方模块代理的同步时间。
+
+| 模块 | 正式版本 | 标签对应提交 | 外部项目结果 |
+|---|---|---|---|
+| `github.com/apus-run/authxly` | `v0.1.1` | [41360c7](https://github.com/apus-run/authxly/commit/41360c7e481bf94fadbb44f8be9434b118cef7b9) | Go 1.25.8 编译根包与 `resource`，无第三方依赖 |
+| `storage/db` | `v0.1.0` | [e4a54d2](https://github.com/apus-run/authxly/commit/e4a54d2910923aa6cb5b1530e87384fbef742a46) | 安装、编译通过 |
+| `storage/rdb` | `v0.1.0` | `e4a54d2` | 安装、编译通过 |
+| `contrib/authnly` | `v0.1.0` | [06cd74a](https://github.com/apus-run/authxly/commit/06cd74a6b82dd43a6552d6e7fad2e72be211cda1) | 安装、编译通过 |
+| `contrib/authzly` | `v0.1.0` | `06cd74a` | 安装、编译通过 |
+| `contrib/fosite` | `v0.1.0` | `06cd74a` | 安装、编译及 `Example_service` 通过，返回 200 和 `Cache-Control: no-store` |
+| `contrib/oidcclient` | `v0.1.0` | `06cd74a` | 安装、编译通过 |
+| `contrib/zitadel` | `v0.1.0` | `06cd74a` | 安装、编译通过 |
+
+七个子模块使用 Go 1.27.5 验收。运行 `GOPROXY=direct python3 scripts/check_consumer.py --version v0.1.0` 时，脚本逐个执行 `go get`、`go test -mod=readonly` 和版本核对。另行比对远端标签、下载来源提交和各模块顶层 Go 源文件，八个版本均匹配。七个子模块的完整模块图均可解析。
+
+**已知警告**　Go 在安装 Fosite 时提示 `github.com/dgraph-io/ristretto v1.0.0` 已撤回。`go mod why -m github.com/dgraph-io/ristretto` 显示该依赖由 `github.com/ory/fosite v0.49.0` 引入。[上游撤回说明](https://github.com/dgraph-io/ristretto/blob/v1.0.1/go.mod)指出版本兼容性问题，`v1.0.1` 也已撤回。本次保留上游依赖选择，未给消费方添加 `replace`。升级时需复验 Fosite 的兼容性。
+
+**其他验证**　根模块验证和全量 `AUTHXLY_PG=1 ./verify.sh` 通过，包括静态检查、竞态检测、双引擎流程和 PostgreSQL 主备测试。Fosite 的 `standalone` 模式也通过。四项定向消融在隔离的 Go overlay 中复现了错误的 DPoP 声明、漏注册机器授权、提交结果未知时误报 400，以及撤销时重复访问目录，对应测试均失败，原实现通过。
