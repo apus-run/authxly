@@ -65,12 +65,12 @@ mux.Handle("/", ax.Wrap(h, accessLog))
 go get github.com/apus-run/authxly@v0.1.1
 
 # 按需选择提供方或上游登录
-go get github.com/apus-run/authxly/contrib/fosite@v0.1.0
+go get github.com/apus-run/authxly/contrib/fosite@v0.1.1
 go get github.com/apus-run/authxly/contrib/zitadel@v0.1.0
 go get github.com/apus-run/authxly/contrib/oidcclient@v0.1.0
 ```
 
-[各模块的 Go 版本、发布顺序与仓库外验收](docs/RELEASE_CANDIDATE.md)列出了其余存储和宿主适配器。设计取舍与后续范围见[轻量接入规格](tasks/spec-authxly-kiss.md)。
+[正式版本表](docs/RELEASE_CANDIDATE.md#53-正式版本安装验收)列出了各模块的独立版本和验收结果。设计取舍与后续范围见[轻量接入规格](tasks/spec-authxly-kiss.md)。
 
 **DPoP 仅支持令牌端点的证明校验与防重放**。`RequireDPoP` 要求请求携带有效证明。签发的访问令牌仍是 Bearer，访问令牌和刷新令牌都未绑定证明密钥，资源端也不执行 DPoP 校验。因此不会在发现文档中宣告 `dpop_signing_alg_values_supported`。需要端到端发送方约束的场景不能仅依靠此开关。参见 [RFC 9449 §5](https://www.rfc-editor.org/rfc/rfc9449.html#section-5)。
 
@@ -116,8 +116,8 @@ AUTHXLY_PG=1 ./verify.sh
 python3 scripts/check_consumer.py
 # 也可以只验证指定模块
 python3 scripts/check_consumer.py contrib/fosite storage/rdb
-# 验收正式发布版本，在空项目执行 go get 并运行示例
-python3 scripts/check_consumer.py --version v0.1.0
+# 按正式版本表逐个安装并验证。只验收 Fosite 时在末尾加 contrib/fosite
+python3 scripts/check_consumer.py --released
 
 # 运行安全防线消融验证（逐项破坏核心防线并断言回归测试必红）
 python3 scripts/ablation.py

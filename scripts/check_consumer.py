@@ -3,18 +3,33 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import zipfile
 
 root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--version", help="install a published version with go get instead of previewing local files")
+source = parser.add_mutually_exclusive_group()
+source.add_argument("--released", action="store_true", help="use each module's version from the release table")
+source.add_argument("--version", help="override the version for all selected modules")
 parser.add_argument("modules", nargs="*", help="submodules relative to the repo root (default: all)")
 args = parser.parse_args()
 modules = sorted(root.glob("contrib/*/go.mod")) + sorted(root.glob("storage/*/go.mod"))
 if args.modules:
     modules = [root / name / "go.mod" for name in args.modules]
+
+# Only release mode depends on the version table. Fail before installing
+# anything if a selected module has no unambiguous release.
+releases = {}
+if args.released:
+    report = (root / "docs/RELEASE_CANDIDATE.md").read_text(encoding="utf-8")
+    for mod in modules:
+        path = mod.parent.relative_to(root).as_posix()
+        versions = re.findall(rf"^\| *`{re.escape(path)}` *\| *`(v\d+\.\d+\.\d+)` *\|", report, re.M)
+        if len(versions) != 1:
+            parser.error(f"expected one release for {path} in docs/RELEASE_CANDIDATE.md")
+        releases[mod] = versions[0]
 
 settings = json.loads(subprocess.check_output(
     [os.environ.get("GO_BIN", "go"), "env", "-json", "GOMODCACHE", "GOROOT"],
@@ -51,7 +66,8 @@ for mod in modules:
         work = Path(tmp)
         env = base.copy()
         subprocess.run([go, "mod", "init", "example.org/consumer"], cwd=work, env=env, check=True)
-        version = args.version
+        version = releases[mod] if args.released else args.version
+        mode = "-mod=readonly" if version else "-mod=mod"
         if version:
             subprocess.run([go, "get", f"{name}@{version}"], cwd=work, env=env, check=True)
         else:
@@ -60,7 +76,6 @@ for mod in modules:
         service = name.endswith("/contrib/fosite")
         if service:
             (work / "service_test.go").write_bytes((root / "examples/service_test.go").read_bytes())
-        mode = "-mod=readonly" if args.version else "-mod=mod"
         result = subprocess.run([go, "test", mode, "-count=1", "-v", "."],
                                 cwd=work, env=env, text=True, stdout=subprocess.PIPE)
         if result.returncode:

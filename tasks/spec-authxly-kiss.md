@@ -1,6 +1,6 @@
 # Authxly 轻量接入与组合扩展规格
 
-> 已验收 · 2026-12-29 · 根模块 `v0.1.1`，七个公开子模块各为 `v0.1.0`。本文的 P0、P1、P2 表示本轮改进优先级，与[主规格](../docs/SPEC.md)的历史里程碑分开。
+> 已验收 · 2026-12-29 · 各模块独立发版。本文的 P0、P1、P2 表示本轮改进优先级，与[主规格](../docs/SPEC.md)的历史里程碑分开。
 
 **目标**　宿主按业务场景引入最少的模块。只保护 API 的服务无需启动身份提供方。只签发机器令牌的服务无需模拟用户登录。只给令牌端点限流的宿主无需重写路由。
 
@@ -79,7 +79,7 @@
 | 公开验收入口 | 验证什么 | 无法证明什么 |
 |---|---|---|
 | 宿主调用构造器和真实 HTTP 路由 | `TestServiceOnly`、`TestServiceRequirements`、`TestDynamicServiceClient` 验证最小接入。`TestServiceUnknownCommit` 检查 503 和单次提交。`TestCompare`、`TestSSOM14` 验证双引擎和会话。`TestP2RFCExtensionsFositeEndToEnd` 验证声明与实际响应 | 不能证明外部项目能独立安装，也不代表通过协议认证 |
-| 仓库外的空 Go 项目 | [独立消费检查](../scripts/check_consumer.py)逐个编译已打包的适配器，运行 `Example_service`。发布后再使用真实版本复验 | 本地文件代理不能证明远端标签、公共代理或版本可用性 |
+| 仓库外的空 Go 项目 | [独立消费检查](../scripts/check_consumer.py)逐个编译已打包的适配器，运行 `Example_service`。发布后按正式版本表复验 | 本地文件代理不能证明远端标签、公共代理或版本可用性 |
 
 从仓库根目录执行下列命令。只改文档时检查链接和契约描述即可。
 
@@ -87,7 +87,7 @@
 ./verify.sh --root-only
 AUTHXLY_PG=1 ./verify.sh
 python3 scripts/check_consumer.py
-GOPROXY=direct python3 scripts/check_consumer.py --version v0.1.0
+GOPROXY=direct python3 scripts/check_consumer.py --released
 ```
 
 发布按根模块、存储模块、适配器的依赖顺序进行。外部安装验收按[发布说明 §5.2](../docs/RELEASE_CANDIDATE.md#52-子模块发布与验证)执行。历史设计与详细协议行为见[主规格](../docs/SPEC.md)。

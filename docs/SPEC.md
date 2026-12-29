@@ -688,42 +688,15 @@ B 重复 A 的回调和兑换步骤。B 不接收 A 的令牌。SSO 的验收是
 
 ### 5.1 外部消费方
 
-以下代码来自已编译的 examples/mount.go。池由宿主打开并关闭，部署时显式执行 postgres.New(db).Migrate(ctx)。本示例使用 issuer 作为命名空间，跨租户必须使用可信配置的唯一空间 ID。不要在请求过程中切换数据库 search_path。静态 Config 要求固定 HTTPS origin、Audience、32 字节以上独立高熵协议密钥与客户端密钥、至少 2048 位 PKCS#1 DER RSA 私钥，禁止记录配置。
+从 [README 安装示例](../README.md#安装与能力范围)选择所需模块。各模块独立发布，版本以[正式版本表](RELEASE_CANDIDATE.md#53-正式版本安装验收)为准。运行 `python3 scripts/check_consumer.py --released contrib/fosite` 可在独立项目中验证当前 Fosite 补丁版本和机器授权示例。
 
-```go
-// Package consumer demonstrates host assembly. Run migrations separately.
-package consumer
-
-import (
-	"database/sql"
-	ax "github.com/apus-run/authxly"
-	opimpl "github.com/apus-run/authxly/contrib/fosite"
-	"github.com/apus-run/authxly/storage/postgres"
-	"html/template"
-	"net/http"
-)
-
-var _ ax.Store = (*postgres.Store)(nil)
-
-func Mount(mux *http.ServeMux, db *sql.DB, c opimpl.Config, login ax.Current, status ax.SessionStatus, policy ax.Policy) error {
-	page := template.Must(template.New("consent").Parse(`<p>{{.Subject}} · {{.ClientID}}</p>{{range .Scopes}}<p>{{.}}</p>{{end}}<form method="post" action="/approve"><input type="hidden" name="id" value="{{.ID}}"><input type="hidden" name="csrf" value="{{.CSRF}}"><button>同意</button></form>`))
-	op, e := opimpl.New(c, ax.Dependencies{Store: ax.Namespace(postgres.New(db), c.Issuer), Login: login, Status: status, Policy: policy, Consent: func(w http.ResponseWriter, r *http.Request, v ax.Consent) {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; form-action 'self'")
-		_ = page.Execute(w, v)
-	}})
-	if e != nil {
-		return e
-	}
-	mux.Handle("/", op)
-	return nil
-}
-
-```
+- 纯机器授权参考 [examples/service_test.go](../examples/service_test.go)。使用 `fosite.NewService`，调用方管理机密客户端和授权策略。
+- 浏览器授权参考 [examples/mount.go](../examples/mount.go)。宿主负责连接池与部署时迁移，使用 `storage/db` 接入关系型存储。静态配置使用固定 HTTPS origin、受众、独立高熵协议密钥和签名密钥，禁止记录配置。
+- 示例以 issuer 划分命名空间。多租户部署还需用可信的租户标识隔离存储。
 
 ### 5.2 独立替换
 
-- 切至 bbolt 时宿主以 bbolt.Open 打开本地数据库，用 storage/bbolt.New(db) 替换 postgres.New(db)，保留命名空间。测试 TestBoltFlow 运行同一 runFlow。无须更改 Provider 内部代码。
+- 需要不同后端时，按宿主环境选用 `storage/db` 或 `storage/rdb`，在装配时注入 `Store`，保留命名空间。
 - 选用 ZITADEL 见 §1.2。自行实现时按需导入根包和存储包。以自己的 http.Handler 消费 Dependencies；若复用 Ledger，必须先验证协议请求，再调用 Approve 或 Publish。Core 本身不会自动暴露 OAuth 端点。
 - 使用 CurrentFunc、StatusFunc、PolicyFunc 适配已有函数。WithSession 在 Policy 之前检查登录状态，Wrap 的参数顺序由最外到最内。Consent 只展示可信输入，POST /approve 只传 id 与 csrf。
 - 登录源与策略从宿主传入。固定范围、回调、主体、会话和有效期不可通过外部包装扩大。改变存储语义的包装器要覆盖 BeginTx 与 Tx 内部 CRUD。Namespace 是可执行示例。
@@ -1269,7 +1242,7 @@ authxly/                       # 根模块（零外部依赖）：Core、冻结�
 - **验收**。`AUTHXLY_PG=1 ./verify.sh` 通过全部模块的静态检查、竞态测试、PostgreSQL 主备及共享存储测试。七个公开子模块各自通过外部消费检查，Fosite 额外运行 `Example_service`。临时覆盖测试确认误报 DPoP、丢失机器授权元数据、漏注册 `client_credentials` 都会触发测试失败。
 
 - **独立机器授权**。`contrib/fosite/service.go` 增加 `NewService(Config, Dependencies) (http.Handler, error)`。强制机密客户端、存储和机器策略，支持动态客户端。仅发布 `/.well-known/oauth-authorization-server`，不挂载浏览器和 OIDC 路由。可选 `ResourceAuth` 同时控制内省与撤销。原有 `New` 保留完整依赖校验。
-- **可独立消费**。公开子模块固定到已推送的依赖版本，移除本地替换。使用 `python3 scripts/check_consumer.py` 从仓库外复跑，发布顺序见 `docs/RELEASE_CANDIDATE.md` §5.2。
+- **可独立消费**。公开子模块固定到已推送的依赖版本，移除本地替换。本地预演与正式版本复验见[发布步骤](RELEASE_CANDIDATE.md#52-子模块发布与验证)。
 - **适配器职责**。`provider.go` 负责浏览器模式装配，`oauth.go` 注册共享端点，`client.go` 处理客户端，`token.go` 分派授权类型。各授权流程与登出在同包独立文件中实现。根模块及冻结接口不增加依赖或方法。
 
 - **按端点包装与授权生命周期**。根包增加 `EndpointMiddleware`，复用两个引擎已有的 `Decorate` 与路径分派。三个 Provider 接口及 `Store`、`Tx` 方法集不变。可执行示例见 `ExampleEndpointMiddleware`。

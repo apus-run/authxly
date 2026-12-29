@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/apus-run/authxly v0.1.1
-	github.com/apus-run/authxly/contrib/fosite v0.1.0
+	github.com/apus-run/authxly/contrib/fosite v0.1.1
 	github.com/apus-run/authxly/storage/db v0.1.0
 	github.com/apus-run/gala/components/db v0.21.3
 )

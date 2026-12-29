@@ -1,6 +1,6 @@
 # Authxly 发布与验收记录
 
-> 本轮版本为根模块 `v0.1.1` 与七个公开子模块各自的 `v0.1.0`。根模块和子模块分别打标签。
+> 根模块和子模块分别打标签。[正式版本表](#53-正式版本安装验收)记录各模块当前验收版本，供 `check_consumer.py --released` 读取。
 
 **基线版本**：v0.1.0 RC（覆盖 P0 M1.1–M1.7.1 + P1 M2.1–M2.5 + P2 M3–M7 + RFC 8628/8693/9126/9449/9101，基于 `docs/SPEC.md`） · **日期**：2026-12-28 · **目标运行时**：Go 1.27.5（根模块兼容 Go 1.25+ 且零外部依赖）
 
@@ -92,11 +92,11 @@ python3 scripts/ablation.py
 
 ### 5.2 子模块发布与验证
 
-1. `storage/db`、`storage/rdb` 和 `contrib/` 下五个模块对外发布。它们的 `go.mod` 均固定根模块 `v0.1.1`，Fosite 测试依赖 `storage/db v0.1.0`。发布模块禁止本地 `replace` 和占位依赖。仅 `examples` 与 `internal/providercheck` 保留本地替换，验证当前工作树内的组合。
+1. `storage/db`、`storage/rdb` 和 `contrib/` 下五个模块对外发布。它们的 `go.mod` 引用根模块的正式版本，Fosite 测试另依赖 `storage/db`。发布模块禁止本地 `replace` 和占位依赖。仅 `examples` 与 `internal/providercheck` 保留本地替换，验证当前工作树内的组合。
 2. 在已运行 `./verify.sh` 的机器上执行 `python3 scripts/check_consumer.py`。脚本用临时文件代理打包每个子模块，在仓库外独立加载并编译，执行 Fosite 机器授权示例。消费项目不使用 `replace`，依赖来自本机 Go 下载缓存。临时预览版本不会上传，也不代表远端已发布。
 3. 对外发版先发布根模块，再发布存储模块，最后发布依赖它们的适配器。子模块标签使用完整目录前缀，例如 `contrib/fosite/vX.Y.Z`。更新依赖时在对应模块目录用 `GOWORK=off go get 模块路径@已发布版本或提交` 并执行 `go mod tidy`，由 Go 生成版本和校验和。
-4. 发布后运行 `python3 scripts/check_consumer.py --version v0.1.0`。脚本在每个空项目中按正式版本执行 `go get`，核对最终选择的版本，编译并确认 `Example_service` 在 Fosite 项目中实际运行。
-5. 手动复跑时在空目录运行 `go mod init example.org/consumer`，用 `GOWORK=off go get github.com/apus-run/authxly/contrib/fosite@vX.Y.Z` 安装实际发布版本，再复制 `examples/service_test.go` 并运行 `GOWORK=off go test -v .`。正式版本应替换示意版本号。仓库内的文件代理验证不能替代这一步。
+4. 发布后更新 §5.3 中对应模块的版本、提交和验收结果，同步 [README 安装示例](../README.md#安装与能力范围)与使用该模块的仓库内项目。脚本直接读取表中前两列。每个子模块保留一行，缺失或重复时检查失败。
+5. 运行 `GOPROXY=direct python3 scripts/check_consumer.py --released` 验证全部子模块。只验证 Fosite 时追加 `contrib/fosite`。需要复查特定历史版本时，改用 `--version vX.Y.Z contrib/fosite`。不传版本选项时仅预演本地源码。
 
 ### 5.3 正式版本安装验收
 
@@ -109,11 +109,13 @@ python3 scripts/ablation.py
 | `storage/rdb` | `v0.1.0` | `e4a54d2` | 安装、编译通过 |
 | `contrib/authnly` | `v0.1.0` | [06cd74a](https://github.com/apus-run/authxly/commit/06cd74a6b82dd43a6552d6e7fad2e72be211cda1) | 安装、编译通过 |
 | `contrib/authzly` | `v0.1.0` | `06cd74a` | 安装、编译通过 |
-| `contrib/fosite` | `v0.1.0` | `06cd74a` | 安装、编译及 `Example_service` 通过，返回 200 和 `Cache-Control: no-store` |
+| `contrib/fosite` | `v0.1.1` | [cc51870](https://github.com/apus-run/authxly/commit/cc51870c1433787f1aeec3f781369283309a09f3) | 安装、编译及 `Example_service` 通过，返回 200 和 `Cache-Control: no-store` |
 | `contrib/oidcclient` | `v0.1.0` | `06cd74a` | 安装、编译通过 |
 | `contrib/zitadel` | `v0.1.0` | `06cd74a` | 安装、编译通过 |
 
-七个子模块使用 Go 1.27.5 验收。运行 `GOPROXY=direct python3 scripts/check_consumer.py --version v0.1.0` 时，脚本逐个执行 `go get`、`go test -mod=readonly` 和版本核对。另行比对远端标签、下载来源提交和各模块顶层 Go 源文件，八个版本均匹配。七个子模块的完整模块图均可解析。
+七个子模块使用 Go 1.27.5 验收。脚本在空项目中逐个执行 `go get`、`go test -mod=readonly` 和版本核对，并确认 Fosite 的 `Example_service` 实际运行。
+
+**Fosite 补丁验收**　与此前的 `contrib/fosite/v0.1.0` 相比，独立项目选中的 378 个模块中，只有 Fosite 自身和 `gorm.io/driver/mysql` 的版本变化。该驱动从 `v1.6.0` 升到 `v1.6.1`，`go mod verify` 通过。根模块和其他六个子模块未重新发布。
 
 **已知警告**　Go 在安装 Fosite 时提示 `github.com/dgraph-io/ristretto v1.0.0` 已撤回。`go mod why -m github.com/dgraph-io/ristretto` 显示该依赖由 `github.com/ory/fosite v0.49.0` 引入。[上游撤回说明](https://github.com/dgraph-io/ristretto/blob/v1.0.1/go.mod)指出版本兼容性问题，`v1.0.1` 也已撤回。本次保留上游依赖选择，未给消费方添加 `replace`。升级时需复验 Fosite 的兼容性。
 
