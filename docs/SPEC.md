@@ -44,8 +44,8 @@
 
 - **客户端登记**　Fosite 静态 ID 必须唯一，范围非空。机密客户端使用至少 32 字节的密钥。仅机器模式可省略静态密钥并委托 `AuthenticateClient`。公共客户端不配置密钥。浏览器请求必须匹配注册回调，公共客户端额外支持 IP 回环和私有 URI 方案，动态端口例外见 [`MatchRedirectURI`](../client.go)。
 - **动态目录**　Fosite 先调用 `LookupClient`，未找到时才回退静态注册。已命中但停用或受众不匹配时拒绝。元数据不携带密钥，机密客户端应配对 `AuthenticateClient`。可直接传 `Ledger.LookupClient` 与 `Ledger.VerifyClientSecret`。使用 `SaveClientSecrets` 替换整组已哈希凭据，重叠轮换时保留尚未到期的旧凭据。
-- **版本与撤权**　`SaveClient` 新建时版本为空，更新时必须提交读到的版本，冲突返回 `ErrConflict`。每次成功保存都会更新 Ledger 版本。无浏览器和登出地址的机密客户端可以不登记回调，此时不能开始授权码交互。外部目录与 Ledger 的版本更新由宿主协调。
-- **宿主会话**　`Identity` 提供稳定的 `Subject`、精确的 `SessionRef` 和实际 `AuthTime`。强制重新认证还要设置 `ReauthenticatedFor` 为本次交互 ID。可用 [Authnly 适配器](../contrib/authnly/adapter.go)或自有实现。Authnly 适配器的 `Active` 和 `EndSession` 需要 `Refs`，多实例须能解析同一会话引用。
+- **版本与撤权**　`SaveClient` 新建时版本为空，更新时必须提交读到的版本，冲突返回 `ErrConflict`。每次成功保存都会更新 Ledger 版本，即使登记内容相同。无浏览器和登出地址的机密客户端可以不登记回调，此时不能开始授权码交互。外部目录与 Ledger 的版本更新由宿主协调。
+- **宿主会话**　`Login.Current` 用 `ErrDenied` 或 `http.ErrNoCookie` 表示未登录，其他错误按依赖故障处理。`Identity` 提供稳定的 `Subject`、精确的 `SessionRef` 和实际 `AuthTime`。强制重新认证还要设置 `ReauthenticatedFor` 为本次交互 ID。可用 [Authnly 适配器](../contrib/authnly/adapter.go)或自有实现。Authnly 适配器的 `Active` 和 `EndSession` 需要 `Refs`，多实例须能解析同一会话引用。
 - **授权判断**　`Dependencies.Bound` 先检查会话，再按主体、客户端、受众、范围检查策略。`AllOf` 要求所有策略通过，空集合拒绝。`false, nil` 表示拒绝，非空错误表示调用失败。可接入 [Authzly](../contrib/authzly/adapter.go)。机器授权单独使用 `AllowService`。
 
 ## 4. HTTP 与交互
@@ -70,7 +70,7 @@
 2. 未登录或需要重新认证时，配置了 `BeginLogin` 就保存一次性交互并交给宿主。未配置则返回 401。宿主登录成功后通过 `/authorize/resume?id=…` 恢复，使用服务端保存的原请求。浏览器绑定 Cookie `__Host-ax_bind` 启用 Secure、HttpOnly 和 SameSite=Lax，与宿主登录 Cookie 分离。
 3. `prompt=login` 或 `max_age=0` 要求本次交互的重新认证证明。`prompt=none` 不展示页面，按登录状态、策略和已记住的同意决定是否签发。`prompt=consent` 要求显式确认。
 4. 宿主从 `Consent` 渲染页面。批准时同源 POST 一次性 `id`、`csrf`，拒绝时再传 `decision=deny`。交互式批准 `offline_access` 还需启用刷新并传 `offline_access=approve`。拒绝时不能带离线或记忆选项。参见[页面示例](../examples/hostui.go)，离线同意控件由宿主补充。
-5. 登录恢复沿用原登录请求的开始时间。`Ledger.CompleteLogin` 保留兼容参数 `at`，实际以登录记录为准。待确认项在批准或拒绝时一次性消费。已退出会话和失效的主体、客户端版本不能继续批准。
+5. 登录恢复沿用原登录请求的开始时间。`Ledger.CompleteLogin` 保留兼容参数 `at`，实际以登录记录为准。待确认项在批准或拒绝时一次性消费。已退出会话和失效主体不能继续批准。展示同意页后若 Ledger 中的客户端版本变化，原请求不能签发授权码，RP 须重新发起授权。
 6. RP 校验回调的 `state`，以原回调地址和 `code_verifier` 兑换授权码。机密客户端使用 HTTP Basic，公共客户端用 `client_id`。协议校验后再次使用有效期内已消费的授权码会触发授权撤销。
 
 ### 4.3 上游登录与资源访问
@@ -159,9 +159,13 @@ Fosite 的令牌、设备授权和 PAR 入口只读取不超过 16 KiB 的 `appl
 | 强制要求的证明缺失、证明非法或重放 | 400 `invalid_dpop_proof` |
 | 机器授权依赖故障或令牌提交结果未知 | 503 `temporarily_unavailable`，不返回凭据 |
 
+**浏览器流程的依赖故障**　登录、会话检查或策略调用失败时，已验证回调地址的授权请求携带原 `state` 返回协议错误，不签发授权码。Fosite 使用 `temporarily_unavailable`，ZITADEL 使用 `server_error`。退出页和退出确认在登录服务故障时返回 503。ZITADEL 的登录和同意页面由宿主处理，宿主须区分拒绝与服务故障，避免向客户端输出原始错误。
+
+授权码兑换时，宿主提供的 `AuthenticateClient`、会话检查、策略或签名密钥读取发生服务故障均返回 503，不交付令牌。ZITADEL 适配器在 `Publish` 前读取签名密钥，仅在本次请求复用。上述提交前故障恢复后，仍有效的原授权码可继续兑换。原生签名和网络交付仍可能在提交后失败，不能仅凭 HTTP 状态判断授权码是否已消费。
+
 **提交失败不等于回滚。** `Update` 将提交错误与 `ErrCommitUnknown` 合并。调用方优先用 `errors.Is` 判断这一条件，不交付凭据、不自动重放签发。`Ledger.Committed` 可按记录种类和内部引用核对当前记录是否存在。查不到可能源于过期、撤销或清理，不能据此证明先前事务未提交。
 
-Fosite 在发布授权码兑换结果前构建响应，事务成功后才写给客户端。事务不包含网络交付、宿主策略变更或外部副作用。只有能确定已回滚时，才可按协议条件重新尝试。
+Fosite 在发布授权码兑换结果前构建响应，事务成功后才写给客户端。事务不包含网络交付、宿主策略变更或外部副作用。只有能确定未提交时，才可按协议条件重新尝试。
 
 ## 9. 撤权与退出
 
@@ -184,10 +188,12 @@ Fosite 的[后通道退出](../contrib/fosite/logout.go)由宿主驱动投递。
 
 | 调用 | 处理规则 |
 |---|---|
-| [`DrainEvents` 或 `DeliverEvents`](../recovery.go) | 前者显式指定 issuer，后者用 Ledger 的 issuer 补充空值。事件至少一次投递，失败项保留在队首。按 `Event.ID` 去重，`UpdateOnce` 仅覆盖同一存储内的事务副作用 |
+| [`DrainEvents` 或 `DeliverEvents`](../recovery.go) | 前者显式指定 issuer，后者用 Ledger 的 issuer 补充空值。事件至少一次投递，回调返回错误时释放租约，失败项保留在队首 |
 | `RetryLogouts` | 批量重试结束宿主会话。失败项移到队尾，本轮返回错误。它与事件队列使用 30 秒租约，回调上下文超时为 25 秒 |
 | [`DeliverLogoutJobs`](../backchannel.go) | 独立投递 RP 后通道通知。失败保留 `EventID` 并重新排队。检查报告中的失败数，允许重复投递 |
 | `Cleanup` | 每个过期队列按上限清理。记录到期即失效，物理删除可能滞后 |
+
+若消费者写入业务数据后、确认投递前退出，持久化队列会在租约到期后按原 `Event.ID` 重投，再处理后续事件。用 `UpdateOnce` 将去重记录和业务写入放进同一存储事务。外部服务调用仍需独立保证幂等。
 
 `ReadyHandler` 检查存储可读性和宿主追加的检查。需要防止旧备份回滚时，在停止写入后用 `Checkpoint` 推进检查点，在备份之外保存预期值，恢复时用 `Ready` 比对。不要在启动时自动重建检查点。保留撤销状态和仍需验证的公钥。
 

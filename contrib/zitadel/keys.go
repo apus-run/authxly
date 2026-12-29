@@ -9,6 +9,7 @@ import (
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/internal/check"
 	jose "github.com/go-jose/go-jose/v4"
+	"github.com/zitadel/oidc/v3/pkg/oidc"
 	"github.com/zitadel/oidc/v3/pkg/op"
 )
 
@@ -105,4 +106,24 @@ func (s keySetStorage) KeySet(c context.Context) ([]op.Key, error) {
 		out = append(out, dynamicKey{pub: p})
 	}
 	return out, nil
+}
+
+// The native OP may serialize storage errors. Keep backend details private.
+func (s *Storage) KeySet(ctx context.Context) ([]op.Key, error) {
+	keys, err := s.Storage.KeySet(ctx)
+	if err != nil {
+		return nil, oidc.ErrServerError()
+	}
+	return keys, nil
+}
+
+func (s *Storage) SigningKey(ctx context.Context) (op.SigningKey, error) {
+	if state := endpoint(ctx); state != nil && state.signingKey != nil {
+		return state.signingKey, nil
+	}
+	key, err := s.Storage.SigningKey(ctx)
+	if err != nil || check.Nil(key) {
+		return nil, oidc.ErrServerError()
+	}
+	return key, nil
 }

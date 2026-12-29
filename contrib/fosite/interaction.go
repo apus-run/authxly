@@ -12,6 +12,11 @@ import (
 	"github.com/apus-run/authxly/internal/ssohttp"
 )
 
+// An absent login may start an interaction. An unavailable identity source must not.
+func loginUnavailable(err error) bool {
+	return err != nil && !errors.Is(err, ax.ErrDenied) && !errors.Is(err, http.ErrNoCookie)
+}
+
 func interaction(mux *http.ServeMux, db ax.Ledger, h Dependencies, c Config) {
 	mux.HandleFunc("GET "+authorizePath, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -108,6 +113,10 @@ func interaction(mux *http.ServeMux, db ax.Ledger, h Dependencies, c Config) {
 		}
 		browserHash := ssohttp.EnsureBrowserCookie(w, r)
 		id, err := h.Login.Current(r)
+		if loginUnavailable(err) {
+			ssohttp.RedirectError(w, r, q.Get("redirect_uri"), "temporarily_unavailable", q.Get("state"), c.Issuer)
+			return
+		}
 		authenticated := err == nil && id.SatisfiesAuth("", force, maxAge, time.Now())
 
 		if none {
@@ -205,6 +214,10 @@ func interaction(mux *http.ServeMux, db ax.Ledger, h Dependencies, c Config) {
 			return
 		}
 		id, err := h.Login.Current(r)
+		if loginUnavailable(err) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		if err != nil || !id.SatisfiesAuth(handle, st.Force, st.MaxAge, time.Now()) {
 			w.WriteHeader(401)
 			return
@@ -261,6 +274,10 @@ func interaction(mux *http.ServeMux, db ax.Ledger, h Dependencies, c Config) {
 	mux.HandleFunc("POST /approve", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		id, err := h.Login.Current(r)
+		if loginUnavailable(err) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		if err != nil || id.AuthTime.IsZero() || r.Header.Get("Origin") != c.Issuer {
 			w.WriteHeader(403)
 			return

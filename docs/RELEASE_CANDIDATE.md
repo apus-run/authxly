@@ -4,7 +4,7 @@
 
 ## 1. 核心验收矩阵
 
-下表保留 A01–A26 的编号。链接指向测试源码。双引擎指 Fosite 和接入 Authxly Ledger 的 ZITADEL OP，浏览器场景使用本地 TLS 服务与 Go HTTP 客户端模拟。标为「部分」的行列出证据缺口。
+下表记录当前源码的测试覆盖，已发布版本见 [§5.3](#53-正式版本安装验收)。双引擎指 Fosite 和接入 Authxly Ledger 的 ZITADEL OP。测试使用本地 TLS 服务或直接调用 HTTP 处理器模拟请求。
 
 | ID | 验收目标 | 测试入口与实际覆盖 |
 |---|---|---|
@@ -16,9 +16,9 @@
 | A06 | 静默授权 | [TestSSOM14](../internal/providercheck/sso_test.go) 未登录或缺少同意时不展示 UI。[TestP1M2FositeEndToEnd](../internal/providercheck/p1_m2_test.go) 验证已记住同意时可静默换码 |
 | A07 | 拒绝同意 | [TestCompare](../internal/providercheck/compare_test.go) 的 `deny` 检查 `access_denied`、原 state、无 code 及重复拒绝失败 |
 | A08 | 未登记回调与重复参数 | [TestClientBoundary](../contrib/fosite/provider_test.go) 拒绝其他回调。[TestMemoryFlow](../contrib/fosite/flow_test.go) 检查重复回调返回 400 且无 Location |
-| A09 | 确认前变更客户端版本 | **部分**。[TestCompare](../internal/providercheck/compare_test.go) 的 `manage` 验证签发后禁用再启用，旧令牌持续失效。尚缺在展示同意页与提交之间切换版本的双引擎测试 |
+| A09 | 确认前变更客户端版本 | [TestCompare](../internal/providercheck/compare_test.go) 的 `revision` 在双引擎展示同意页后仅更新客户端版本。旧请求被拒绝，无重定向、无授权通知。新请求只签发一次授权并完成换码、验签和 UserInfo 校验 |
 | A10 | 策略拒绝与部分范围 | [TestPolicyAllowAndDeny](../contrib/authzly/adapter_test.go) 覆盖范围、受众和依赖错误。[TestCompare](../internal/providercheck/compare_test.go) 的 `policy-before` 检查兑换前撤权 |
-| A11 | 依赖不可用 | **部分**。[TestCompare](../internal/providercheck/compare_test.go) 的[资源端点断言](../internal/providercheck/services_test.go) 检查资源认证故障返回 503。[刷新测试](../internal/providercheck/hardening_review_test.go) 检查策略或会话服务恢复后原刷新令牌仍可用。[TestResolveKeySetSpec7Invariants](../keys_test.go) 检查签名密钥一致性。未覆盖所有引擎和端点的故障映射 |
+| A11 | 依赖不可用 | [TestDependencyOutages](../internal/providercheck/outage_test.go) 在双引擎的授权、确认、换码、UserInfo、内省、撤销、退出及 JWKS 路径注入故障，检查错误响应脱敏、无凭据交付、恢复后原授权码可兑换且失败的撤销不影响令牌。[刷新测试](../internal/providercheck/hardening_review_test.go) 另验 Fosite 原刷新令牌可用 |
 | A12 | 同码并发和重用 | [TestCompare](../internal/providercheck/compare_test.go) 的 `concurrent` 只允许一次成功。[TestFlow](../contrib/fosite/flow_test.go) 用 PostgreSQL 双进程检查重用撤权 |
 | A13 | 事务回滚与提交结果未知 | [TestUpdateCommitUnknownAndUpdateOnce](../store_test.go) 检查回执。[TestServiceUnknownCommit](../contrib/fosite/service_test.go) 检查只提交一次、503 和无凭据 |
 | A14 | 签发期间撤权 | PostgreSQL [TestFlow](../contrib/fosite/flow_test.go) 在写提交前设置会话阻断。[TestRevokeAcrossPools](../contrib/fosite/revoke_pg_test.go) 检查跨连接池可见性 |
@@ -31,7 +31,7 @@
 | A21 | 签名密钥轮换 | [TestRotatingKeySetZeroRestartLifecycle](../keys_test.go) 检查分阶段切换。[TestZitadelOverlap](../internal/providercheck/rotation_test.go) 检查新旧验证公钥共存 |
 | A22 | 发现文档与端点一致 | [TestFositeDefaultGrants](../internal/providercheck/p1_m2_test.go)、[TestServiceOnly](../contrib/fosite/service_test.go) 及 [TestP2RFCExtensionsFositeEndToEnd](../internal/providercheck/rfc_extensions_test.go) 检查默认授权、机器模式与扩展声明 |
 | A23 | 事件和错误脱敏 | [TestOutboxDeliveryAndRedaction](../recovery_test.go) 检查事件内容，[错误响应测试](../internal/providercheck/hardening_review_test.go) 检查依赖错误未透传。宿主日志另行审查 |
-| A24 | 消费失败与重启恢复 | **部分**。[TestOutboxDeliveryAndRedaction](../recovery_test.go) 在同一进程内验证失败重试保留原事件 ID。未验证进程重启后的重新投递 |
+| A24 | 消费失败与重启恢复 | [TestOutboxRestart](../storage/db/outbox_test.go) 用 SQLite 文件跨进程验证消费回调报错和写入后未确认即退出。前者可立即重试，后者在租约到期时恢复。重投保留原事件 ID 和队列顺序，`UpdateOnce` 保证同库业务写入只执行一次，后续事件可正常出队 |
 | A25 | 浏览器绑定、CSRF、Origin | [TestLogoutServiceEndToEnd](../internal/ssohttp/ssohttp_test.go) 检查缺少 Origin、错误 CSRF 和缺少 Cookie。[TestSSOM14](../internal/providercheck/sso_test.go) 检查跨浏览器批准失败 |
 | A26 | 精确过期边界 | [TestClockBoundariesAndOrphanConfirmedCleanup](../recovery_test.go) 检查交互、授权码、令牌和登录到期时失效，[TestClientSecretHashAndOverlapRotation](../client_test.go) 检查凭据到期边界 |
 

@@ -213,6 +213,18 @@ func (s LogoutService) Handler() http.Handler {
 	})
 }
 
+// A missing session is a normal logout outcome. A lookup failure is not.
+func (s LogoutService) current(r *http.Request) (ax.Identity, error) {
+	id, err := s.Host.Login.Current(r)
+	if errors.Is(err, ax.ErrDenied) || errors.Is(err, http.ErrNoCookie) {
+		return ax.Identity{}, nil
+	}
+	if id.SessionRef == "" || id.AuthTime.IsZero() {
+		return ax.Identity{}, err
+	}
+	return id, err
+}
+
 func (s LogoutService) renderConfirm(w http.ResponseWriter, r *http.Request, db ax.Ledger, issuer string, params url.Values) {
 	for k, vals := range params {
 		switch k {
@@ -223,8 +235,12 @@ func (s LogoutService) renderConfirm(w http.ResponseWriter, r *http.Request, db 
 			}
 		}
 	}
-	id, err := s.Host.Login.Current(r)
-	if err != nil || id.Subject == "" || id.SessionRef == "" || id.AuthTime.IsZero() {
+	id, err := s.current(r)
+	if err != nil {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	if id.Subject == "" {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
 		_, _ = io.WriteString(w, "signed out")
@@ -333,8 +349,12 @@ func (s LogoutService) executeConfirm(w http.ResponseWriter, r *http.Request, db
 		}
 	}
 
-	id, err := s.Host.Login.Current(r)
-	if err != nil || id.Subject == "" || id.SessionRef == "" || id.AuthTime.IsZero() {
+	id, err := s.current(r)
+	if err != nil {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	if id.Subject == "" {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}

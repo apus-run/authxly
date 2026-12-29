@@ -83,6 +83,9 @@ func (s *Storage) current(c context.Context) (ax.Identity, error) {
 		return ax.Identity{}, ax.ErrDenied
 	}
 	i, e := s.deps.Login.Current(bs.r.WithContext(c))
+	if e != nil && !errors.Is(e, ax.ErrDenied) && !errors.Is(e, http.ErrNoCookie) {
+		return ax.Identity{}, oidc.ErrServerError()
+	}
 	if e != nil || i.Subject == "" || i.SessionRef == "" || i.AuthTime.IsZero() {
 		return ax.Identity{}, ax.ErrDenied
 	}
@@ -139,6 +142,9 @@ func (s *Storage) CreateAuthRequest(c context.Context, q *oidc.AuthRequest, hint
 		return nil, ax.ErrDenied
 	}
 	i, e := s.current(c)
+	if e != nil && !errors.Is(e, ax.ErrDenied) {
+		return nil, e
+	}
 	authenticated := e == nil && (hint == "" || hint == i.Subject) && i.SatisfiesAuth("", force, maxAge, time.Now())
 
 	if none {
@@ -215,7 +221,10 @@ func (s *Storage) CompleteLogin(c context.Context, id string) error {
 		return ax.ErrDenied
 	}
 	i, err := s.current(c)
-	if err != nil || !i.SatisfiesAuth(id, st.Force, st.MaxAge, time.Now()) {
+	if err != nil {
+		return err
+	}
+	if !i.SatisfiesAuth(id, st.Force, st.MaxAge, time.Now()) {
 		return ax.ErrDenied
 	}
 	var r request
@@ -289,9 +298,12 @@ func (s *Storage) Confirm(c context.Context, id, csrf string) error {
 func (s *Storage) AuthRequestByID(c context.Context, id string) (op.AuthRequest, error) {
 	r, e := s.pending(c, id)
 	if e != nil {
-		return nil, e
+		return nil, dependencyError(c, e)
 	}
 	b, e := s.db.Store.Get(c, "confirmed/"+hash(id))
+	if e != nil && !errors.Is(e, ax.ErrNotFound) {
+		return nil, dependencyError(c, e)
+	}
 	if e != nil || string(b) != r.Identity.SessionRef {
 		return nil, ax.ErrDenied
 	}
@@ -336,15 +348,27 @@ func (s *Storage) AuthRequestByCode(c context.Context, code string) (op.AuthRequ
 	ref, b, e := s.db.Code(c, hash(code))
 	r, e := s.decode(c, ref, b, e)
 	if e != nil {
-		return nil, e
+		return nil, dependencyError(c, e)
 	}
 	r.codeHash = hash(code)
 	return r, nil
 }
 func (s *Storage) CreateAccessToken(c context.Context, q op.TokenRequest) (string, time.Time, error) {
 	r, ok := q.(*request)
-	if !ok || r.codeHash == "" || s.check(c, r) != nil {
+	if !ok || r.codeHash == "" {
 		return "", time.Time{}, ax.ErrDenied
+	}
+	if err := s.check(c, r); err != nil {
+		return "", time.Time{}, dependencyError(c, err)
+	}
+	// The OP asks for the ID token key after Publish. Resolve it once
+	// before consuming the code so a key outage leaves the code usable.
+	if state := endpoint(c); state != nil {
+		key, err := s.SigningKey(c)
+		if err != nil {
+			return "", time.Time{}, dependencyError(c, err)
+		}
+		state.signingKey = key
 	}
 	id := rand.Text()
 	exp := time.Now().Add(599 * time.Second)
@@ -361,7 +385,7 @@ func (s *Storage) SetUserinfoFromToken(c context.Context, u *oidc.UserInfo, id, 
 	ref, b, e := s.db.Token(c, hash(id))
 	r, e := s.decode(c, ref, b, e)
 	if e != nil {
-		return e
+		return dependencyError(c, e)
 	}
 	if sub != r.GetSubject() || origin != "" {
 		return ax.ErrDenied
@@ -372,7 +396,7 @@ func (s *Storage) SetUserinfoFromScopes(c context.Context, u *oidc.UserInfo, sub
 	u.Subject = sub
 	claims, err := s.deps.UserClaims(c, sub, client, scopes)
 	if err != nil {
-		return err
+		return dependencyError(c, err)
 	}
 	if claims.Name != "" {
 		u.Name = claims.Name
@@ -391,7 +415,7 @@ func (s *Storage) SetUserinfoFromScopes(c context.Context, u *oidc.UserInfo, sub
 		Target:        ax.ClaimsTargetUserInfo,
 	})
 	if err != nil {
-		return err
+		return dependencyError(c, err)
 	}
 	for k, v := range custom {
 		u.AppendClaims(k, v)
@@ -439,7 +463,10 @@ func (s *Storage) Deny(c context.Context, id, csrf string) (string, error) {
 // from client metadata.
 func (s *Storage) AuthorizeClientIDSecret(ctx context.Context, clientID, clientSecret string) error {
 	if s.deps.AuthenticateClient != nil {
-		return s.deps.VerifyClient(ctx, clientID, clientSecret)
+		if err := s.deps.VerifyClient(ctx, clientID, clientSecret); err != nil {
+			return dependencyError(ctx, err)
+		}
+		return nil
 	}
 	return s.Storage.AuthorizeClientIDSecret(ctx, clientID, clientSecret)
 }

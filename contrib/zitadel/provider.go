@@ -42,16 +42,27 @@ func New(p op.OpenIDProvider, login http.Handler) (*Provider, error) {
 		}
 	}
 	mux := http.NewServeMux()
+	ops, e := routes.Bind(mux)
+	if e != nil {
+		return nil, e
+	}
 	mux.Handle("/login/", login)
 	if st, ok := p.Storage().(*Storage); ok {
 		ip, rp, ep := p.IntrospectionEndpoint().Relative(), p.RevocationEndpoint().Relative(), p.EndSessionEndpoint().Relative()
-		seen := map[string]bool{routes.Authorize: true, routes.Token: true, routes.Discovery: true, routes.JWKS: true, routes.UserInfo: true, routes.Authorize + "/callback": true}
-		for _, v := range []string{ip, rp, ep} {
+		callback := routes.Authorize + "/callback"
+		seen := map[string]bool{routes.Authorize: true, routes.Token: true, routes.Discovery: true, routes.JWKS: true, routes.UserInfo: true}
+		for _, v := range []string{callback, ip, rp, ep} {
 			if v == "" || v == "/" || seen[v] || strings.HasPrefix(v, "/login") || strings.ContainsAny(v, "{} ?#%") || strings.HasSuffix(v, "/") {
 				return nil, errors.New("zitadel: invalid optional service route")
 			}
 			seen[v] = true
 		}
+		// The native OP otherwise reports storage outages as 400 or 403
+		// and can expose the underlying error on the callback.
+		checked := withDependencyErrors(p)
+		mux.Handle(callback, checked)
+		mux.Handle(routes.Token, checked)
+		mux.Handle(routes.UserInfo, checked)
 		intercept := op.NewIssuerInterceptor(p.IssuerFromRequest)
 		enabled := st.deps.ResourceAuth != nil
 		logoutEnabled := st.deps.EndSession != nil
@@ -103,6 +114,9 @@ func New(p op.OpenIDProvider, login http.Handler) (*Provider, error) {
 						return ax.ErrDenied
 					}
 					if e := st.AuthorizeClientIDSecret(c, id, secret); e != nil {
+						if errors.Is(e, oidc.ErrServerError()) {
+							return e
+						}
 						return ax.ErrDenied
 					}
 					return nil
@@ -130,10 +144,6 @@ func New(p op.OpenIDProvider, login http.Handler) (*Provider, error) {
 		}
 	}
 	mux.Handle("/", p)
-	ops, e := routes.Bind(mux)
-	if e != nil {
-		return nil, e
-	}
 	return &Provider{ops, mux, routes}, nil
 }
 func (p *Provider) ServeHTTP(w http.ResponseWriter, r *http.Request) { p.mux.ServeHTTP(w, r) }
@@ -146,6 +156,63 @@ func NewDecorated(p op.OpenIDProvider, login http.Handler, ds ...ax.Decorator) (
 		return nil, e
 	}
 	return base.Decorate(ds...)
+}
+
+type dependencyKey struct{}
+
+type endpointState struct {
+	unavailable bool
+	signingKey  op.SigningKey
+}
+
+func endpoint(ctx context.Context) *endpointState {
+	state, _ := ctx.Value(dependencyKey{}).(*endpointState)
+	return state
+}
+
+type endpointResponse struct {
+	http.ResponseWriter
+	endpointState
+}
+
+func (w *endpointResponse) WriteHeader(status int) {
+	if !w.unavailable {
+		w.ResponseWriter.WriteHeader(status)
+	}
+}
+
+func (w *endpointResponse) Write(b []byte) (int, error) {
+	if w.unavailable {
+		return len(b), nil
+	}
+	return w.ResponseWriter.Write(b)
+}
+
+// Only suppress the native response when our storage explicitly reported a
+// dependency failure. Ordinary protocol errors pass through without buffering.
+func withDependencyErrors(next http.Handler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		out := &endpointResponse{ResponseWriter: w}
+		next.ServeHTTP(out, r.WithContext(context.WithValue(r.Context(), dependencyKey{}, &out.endpointState)))
+		if out.unavailable {
+			w.Header().Del("Location")
+			w.Header().Del("Content-Length")
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(oidc.ErrServerError())
+		}
+	}
+}
+
+func dependencyError(ctx context.Context, err error) error {
+	if errors.Is(err, ax.ErrDenied) {
+		return ax.ErrDenied
+	}
+	if state := endpoint(ctx); state != nil {
+		state.unavailable = true
+	}
+	return oidc.ErrServerError()
 }
 
 func verifyIDTokenHint(ctx context.Context, raw, issuer string, st *Storage) (string, string, bool) {

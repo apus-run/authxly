@@ -45,51 +45,7 @@ func check(t *testing.T, e error) {
 func build(t *testing.T, name, issuer, secret string, deps ax.Dependencies, ds ...ax.Decorator) http.Handler {
 	if name == "zitadel" {
 		base := s.NewStorageWithClients(s.NewUserStore(issuer), map[string]*s.Client{"web": s.WebClient("web", secret, callback), "sign": s.WebClient("sign", "b-"+secret, callback)})
-		store, e := z.NewStorage(base, deps, "api")
-		check(t, e)
-		cfg := &op.Config{CodeMethodS256: true, CryptoKeyId: "test"}
-		rand.Read(cfg.CryptoKey[:])
-		var opts []op.Option
-		if len(ds) > 0 {
-			opts = append(opts, op.WithCustomKeysEndpoint(op.NewEndpoint("tenant/keys")), op.WithCustomTokenEndpoint(op.NewEndpoint("tenant/exchange")))
-		}
-		p, e := op.NewProvider(cfg, store, op.StaticIssuer(issuer), opts...)
-		check(t, e)
-		l := op.NewIssuerInterceptor(p.IssuerFromRequest).HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method == "GET" {
-				v, e := store.Inspect(r.Context(), r.URL.Query().Get("authRequestID"))
-				if e != nil {
-					http.Error(w, "login", 401)
-					return
-				}
-				w.Header().Set("Cache-Control", "no-store")
-				deps.Consent(w, r, v)
-				return
-			}
-			if r.Method == "POST" && r.Header.Get("Origin") == issuer && r.PostFormValue("decision") == "deny" {
-				dest, err := store.Deny(r.Context(), r.PostFormValue("id"), r.PostFormValue("csrf"))
-				if err != nil {
-					w.WriteHeader(403)
-					return
-				}
-				http.Redirect(w, r, dest, 303)
-				return
-			}
-			if r.Method != "POST" || r.Header.Get("Origin") != issuer || store.Confirm(r.Context(), r.PostFormValue("id"), r.PostFormValue("csrf")) != nil {
-				http.Error(w, "login", 401)
-				return
-			}
-			http.Redirect(w, r, op.AuthCallbackURL(p)(r.Context(), r.PostFormValue("id")), 302)
-		})
-		login := http.StripPrefix("/login", l)
-		var h http.Handler
-		if len(ds) == 0 {
-			h, e = z.New(p, login)
-		} else {
-			h, e = z.NewDecorated(p, login, ds...)
-		}
-		check(t, e)
-		return store.Browser(h)
+		return buildZitadel(t, issuer, base, deps, ds...)
 	}
 	k, e := rsa.GenerateKey(rand.Reader, 2048)
 	check(t, e)
@@ -103,10 +59,66 @@ func build(t *testing.T, name, issuer, secret string, deps ax.Dependencies, ds .
 	}
 	return h
 }
+func buildZitadel(t *testing.T, issuer string, base op.Storage, deps ax.Dependencies, ds ...ax.Decorator) http.Handler {
+	store, e := z.NewStorage(base, deps, "api")
+	check(t, e)
+	cfg := &op.Config{CodeMethodS256: true, CryptoKeyId: "test"}
+	rand.Read(cfg.CryptoKey[:])
+	var opts []op.Option
+	if len(ds) > 0 {
+		opts = append(opts, op.WithCustomKeysEndpoint(op.NewEndpoint("tenant/keys")), op.WithCustomTokenEndpoint(op.NewEndpoint("tenant/exchange")))
+	}
+	p, e := op.NewProvider(cfg, store, op.StaticIssuer(issuer), opts...)
+	check(t, e)
+	l := op.NewIssuerInterceptor(p.IssuerFromRequest).HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "GET" {
+			v, e := store.Inspect(r.Context(), r.URL.Query().Get("authRequestID"))
+			if e != nil {
+				http.Error(w, "login", 401)
+				return
+			}
+			w.Header().Set("Cache-Control", "no-store")
+			deps.Consent(w, r, v)
+			return
+		}
+		if r.Method == "POST" && r.Header.Get("Origin") == issuer && r.PostFormValue("decision") == "deny" {
+			dest, err := store.Deny(r.Context(), r.PostFormValue("id"), r.PostFormValue("csrf"))
+			if err != nil {
+				w.WriteHeader(403)
+				return
+			}
+			http.Redirect(w, r, dest, 303)
+			return
+		}
+		if r.Method != "POST" || r.Header.Get("Origin") != issuer {
+			w.WriteHeader(403)
+			return
+		}
+		if err := store.Confirm(r.Context(), r.PostFormValue("id"), r.PostFormValue("csrf")); err != nil {
+			if errors.Is(err, ax.ErrDenied) {
+				w.WriteHeader(401)
+			} else {
+				w.WriteHeader(503)
+			}
+			return
+		}
+		http.Redirect(w, r, op.AuthCallbackURL(p)(r.Context(), r.PostFormValue("id")), 302)
+	})
+	login := http.StripPrefix("/login", l)
+	var h http.Handler
+	if len(ds) == 0 {
+		h, e = z.New(p, login)
+	} else {
+		h, e = z.NewDecorated(p, login, ds...)
+	}
+	check(t, e)
+	return store.Browser(h)
+}
+
 func TestCompare(t *testing.T) {
 
 	for _, name := range []string{"fosite", "zitadel"} {
-		for _, mode := range []string{"handler", "typed", "handler-invalid", "typed-invalid", "logout", "policy", "concurrent", "before-exchange", "rollback", "policy-before", "layers", "compose", "deny", "services", "manage"} {
+		for _, mode := range []string{"handler", "typed", "handler-invalid", "typed-invalid", "logout", "policy", "concurrent", "before-exchange", "rollback", "policy-before", "layers", "compose", "deny", "services", "manage", "revision"} {
 			t.Run(name+"/"+mode, func(t *testing.T) {
 				h := makeHost()
 				exercise(t, name, mode, h, h.issue(), memory.New(), nil)
@@ -173,7 +185,7 @@ func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue,
 	admin := ax.Ledger{Store: deps.Store}
 	refs := make(chan string, 8)
 	var view ax.ClientView
-	if mode == "manage" {
+	if mode == "manage" || mode == "revision" {
 		deps.GrantIssued = func(_ context.Context, k string, _ ax.Access) { refs <- k }
 		var err error
 		view, err = admin.SaveClient(t.Context(), ax.ClientView{ID: "web", Enabled: true, RedirectURIs: []string{callback}, Scopes: []string{"openid", "profile"}, Audiences: []string{"api"}})
@@ -223,6 +235,8 @@ func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue,
 	var first *oauth2.Token
 	if mode == "manage" {
 		ids = []string{"web", "web", "web", "web"}
+	} else if mode == "revision" {
+		ids = []string{"web", "web"}
 	}
 	var old []*oauth2.Token
 	for i, clientID := range ids {
@@ -235,7 +249,6 @@ func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue,
 		state, nonce, v := oauth2.GenerateVerifier(), oauth2.GenerateVerifier(), oauth2.GenerateVerifier()
 		r, e := cl.Get(cfg.AuthCodeURL(state, oidc.Nonce(nonce), oauth2.S256ChallengeOption(v)))
 		check(t, e)
-		defer r.Body.Close()
 		deny := func(endpoint string, v ax.Consent) {
 			for i := 0; i < 2; i++ {
 				req, e := http.NewRequest("POST", endpoint, strings.NewReader(url.Values{"id": {v.ID}, "csrf": {v.CSRF}, "decision": {"deny"}}.Encode()))
@@ -258,65 +271,67 @@ func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue,
 				}
 			}
 		}
-		if name == "fosite" {
-			var c ax.Consent
-			check(t, json.NewDecoder(r.Body).Decode(&c))
-			if mode == "deny" {
-				deny(issuer+"/approve", c)
-				return
-			}
-			req, e := http.NewRequest("POST", issuer+"/approve", strings.NewReader(url.Values{"id": {c.ID}, "csrf": {c.CSRF}}.Encode()))
-			check(t, e)
-			req.Header.Set("Origin", issuer)
-			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-			r, e = cl.Do(req)
-			check(t, e)
-		} else {
-			u, e := r.Location()
-			check(t, e)
-			if u.Path != "/login/username" {
+		endpoint := issuer + "/approve"
+		var requestID string
+		if name == "zitadel" {
+			u, err := r.Location()
+			check(t, err)
+			if u.Path != "/login/username" || "https://"+u.Host != issuer {
 				t.Fatal("unexpected login route")
 			}
-			if "https://"+u.Host != issuer {
-				t.Fatal("login issuer")
-			}
-			view, e := cl.Get(u.String())
-			check(t, e)
-			var consent ax.Consent
-			check(t, json.NewDecoder(view.Body).Decode(&consent))
-			view.Body.Close()
-			if consent.CSRF == "" || consent.Subject != "alice" || consent.ClientID != clientID || consent.ID != u.Query().Get("authRequestID") {
-				t.Fatal("bad consent")
-			}
-			if mode == "deny" {
-				deny(issuer+u.Path, consent)
-				return
-			}
-			approve := func(csrf string) *http.Response {
-				post, e := http.NewRequest("POST", issuer+u.Path, strings.NewReader(url.Values{"id": {consent.ID}, "csrf": {csrf}}.Encode()))
-				check(t, e)
-				post.Header.Set("Origin", issuer)
-				post.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-				res, e := cl.Do(post)
-				check(t, e)
-				return res
-			}
-			bad := approve("wrong")
-			bad.Body.Close()
-			if bad.StatusCode != 401 {
-				t.Fatal("csrf")
-			}
-			r = approve(consent.CSRF)
 			r.Body.Close()
-			u, e = r.Location()
+			requestID, endpoint = u.Query().Get("authRequestID"), issuer+u.Path
+			r, e = cl.Get(u.String())
 			check(t, e)
+		}
+		var consent ax.Consent
+		check(t, json.NewDecoder(r.Body).Decode(&consent))
+		r.Body.Close()
+		if consent.ID == "" || consent.CSRF == "" || consent.Subject != "alice" || consent.ClientID != clientID || (name == "zitadel" && consent.ID != requestID) {
+			t.Fatal("bad consent")
+		}
+		if mode == "deny" {
+			deny(endpoint, consent)
+			return
+		}
+		approve := func(csrf string) *http.Response {
+			post, err := http.NewRequest("POST", endpoint, strings.NewReader(url.Values{"id": {consent.ID}, "csrf": {csrf}}.Encode()))
+			check(t, err)
+			post.Header.Set("Origin", issuer)
+			post.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			res, err := cl.Do(post)
+			check(t, err)
+			res.Body.Close()
+			return res
+		}
+		if name == "zitadel" && approve("wrong").StatusCode != 401 {
+			t.Fatal("csrf")
+		}
+		if mode == "revision" && i == 0 {
+			// A09: change only the revision after rendering. All client
+			// permissions and the browser session remain valid.
+			updated, err := admin.SaveClient(ctx, view)
+			check(t, err)
+			if updated.Revision == view.Revision {
+				t.Fatal("revision did not advance")
+			}
+			stale := approve(consent.CSRF)
+			if (stale.StatusCode != 401 && stale.StatusCode != 403) || stale.Header.Get("Location") != "" || len(refs) != 0 {
+				t.Fatalf("stale consent: status=%d grants=%d", stale.StatusCode, len(refs))
+			}
+			continue // A fresh interaction must complete the full exchange.
+		}
+		r = approve(consent.CSRF)
+		if name == "zitadel" {
+			u, err := r.Location()
+			check(t, err)
 			if "https://"+u.Host != issuer {
 				t.Fatal("callback issuer")
 			}
 			r, e = cl.Get(u.String())
 			check(t, e)
+			r.Body.Close()
 		}
-		defer r.Body.Close()
 		u, e := r.Location()
 		check(t, e)
 		q := u.Query()
@@ -398,6 +413,9 @@ func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue,
 		check(t, e)
 		if id.Subject != "alice" || ui.Subject != id.Subject || calls.Load() < 5 {
 			t.Fatal("userinfo or wrapper")
+		}
+		if mode == "revision" && len(refs) != 1 {
+			t.Fatalf("expected one fresh grant, got %d", len(refs))
 		}
 		if mode == "manage" {
 			assertActive := func(x *oauth2.Token, want bool) {
