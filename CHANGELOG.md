@@ -2,11 +2,13 @@
 
 All notable changes to `authxly` are documented in this file.
 
-## [Unreleased]
+## Public submodules v0.1.0 - 2026-12-29
 
 - Added `fosite.NewService` for client credentials without browser callbacks, redirects or signing keys.
 - Removed DPoP discovery advertising. Token endpoint proof checks and replay prevention remain available. Tokens remain Bearer without DPoP key binding.
-- Pinned dependencies for all seven public submodules and added an external consumer check.
+- Pinned the seven public submodules to core v0.1.1 and the Fosite test dependency to storage/db v0.1.0.
+- Kept dynamic client lookups outside revocation transactions and propagated the request context during introspection.
+- Return HTTP 503 without credentials when a service token commit has an unknown outcome.
 
 ## [0.1.1] - 2026-12-29
 

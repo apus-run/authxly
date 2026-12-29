@@ -25,7 +25,7 @@ done
 run_mod() {
   local dir="$1"
   echo "==> [$dir] go vet & go test ./..."
-  (cd "$ROOT_DIR/$dir" && "$GO_BIN" vet ./... && "$GO_BIN" test -race -count=1 ./...)
+  (cd "$ROOT_DIR/$dir" && "$GO_BIN" vet -mod=readonly ./... && "$GO_BIN" test -mod=readonly -race -count=1 ./...)
 }
 
 echo "==> [root] checking zero external dependencies"
@@ -53,7 +53,7 @@ if [ "${AUTHXLY_PG:-0}" = "1" ]; then
     # run.sh uses the local toolchain, so select the module's Go version first.
     GOROOT="$("$GO_BIN" env GOROOT)"
     export GOROOT PATH="$GOROOT/bin:$PATH"
-    go vet ./...
+    go vet -mod=readonly ./...
     bash run.sh -race
   )
 else
@@ -63,4 +63,4 @@ fi
 
 run_mod "internal/providercheck"
 
-echo "OK: all v0.1.0 release candidate module verifications passed."
+echo "OK: all module verifications passed."

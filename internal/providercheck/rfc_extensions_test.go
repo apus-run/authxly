@@ -67,12 +67,12 @@ func makeES256DPoPProof(t *testing.T, priv *ecdsa.PrivateKey, method, uri, jti s
 	return signES256JWT(t, priv, header, claims)
 }
 
-// TestP2RFCExtensionsFositeEndToEnd exercises all five OAuth 2.0 / FAPI protocol
+// TestP2RFCExtensionsFositeEndToEnd exercises OAuth 2.0 protocol
 // extensions wired into contrib/fosite over real HTTPS:
 //   - RFC 8628 Device Authorization Grant (/device/authorize + /token polling)
 //   - RFC 8693 OAuth 2.0 Token Exchange (/token token-exchange + scope/audience guards)
 //   - RFC 9126 Pushed Authorization Requests (/par + single-use request_uri + RequirePAR)
-//   - RFC 9449 DPoP (/token DPoP header verification + RequireDPoP + jti replay guard)
+//   - RFC 9449 proof checking only (Bearer issuance, RequireDPoP and replay guard)
 //   - RFC 9101 JAR (signed request object on /par + RequireJAR)
 func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 	store := memory.New()
@@ -198,19 +198,19 @@ func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 		return res.StatusCode, body
 	}
 
-	// --- 1. Discovery metadata exposes all 5 RFC extensions ---
+	// --- 1. Discovery advertises only implemented capabilities ---
 	{
 		res, err := httpClient.Get(issuer + "/.well-known/openid-configuration")
 		check(t, err)
 		var meta struct {
-			GrantTypes               []string `json:"grant_types_supported"`
-			DeviceEndpoint           string   `json:"device_authorization_endpoint"`
-			PAREndpoint              string   `json:"pushed_authorization_request_endpoint"`
-			RequirePAR               bool     `json:"require_pushed_authorization_requests"`
-			DPoPAlgs                 []string `json:"dpop_signing_alg_values_supported"`
-			RequestParamSupported    bool     `json:"request_parameter_supported"`
-			RequestObjectSigningAlgs []string `json:"request_object_signing_alg_values_supported"`
-			RequireSignedRequestObj  bool     `json:"require_signed_request_object"`
+			GrantTypes               []string        `json:"grant_types_supported"`
+			DeviceEndpoint           string          `json:"device_authorization_endpoint"`
+			PAREndpoint              string          `json:"pushed_authorization_request_endpoint"`
+			RequirePAR               bool            `json:"require_pushed_authorization_requests"`
+			DPoPAlgs                 json.RawMessage `json:"dpop_signing_alg_values_supported"`
+			RequestParamSupported    bool            `json:"request_parameter_supported"`
+			RequestObjectSigningAlgs []string        `json:"request_object_signing_alg_values_supported"`
+			RequireSignedRequestObj  bool            `json:"require_signed_request_object"`
 		}
 		check(t, json.NewDecoder(res.Body).Decode(&meta))
 		res.Body.Close()
@@ -220,12 +220,12 @@ func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 		if meta.DeviceEndpoint != issuer+"/device/authorize" || meta.PAREndpoint != issuer+"/par" || !meta.RequirePAR {
 			t.Fatalf("discovery device/PAR mismatch: %+v", meta)
 		}
-		if !slices.Contains(meta.DPoPAlgs, ax.AlgES256) || !meta.RequestParamSupported || !meta.RequireSignedRequestObj || !slices.Contains(meta.RequestObjectSigningAlgs, ax.AlgES256) {
-			t.Fatalf("discovery DPoP/JAR mismatch: %+v", meta)
+		if meta.DPoPAlgs != nil || !meta.RequestParamSupported || !meta.RequireSignedRequestObj || !slices.Contains(meta.RequestObjectSigningAlgs, ax.AlgES256) {
+			t.Fatalf("proof-only mode must omit DPoP metadata and preserve JAR metadata: %+v", meta)
 		}
 	}
 
-	// --- 2. RFC 9126 PAR + RFC 9101 JAR + RFC 9449 DPoP end-to-end FAPI flow ---
+	// --- 2. RFC 9126 PAR + RFC 9101 JAR + token endpoint proof checks ---
 	var userAccessToken string
 	{
 		state := oauth2.GenerateVerifier()
@@ -353,11 +353,15 @@ func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 		}
 		var tokOut struct {
 			AccessToken string `json:"access_token"`
+			TokenType   string `json:"token_type"`
 			IDToken     string `json:"id_token"`
 		}
 		check(t, json.Unmarshal(body, &tokOut))
 		if tokOut.AccessToken == "" || tokOut.IDToken == "" {
-			t.Fatalf("missing tokens in DPoP response: %s", body)
+			t.Fatal("missing tokens after proof validation")
+		}
+		if !strings.EqualFold(tokOut.TokenType, "Bearer") {
+			t.Fatalf("proof-only mode returned token_type %q", tokOut.TokenType)
 		}
 		userAccessToken = tokOut.AccessToken
 

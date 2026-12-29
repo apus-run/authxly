@@ -4,8 +4,8 @@ go 1.27.5
 
 require (
 	github.com/apus-run/authnly v0.2.1
-	github.com/apus-run/authxly v0.0.0
-	github.com/apus-run/authxly/storage/db v0.0.0
+	github.com/apus-run/authxly v0.1.1
+	github.com/apus-run/authxly/storage/db v0.1.0
 	github.com/apus-run/authzly v1.0.0
 	github.com/apus-run/gala/components/authn v0.21.3
 	github.com/apus-run/gala/components/authz v0.21.3
@@ -133,7 +133,3 @@ require (
 	modernc.org/memory v1.12.1 // indirect
 	modernc.org/sqlite v1.64.0 // indirect
 )
-
-replace github.com/apus-run/authxly => ../..
-
-replace github.com/apus-run/authxly/storage/db => ../../storage/db

@@ -2,11 +2,9 @@
 
 **实现基线 M1.7.1（发布候选）+ P1 M2.1–M2.5 + P2 M3–M7 · 路线与架构定位 R2 · 2026-12-28 · Go 1.27.5**
 
-**继续开发从 §12 开始。** P0（M1.1–M1.7.1 发布候选，见 `docs/RELEASE_CANDIDATE.md`）、P1（M2.1–M2.5）与 P2 M3（上游 OIDC RP）、M4（`resource/` Resource Server 保护）、M5（动态 `KeySet` 与通用 `ClaimsSource`）、M6（动态客户端凭据解耦）、M7（公开契约测试套件 `providertest/`、安全防线消融验证与多 issuer 同进程示例）均已实现。§12.6 定义了 Authxly 面向 **Provider / Client / Resource** 三角色的长期架构定位与演进蓝图，§12.3 列出后续按需协议扩展边界，§12.4 列出冻结不变项与明确不做的事，§12.5 保留历史接口预览。
+**先读 [Authxly 轻量接入与组合扩展规格](../tasks/spec-authxly-kiss.md)。** 该文档整理四个参考项目的取舍、工作区实现与发布状态，以及后续改动的验收和消融标准。
 
-> **首要设计原则：通用能力开箱即用，个性能力包装扩展。** 接口、独立使用与多层组合见 §1.4，迁移说明见 §1.5，冻结范围与启动检查见 §1.6，M1 见 §1.7。
-
-本版实现以 §1、§5、§6、§14–17 为准。§2–4、§7–13 是目标架构与验收矩阵，其中动态 Clients、KeySet、完整退出及部分端点仍是草案。history/ 保留 v0.1.4，history/v013/ 保留更早设计。没有发布远端版本。
+本文保留早期决策和里程碑记录。接口冻结范围见 §1.6，事务约束见 §6，长期演进原则见 §12，当前工作区变更见 §14。各引擎支持范围和发布步骤以[能力矩阵与发布说明](RELEASE_CANDIDATE.md)为准。已发布的根模块标签不代表所有子模块均已发布。
 
 ## 1. 依赖方向与装配
 
@@ -25,8 +23,8 @@ flowchart TB
     H --> D["选择后端并包装"]
     D --> M["storage/memory"]
     M --> S
-    D --> A["storage/postgres"]
-    D --> B["可选 storage/bbolt"]
+    D --> A["storage/db"]
+    D --> B["storage/rdb"]
     A --> S
     B --> S
 ```
@@ -38,11 +36,11 @@ flowchart TB
 | storage/memory | 进程内事务 | 无 |
 | storage/db | 基于 Gala components/db 的通用关系型 KV（Postgres/MySQL/SQLite），独立模块 | gala/components/db v0.21.3、gorm |
 | storage/rdb | 基于 Gala components/rdb 的通用 Redis KV（Lua 原子事务），独立模块 | gala/components/rdb v0.21.3 |
-| contrib/fosite | 固定 HTTPS issuer、机密客户端、协议编排 | 独立模块，Fosite v0.49.0 等 |
+| contrib/fosite | 浏览器和混合授权用 `New`，独立机器授权用 `NewService` | 独立模块，Fosite v0.49.0 等 |
 | contrib/zitadel | 原生 OP、授权码存储适配、宿主交互 | 独立模块，ZITADEL OIDC v3.56.0 |
 | examples | 独立编译的调用方 | 以本地 replace 接入 |
 
-| Fosite 当前入口 | 行为 |
+| Fosite 早期基线入口（M1.3） | 当时的行为 |
 |---|---|
 | GET /.well-known/openid-configuration、GET /jwks | 固定 HTTPS origin，RS256，静态密钥 |
 | GET /authorize | 已登录宿主、精确回调、S256、静态 scope，调用宿主 Consent。未登录返回 401 |
@@ -51,7 +49,7 @@ flowchart TB
 | GET /userinfo | Bearer、有效授权和登录态，按 profile 范围调用资料函数 |
 | authxly.Ledger.RevokeSession | 可信宿主调用，阻断该引用并撤销派生授权，不替宿主结束登录 |
 
-当前没有Inspect、Complete、动态原生凭据注册、logout、refresh_token、自动密钥轮换或完整错误矩阵。M1.3 可集成验证，不能直接作为生产身份服务。
+上表仅记录 M1.3 的接入范围。后续增加了可选登出、刷新令牌、动态密钥等能力，具体支持情况见[双引擎矩阵](RELEASE_CANDIDATE.md)。
 
 ### 1.1 Provider 决策记录 · M0.7
 
@@ -995,7 +993,7 @@ M1 Grant 到期为批准时刻加 CodeTTL 与 AccessTTL 之和，提前撤销优
 
 **三条不可破坏的约束**
 
-1. 通用能力开箱即用，个性能力包装扩展。`Provider = OAuth2Provider + OIDCProvider` 保持冻结（2 + 3 个方法），`Store` 与 `Tx`（6 个通用事务 KV 方法）保持不变；`http.Handler` 负责挂载，`Decorator` 增强单项操作，`Middleware` 包裹完整入口。根模块（`github.com/apus-run/authxly`）始终保持零外部依赖。
+1. 通用能力开箱即用，个性能力包装扩展。`Provider = OAuth2Provider + OIDCProvider` 保持冻结（2 + 3 个方法），`Store` 与 `Tx` 的事务 KV 契约保持不变；`http.Handler` 负责挂载，`Decorator` 增强单项操作，`Middleware` 包裹完整入口。根模块（`github.com/apus-run/authxly`）始终保持零外部依赖。
 2. 职责边界清晰：Authnly 负责身份与会话，Authzly 负责策略判断，Authxly 负责协议、授权状态、客户端/资源侧保护与声明映射，Gala 负责框架与基础设施接入（`storage/db`、`storage/rdb`），Hurry IAM 或宿主持有组织、租户、管理面、登录 UI、运维与审计查询。业务 API 自行判断对象级资源权限。SSO 由可信中央会话、协议与 RP 本地会话组合完成。
 3. 只在确有使用点时导出接口。先复用原生引擎，再尝试包装、函数适配、消费方小接口。两个独立实现需要相同语义且有契约测试，再考虑提到 Core。不得用空实现、空成功、默认放行、空占位包或全局注册掩盖能力缺失。
 
@@ -1038,6 +1036,8 @@ M1 Grant 到期为批准时刻加 CodeTTL 与 AccessTTL 之和，提前撤销优
 
 ### 12.3 P1 与 P2 的设计边界
 
+纯机器授权使用 `fosite.NewService`。浏览器和混合模式使用 `fosite.New`。两者共享客户端解析、令牌分派与机器授权策略。保持现有 `Dependencies` 字段集合，新增能力先通过函数组合或包装实现。
+
 已有 HTTP 中间件按端点复用时，使用 `EndpointMiddleware{Token: limit}.Decorate`。只有需要改变协议方法本身时才手写 `Decorator`。需要覆盖登录、同意、回调或可选端点时，在完整处理器外层使用 `Wrap`。三者均按实例装配。
 
 | 优先级 | 触发条件 | 预留入口 | 最小交付和克制点 |
@@ -1047,7 +1047,7 @@ M1 Grant 到期为批准时刻加 CodeTTL 与 AccessTTL 之和，提前撤销优
 | P1 M2.3 已实现 · 公共客户端 | 首个移动端、桌面端或 SPA | `ClientView.Public` + `ValidRedirectURI`/`MatchRedirectURI` + `fosite.Client.Public` | 无内置 secret（禁止为公共客户端配置 secret 或调用 `client_credentials`），强制 S256 PKCE，按 RFC 8252 支持 HTTPS SPA、IP 回环（含未定端口临时端口匹配）与反向域名私有 Scheme；仅存在公共客户端时于发现文档宣告 `none` 认证方式，支持无 secret 自有令牌撤销 |
 | P1 M2.4 已实现 · 长期同意 | 反复确认产生真实问题 | `ConsentStore` + `Dependencies.Consents` + `Ledger.ConsentStore()` | 只复用未过期且覆盖当前申请范围、绑定当前主体与客户端版本的授权；扩权、`prompt=consent`、版本变化或撤回后重新确认；`prompt=none` 命中有效长期同意时静默换码，否则返回 `consent_required` |
 | P1 M2.5 已实现 · RP 联动退出 | 首个需要清理本地会话的 RP | `LogoutJob` + `NotifyLogout` + `Ledger.DeliverLogoutJobs` + `SessionID` + `DeliverBackChannelHTTP` + `fosite.Provider.NotifyLogout` | 实现 OIDC Back-Channel Logout 1.0：按 `(issuer, clientID, sessionRef)` 生成 pairwise `sid` 并写入 ID Token；退出时同事务为所有参与 RP 入队 `LogoutJob`，投递采用非队头阻塞重试（失败保留原 `EventID`/`jti` 移至队尾）并发射 `backchannel_logout.sent`/`failed` 事件；仅在 `EndSession != nil` 且存在已登记 `BackChannelLogoutURI` 的客户端时于发现文档宣告支持。Front-Channel 单独评估 |
-| P1 存储收敛（已落地） | 统一非内存事务存储 | `storage/memory`、`storage/db`（`gala/components/db`）、`storage/rdb`（`gala/components/rdb`）、`storage/storetest` | 统一复用 `Store`、`Tx` 与 `storetest`；关系型（Postgres/MySQL/SQLite）与 Redis 均收敛于 Gala 基础设施，不拆分为多个独立驱动包 |
+| P1 存储收敛（已落地） | 统一非内存事务存储 | `storage/memory`、`storage/db`（`gala/components/db`）、`storage/rdb`（`gala/components/rdb`） | 统一复用 `Store` 与 `Tx`。关系型（Postgres/MySQL/SQLite）与 Redis 均收敛于 Gala 基础设施，不拆分为多个独立驱动包 |
 | P2 M3 已实现 · 上游身份（Client / RP） | 两个宿主需要外部身份源 | `contrib/oidcclient`（`Client`、`StartLogin`、`CompleteCallback`、`BeginLogin`、`AccountLinker`、`StoreLinker`） | 独立可选 RP 模块，使用独立浏览器 Cookie（`__Host-ax_up_bind`）与独立命名空间，与 OP 严格分离；强制 S256 PKCE、`nonce`、非对称签名白名单、RFC 9207 `iss`、可选 UserInfo `sub` 一致性与 `auth_time` 校验；严格按 `(Issuer, Subject)` 显式绑定本地主体，绝不按同邮箱自动合并 |
 | P2 M4 已实现 · Resource Server 保护（`resource/`） | 首个需要保护业务 API 的资源服务 | 根模块 `resource/`（`ExtractBearer`、`Introspector`、`Middleware`、`RequireScopes`、`Principal`） | 保持根模块零外部依赖；覆盖 RFC 6750 仅 Header Bearer 提取、RFC 7662 在线内省客户端（禁止跟随重定向、64 KiB 响应上限、URL 编码 Basic、单/数组 `aud`、`iss`、`exp`/`nbf` A26 精确边界与非 `Bearer` 拒绝）、`Middleware` 与 `RequireScopes` 路由守卫、以及 `503` fail-closed（`Cache-Control: no-store`）；已纳入 `contract_test.go` 零依赖与公开 API 类型图门禁 |
 | P2 M5 已实现 · 动态密钥与通用声明扩展 | KMS/HSM 零重启轮换或自定义业务声明需求 | `keys.go`（`SigningKey`、`PublicKey`、`KeySet`、`ResolveSigningKey`、`ResolvePublicKeys`、`RotatingKeySet`、`SupportedAlgorithms`）+ `claims.go`（`ClaimsTarget`、`ClaimsRequest`、`ClaimsSource`、`ClaimsSourceFunc`、`ChainClaims`、`SanitizeClaims`、`IsReservedClaim`、`ReservedClaims`）+ `Dependencies.KeySet`/`ClaimsSource` | 支持 `RS256`/`ES256`/`EdDSA` 与任意 `crypto.Signer`（KMS/HSM），通过 `PrePublish`→`Switch`→`Retire` 三阶段实现零重启原子快照轮换，强制校验 SPEC §7 活跃签发密钥必在公开 JWKS 且算法/公钥一致；`ClaimsSource` 内建 19 字段 OIDC/OAuth2 保留声明守卫，禁止覆盖协议保留字段；已接入 `contrib/fosite`（发现/JWKS/ID Token/UserInfo/id_token_hint/Back-Channel Logout）与 `contrib/zitadel`（`WithKeySet` 与 `SetUserinfoFromScopes`） |
@@ -1056,7 +1056,7 @@ M1 Grant 到期为批准时刻加 CodeTTL 与 AccessTTL 之和，提前撤销优
 | P2 协议扩展 · RFC 8628 设备授权（已实现） | CLI / TV / IoT 等输入受限设备登录场景 | `device.go`（`GrantTypeDeviceCode`、`DeviceConfig`、`DeviceStatus`、`DeviceState`、`DevicePollResult`、`GenerateUserCode`/`NormalizeUserCode`、`Ledger.BeginDevice`/`LookupDeviceByUserCode`/`ApproveDevice`/`DenyDevice`/`PollDevice`）+ `Dependencies.Device` + `contrib/fosite`（`POST /device/authorize` 与 `POST /token`） | 根模块零外部依赖，复用冻结 `Token` 端点与标准 `g/`/`t/` 令牌生命周期（兼容内省/撤销/会话阻断），强制客户端归属、A26 精确过期边界与 RFC 8628 §3.5 `slow_down`（+5s 步进）限频；未配置 `Device` 时不挂载端点且发现文档不宣告 |
 | P2 协议扩展 · RFC 8693 令牌交换（已实现） | 微服务委托 / 跨受众令牌缩权交换场景 | `exchange.go`（`GrantTypeTokenExchange`、`TokenTypeAccessToken` 等 URN、`TokenExchangeRequest`/`TokenExchangeDecision`/`AllowExchange`/`ExchangeConfig`、`Dependencies.Exchange`/`AuthorizeExchange`、`Ledger.PublishExchange`）+ `contrib/fosite` `POST /token` | 根模块零外部依赖，仅允许机密客户端，强制宿主 `AllowExchange` 策略授权、禁止超出 `RequestedScopes` 扩权、禁止无源 `openid` 凭空签发 `openid`、可选 `actor_token` 委托开关；落库复用标准 `g/`/`t/` 绑定并自动受会话/主体/客户端撤销约束 |
 | P2 协议扩展 · RFC 9126 PAR（已实现） | 避免浏览器地址栏暴露敏感授权参数 / FAPI 前置 | `par.go`（`PARRequestURIPrefix`、`PARConfig`、`Ledger.PushAuthRequest`/`ConsumeAuthRequest`）+ `Dependencies.PAR` + `contrib/fosite`（`POST /par` 与 `GET /authorize`） | 根模块零外部依赖，强制 60s 默认（上限 10m）短有效期、客户端归属绑定、一次性原子消费与 A26 精确过期边界；支持 `RequirePAR` 强制拒绝明文 `/authorize` 请求 |
-| P2 协议扩展 · RFC 9449 DPoP（已实现） | 防令牌窃取 / 发送方约束（Sender-Constrained）令牌 | `dpop.go`（`DPoPConfig`、`DPoPVerifyInput`、`DPoPProof`、`DPoPThumbprint`、`VerifyDPoPProof`、`Ledger.ConsumeDPoP`）+ `Dependencies.DPoP` + `contrib/fosite`（发现文档与 `POST /token`） | 根模块纯标准库实现，仅放行非对称算法（`ES256`/`EdDSA`/`RS256`），强制校验 `typ=dpop+jwt`、拒绝内嵌私钥 JWK 参数、RFC 7638 `jkt` 指纹、`htm`/`htu`（禁 query/fragment）、A26 精确 `iat` 窗口、可选 `ath`/`nonce` 绑定与 `(jkt, jti)` 事务防重放 |
+| P2 协议扩展 · RFC 9449 证明校验（部分支持） | 令牌端点证明和防重放 | `Dependencies.DPoP`、`VerifyDPoPProof`、`Ledger.ConsumeDPoP` | 仅在 `POST /token` 校验。仍签发 Bearer，未实现访问和刷新令牌密钥绑定及资源端持有证明校验。发现文档省略 DPoP 元数据 |
 | P2 协议扩展 · RFC 9101 JAR（已实现） | 高安全金融/政务签名授权请求（FAPI PAR+JAR） | `jar.go`（`ClientKeyLookup`、`JARConfig`、`JARVerifyInput`、`VerifyRequestObject`）+ `Dependencies.JAR` + `contrib/fosite`（发现文档、`GET /authorize` 与 `POST /par`） | 根模块纯标准库实现，仅放行非对称算法（`ES256`/`EdDSA`/`RS256`，拒绝 `alg=none` 与对称签名），强制 `iss == client_id`、`aud == issuer`、A26 精确 `exp` 边界、有效期上限与禁止嵌套 `request`/`request_uri`；支持 `RequireJAR` 与 PAR+JAR 联动 |
 | P2 企业兼容 | 已签约应用明确要求 | SAML、CAS 独立子模块 | 独立元数据、票据或断言验证。不要给 `Provider` 增加兼容方法 |
 | 平台边界 | 目录同步、企业治理或应用管理 | Hurry IAM 或独立连接器 | LDAP、SCIM、组织、账号合并、审批、管理 UI、动态注册治理不进入协议 Core |
@@ -1065,7 +1065,7 @@ M1 Grant 到期为批准时刻加 CodeTTL 与 AccessTTL 之和，提前撤销优
 
 - **冻结不变项（不可退让）**：
   1. `Provider`、`OAuth2Provider`、`OIDCProvider` 签名永久冻结；不新增 `LogoutProvider`、`RevocationProvider`、`IntrospectionProvider`、`SessionProvider`、`ClaimsProvider`、`DeviceProvider`、`SSOProvider`、`NativeProvider` 或 `StoreProvider`。
-  2. `Store` 与 `Tx`（6 方法通用事务 KV）保持不变；存储统一收敛于 `storage/memory`、`storage/db`、`storage/rdb` 与 `storage/storetest`，不再拆分为多个独立数据库驱动包。
+  2. `Store` 与 `Tx` 保持不变。存储实现集中在 `storage/memory`、`storage/db` 和 `storage/rdb`，各自验证同一事务契约。
   3. 根模块（`github.com/apus-run/authxly`）始终保持零外部依赖；Fosite、ZITADEL、OIDC 客户端、Authnly/Authzly 与数据库驱动均以独立子模块接入。
 - **职责与抽象克制**：
   - 直接挂载能用吗？默认路径不得要求空包装器。替换一个方法是否只写一个覆盖？是否经外层分派而保留原生校验？
@@ -1233,7 +1233,6 @@ authxly/                       # 根模块（零外部依赖）：Core、冻结�
 ├── providertest/              # 公开零依赖跨引擎协议契约与安全回归测试套件（M7 已实现）
 ├── storage/
 │   ├── memory/                # 进程内事务 Store（根模块，零外部依赖）
-│   ├── storetest/             # 统一 Store/Tx 契约测试套件（根模块）
 │   ├── db/                    # 独立子模块：基于 gala/components/db（Postgres/MySQL/SQLite）
 │   └── rdb/                   # 独立子模块：基于 gala/components/rdb（Redis Lua 原子事务）
 ├── contrib/
@@ -1267,6 +1266,12 @@ authxly/                       # 根模块（零外部依赖）：Core、冻结�
 
 ## 14. 本轮变更
 
+- **验收**。`AUTHXLY_PG=1 ./verify.sh` 通过全部模块的静态检查、竞态测试、PostgreSQL 主备及共享存储测试。七个公开子模块各自通过外部消费检查，Fosite 额外运行 `Example_service`。临时覆盖测试确认误报 DPoP、丢失机器授权元数据、漏注册 `client_credentials` 都会触发测试失败。
+
+- **独立机器授权**。`contrib/fosite/service.go` 增加 `NewService(Config, Dependencies) (http.Handler, error)`。强制机密客户端、存储和机器策略，支持动态客户端。仅发布 `/.well-known/oauth-authorization-server`，不挂载浏览器和 OIDC 路由。可选 `ResourceAuth` 同时控制内省与撤销。原有 `New` 保留完整依赖校验。
+- **可独立消费**。公开子模块固定到已推送的依赖版本，移除本地替换。使用 `python3 scripts/check_consumer.py` 从仓库外复跑，发布顺序见 `docs/RELEASE_CANDIDATE.md` §5.2。
+- **适配器职责**。`provider.go` 负责浏览器模式装配，`oauth.go` 注册共享端点，`client.go` 处理客户端，`token.go` 分派授权类型。各授权流程与登出在同包独立文件中实现。根模块及冻结接口不增加依赖或方法。
+
 - **按端点包装与授权生命周期**。根包增加 `EndpointMiddleware`，复用两个引擎已有的 `Decorate` 与路径分派。三个 Provider 接口及 `Store`、`Tx` 方法集不变。可执行示例见 `ExampleEndpointMiddleware`。
 - **交互一致性**。直接同意、登录恢复和静默授权共用 `bindAccess`。已终止会话无法开始或恢复绑定的同意交互，原待确认记录也无法再读取或完成。登录恢复按已保存的登录开始时间计算十分钟窗口，保留原有 `at` 形参以兼容调用方，忽略传入值。在事务内写入 `interaction.started`，引用为同意交互 ID。交互授权与静默授权共用 `createGrant`。宿主仍负责身份和策略，适配器负责验证请求、原生注册和长期同意。
 - **按实例启用授权类型**。`contrib/fosite/token.go` 从同一组已启用处理函数生成发现文档的授权类型列表并分派请求。未启用的类型返回 `unsupported_grant_type`。令牌、设备授权和 PAR 统一解析最多 16 KiB 的表单正文，拒绝 URL 查询参数。授权码兑换将已校验的表单传给 Fosite。默认配置见 `TestFositeDefaultGrants`，可选能力由现有 P1、P2 端到端测试覆盖。
@@ -1276,9 +1281,9 @@ authxly/                       # 根模块（零外部依赖）：Core、冻结�
   - **根包纯标准库 JAR 请求对象验签（`jar.go`、`jar_test.go`、`provider.go`）**：新增 `ClientKeyLookup`、`JARConfig`（`ClientKeys`、`RequireJAR`、`MaxLifetime` 默认 5m、`ClockSkew` 默认 5s）、`JARVerifyInput`、`VerifyRequestObject` 及 `Dependencies.JAR`。仅放行非对称算法（`ES256`/`EdDSA`/`RS256`，拒绝 `alg=none` 及对称签名），强制校验 `iss == client_id`、`aud == issuer`、A26 精确 `exp` 边界、`nbf`/`iat` 偏移与有效期上限，并禁止载荷内嵌套 `request`/`request_uri`。
   - **协议适配（`contrib/fosite/provider.go`）**：仅在 `Dependencies.JAR != nil` 时校验 `ClientKeys != nil`、于发现文档宣告 `request_parameter_supported=true`、`request_object_signing_alg_values_supported`（及 `require_signed_request_object`），并在 `GET /authorize` 与 `POST /par`（FAPI PAR+JAR 联动）验签还原授权参数。
   - **验证与消融**：`scripts/ablation.py` 新增第 13 项 `jar_nested_request_guard`，运行 `python3 scripts/ablation.py` 达成 **13/13 KILLED**；已同步 `README.md`、刷新 `PUBLIC-API.txt` 并通过 `./verify.sh --root-only`。
-- **P2 协议扩展 · RFC 9449 DPoP（Demonstrating Proof of Possession）已实现**：
+- **P2 协议扩展 · RFC 9449 DPoP 证明校验（部分支持）**
   - **根包纯标准库 DPoP 验签与防重放（`dpop.go`、`dpop_test.go`、`provider.go`、`engine.go`）**：新增 `DPoPConfig`（`MaxAge` 默认 60s、`ClockSkew` 默认 5s、`RequireDPoP` 开关）、`DPoPVerifyInput`、`DPoPProof`、`DPoPThumbprint`（RFC 7638 SHA-256 base64url）、`VerifyDPoPProof`（仅允许 `ES256`/`EdDSA`/`RS256` 非对称算法，强制 `typ=dpop+jwt`、拒绝内嵌私钥字段 `d`/`p`/`q`/`dp`/`dq`/`qi`/`oth`/`k`、校验 `htm`/`htu` 禁 query 与 fragment、A26 精确 `iat` 过期边界与可选 `ath`/`nonce` 恒定时间比对）、`Ledger.ConsumeDPoP`（原子写入 `dpop/<hash(jkt,jti)>` 防重放）及 `Dependencies.DPoP`；`Ledger.Cleanup` 纳入 `dpop` 队列。
-  - **协议适配（`contrib/fosite/provider.go`）**：仅在 `Dependencies.DPoP != nil` 时于发现文档宣告 `dpop_signing_alg_values_supported`（`ES256`/`EdDSA`/`RS256`），并在 `POST /token` 校验并消费 `DPoP` 请求头（非法/重放/缺失且 `RequireDPoP=true` 时返回 400 `invalid_dpop_proof`）。
+  - Fosite 在 `contrib/fosite/token.go` 中校验请求证明。非法、重放及强制模式下缺失证明返回 400 `invalid_dpop_proof`。成功时仍签发 Bearer，发现文档省略 `dpop_signing_alg_values_supported`。详见 [RFC 9449 §5](https://www.rfc-editor.org/rfc/rfc9449.html#section-5)。
   - **验证与消融**：`scripts/ablation.py` 新增第 12 项 `dpop_reject_private_jwk`，运行 `python3 scripts/ablation.py` 达成 **12/12 KILLED**；已同步 `README.md`、刷新 `PUBLIC-API.txt` 并通过 `./verify.sh --root-only`。
 - **P2 协议扩展 · RFC 9126 Pushed Authorization Requests（PAR）已实现**：
   - **根包零依赖 PAR 状态机（`par.go`、`par_test.go`、`provider.go`、`types.go`、`engine.go`）**：新增 `PARRequestURIPrefix`（`urn:ietf:params:oauth:request_uri:`）、`PARConfig`（`TTL` 默认 60s 上限 10m、`RequirePAR` 开关）、`EventPARCreated` 与 `Dependencies.PAR`；`Ledger` 新增 `PushAuthRequest`（单事务检查客户端启用态、写入 `par/<hash>` 并入队清理队列与审计事件）与 `ConsumeAuthRequest`（强制客户端归属绑定、A26 精确过期边界与严格一次性原子消费）；`Ledger.Cleanup` 纳入 `par` 队列。

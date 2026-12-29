@@ -19,7 +19,9 @@ func (c Config) tokenHandler(db ax.Ledger, h Dependencies) ([]string, http.Handl
 		names = append(names, name)
 		grants[name] = handle
 	}
-	add("authorization_code", c.redeem)
+	if !c.serviceOnly {
+		add("authorization_code", c.redeem)
+	}
 	if h.Refresh != nil {
 		add("refresh_token", c.rotateRefresh)
 	}
