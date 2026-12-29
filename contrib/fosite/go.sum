@@ -34,8 +34,8 @@ github.com/antlr4-go/antlr/v4 v4.13.0 h1:lxCg3LAv+EUK6t1i0y1V6/SLeUi0eKEKdhQAlS8
 github.com/antlr4-go/antlr/v4 v4.13.0/go.mod h1:pfChB/xh/Unjila75QW7+VU4TSnWnnk9UTnmpPaOR2g=
 github.com/apus-run/authnly v0.2.1 h1:nELw4q+p3HmPGQ8eaa6Unkc2mlTafrXawTHvJxlH1VQ=
 github.com/apus-run/authnly v0.2.1/go.mod h1:+xOYaLolSrMVGXtK9Qg76/6UAaMPTHnv7lf0FdOOPsI=
-github.com/apus-run/authxly v0.1.1 h1:wsdwtS7U6bAioe2SRHpExsgZGz8OEguduhqEvQM73NU=
-github.com/apus-run/authxly v0.1.1/go.mod h1:2ULcSkfiBGq8DYd5IW0Jjo1/PWBidQT+9mAl9C2c3KE=
+github.com/apus-run/authxly v0.1.2 h1:OCfFvhFh9gUBmAO0eXTZOdoF3HFZM7YXcdl918hPv5E=
+github.com/apus-run/authxly v0.1.2/go.mod h1:2ULcSkfiBGq8DYd5IW0Jjo1/PWBidQT+9mAl9C2c3KE=
 github.com/apus-run/authxly/storage/db v0.1.0 h1:YAPCFPF7cvNjgaY+Qp/fEcyOdmUMMwo8e4GwtsAtM1c=
 github.com/apus-run/authxly/storage/db v0.1.0/go.mod h1:6wccvPYZMqBtXgW3VyRFu7AKF99BS/G/1YhLhucRCpw=
 github.com/apus-run/authzly v1.0.0 h1:cSXGq44Z/Ki4Y7P/n/m1Sw4N6R6eNBajpq1DH9r112E=
