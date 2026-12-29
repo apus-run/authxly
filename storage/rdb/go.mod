@@ -4,7 +4,7 @@ go 1.27
 
 require (
 	github.com/alicebob/miniredis/v2 v2.40.0
-	github.com/apus-run/authxly v0.0.0
+	github.com/apus-run/authxly v0.1.1
 	github.com/apus-run/gala/components/rdb v0.21.3
 )
 
@@ -15,5 +15,3 @@ require (
 	go.uber.org/atomic v1.12.0 // indirect
 	golang.org/x/sys v0.49.0 // indirect
 )
-
-replace github.com/apus-run/authxly => ../..
