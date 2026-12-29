@@ -1,4 +1,4 @@
-"""Check each adapter in an empty Go project, using a local preview or a published version."""
+"""Check installation in empty Go projects, using local previews or published versions."""
 import argparse
 import json
 import os
@@ -13,19 +13,25 @@ parser = argparse.ArgumentParser(description=__doc__)
 source = parser.add_mutually_exclusive_group()
 source.add_argument("--released", action="store_true", help="use each module's version from the release table")
 source.add_argument("--version", help="override the version for all selected modules")
-parser.add_argument("modules", nargs="*", help="submodules relative to the repo root (default: all)")
+parser.add_argument("modules", nargs="*", help="module directories (default: all submodules, plus the root for --released)")
 args = parser.parse_args()
 modules = sorted(root.glob("contrib/*/go.mod")) + sorted(root.glob("storage/*/go.mod"))
+core = root / "go.mod"
+core_name = core.read_text().split()[1]
 if args.modules:
     modules = [root / name / "go.mod" for name in args.modules]
+elif args.released:
+    modules.insert(0, core)
+if core in modules and not (args.released or args.version):
+    parser.error("the root module requires --released or --version")
 
 # Only release mode depends on the version table. Fail before installing
 # anything if a selected module has no unambiguous release.
 releases = {}
 if args.released:
     report = (root / "docs/RELEASE_CANDIDATE.md").read_text(encoding="utf-8")
-    for mod in modules:
-        path = mod.parent.relative_to(root).as_posix()
+    for mod in dict.fromkeys([core, *modules]):
+        path = core_name if mod == core else mod.parent.relative_to(root).as_posix()
         versions = re.findall(rf"^\| *`{re.escape(path)}` *\| *`(v\d+\.\d+\.\d+)` *\|", report, re.M)
         if len(versions) != 1:
             parser.error(f"expected one release for {path} in docs/RELEASE_CANDIDATE.md")
@@ -72,18 +78,34 @@ for mod in modules:
             subprocess.run([go, "get", f"{name}@{version}"], cwd=work, env=env, check=True)
         else:
             version = preview(mod, name, work, env)
-        (work / "main.go").write_text(f'package consumer\nimport _ "{name}"\n')
-        service = name.endswith("/contrib/fosite")
-        if service:
+        imports = f'package consumer\nimport _ "{name}"\n'
+        if mod == core:
+            imports += f'import _ "{name}/resource"\n'
+        (work / "main.go").write_text(imports)
+        tests = []
+        expected = {name: version}
+        if name.endswith("/contrib/fosite"):
             (work / "service_test.go").write_bytes((root / "examples/service_test.go").read_bytes())
+            tests.append("Example_service")
+        if not args.version and name.endswith(("/contrib/fosite", "/contrib/zitadel")):
+            fixtures = root / "scripts/testdata"
+            for src in (fixtures / "logout_test.go", fixtures / mod.parent.name / "provider_test.go"):
+                (work / src.name).write_bytes(src.read_bytes())
+            tests.append("TestLogoutFailure")
+            if args.released:
+                expected[core_name] = releases[core]
         result = subprocess.run([go, "test", mode, "-count=1", "-v", "."],
                                 cwd=work, env=env, text=True, stdout=subprocess.PIPE)
         if result.returncode:
             raise SystemExit(result.stdout or f"{name}: go test failed")
-        if service and "--- PASS: Example_service " not in result.stdout:
-            raise SystemExit("Example_service did not run")
-        selected = json.loads(subprocess.check_output([go, "list", "-m", "-json", name],
-                                                      cwd=work, env=env))
-        if selected.get("Replace") or selected["Version"] != version:
-            raise SystemExit(f"{name}: expected {version} without replacement")
-        print(f"OK {name}@{version}" + (" Example_service PASS" if service else ""), flush=True)
+        for test in tests:
+            if f"--- PASS: {test} " not in result.stdout:
+                raise SystemExit(f"{name}: {test} did not run")
+        for module, want in expected.items():
+            selected = json.loads(subprocess.check_output([go, "list", "-m", "-json", module],
+                                                          cwd=work, env=env))
+            if selected.get("Replace") or selected["Version"] != want:
+                raise SystemExit(f"{module}: expected {want} without replacement")
+        if args.released:
+            subprocess.run([go, "mod", "verify"], cwd=work, env=env, check=True)
+        print("OK", *(f"{m}@{v}" for m, v in expected.items()), *tests, flush=True)

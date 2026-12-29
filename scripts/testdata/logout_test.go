@@ -1,0 +1,108 @@
+package consumer
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/storage/memory"
+)
+
+const issuer = "https://id.example"
+
+func TestLogoutFailure(t *testing.T) {
+	failure := errors.New("private dependency detail")
+	var loginErr error
+	var confirmation ax.LogoutConfirmation
+	ends := 0
+	deps := ax.Dependencies{
+		Store: memory.New(),
+		Login: ax.CurrentFunc(func(*http.Request) (ax.Identity, error) {
+			if loginErr != nil {
+				return ax.Identity{}, loginErr
+			}
+			return ax.Identity{Subject: "alice", SessionRef: "session", AuthTime: time.Now()}, nil
+		}),
+		Status:  ax.StatusFunc(func(context.Context, string, string) (bool, error) { return true, nil }),
+		Policy:  ax.PolicyFunc(func(context.Context, ax.Access) (bool, error) { return true, nil }),
+		Consent: func(http.ResponseWriter, *http.Request, ax.Consent) { t.Fatal("unexpected consent") },
+		Logout:  func(_ http.ResponseWriter, _ *http.Request, c ax.LogoutConfirmation) { confirmation = c },
+		EndSession: func(_ context.Context, ref string) error {
+			if ref != "session" {
+				t.Fatal("wrong session")
+			}
+			ends++
+			if ends == 1 {
+				return failure
+			}
+			return nil
+		},
+	}
+	handler, endpoint := provider(t, deps)
+	request := func(method string, form url.Values, cookies []*http.Cookie, want int) []*http.Cookie {
+		t.Helper()
+		r := httptest.NewRequest(method, endpoint, strings.NewReader(form.Encode()))
+		if method == "POST" {
+			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			r.Header.Set("Origin", issuer)
+		}
+		for _, c := range cookies {
+			r.AddCookie(c)
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != want || w.Header().Get("Location") != "" || w.Header().Get("Cache-Control") != "no-store" || strings.Contains(w.Body.String(), failure.Error()) {
+			t.Fatalf("unexpected logout response for %s, got %d, want %d", method, w.Code, want)
+		}
+		return w.Result().Cookies()
+	}
+
+	loginErr = ax.ErrDenied
+	request("GET", nil, nil, 200)
+	loginErr = failure
+	request("GET", nil, nil, 503)
+	if confirmation.ID != "" || ends != 0 {
+		t.Fatal("unexpected interaction")
+	}
+
+	loginErr = nil
+	cookies := request("GET", nil, nil, 200)
+	if confirmation.ID == "" || confirmation.CSRF == "" {
+		t.Fatal("missing confirmation")
+	}
+	form := url.Values{"id": {confirmation.ID}, "csrf": {confirmation.CSRF}, "decision": {"confirm"}}
+	loginErr = http.ErrNoCookie
+	request("POST", form, cookies, 403)
+	loginErr = failure
+	request("POST", form, cookies, 503)
+	if ends != 0 {
+		t.Fatal("logout started during login outage")
+	}
+
+	// The same confirmation must still work. Once EndSession fails, only
+	// the host's pending work can be retried, not the browser confirmation.
+	loginErr = nil
+	request("POST", form, cookies, 503)
+	if ends != 1 {
+		t.Fatal("confirmation did not survive login outage")
+	}
+	request("POST", form, cookies, 403)
+	if ends != 1 {
+		t.Fatal("replayed confirmation called EndSession")
+	}
+	ledger := ax.Ledger{Store: deps.Store, Issuer: issuer}
+	for range 2 {
+		if err := ledger.RetryLogout(t.Context(), "session", deps.EndSession); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ends != 2 {
+		t.Fatalf("EndSession calls = %d, want 2", ends)
+	}
+}

@@ -89,7 +89,7 @@ AUTHXLY_PG=1 ./verify.sh
 (cd contrib/fosite && GOWORK=off go test -mod=readonly -tags standalone -race -count=1 ./...)
 ```
 
-[双引擎测试](../internal/providercheck/go.mod)通过本地替换组合当前源码。A11 的退出故障处理依赖根模块中的 [LogoutService](../internal/ssohttp/ssohttp.go)。§5.3 的正式根模块在登录查询失败时，退出页仍返回 200，退出确认返回 403。下次发布需先更新根模块，再更新两个适配器的依赖并在独立项目中复验 503。
+[双引擎测试](../internal/providercheck/go.mod)通过本地替换组合当前源码。核对发布版本的实际依赖与退出行为，请按 §5.2 在独立项目中复验。
 
 带 `AUTHXLY_PG=1` 的命令包含全量检查。[临时主备脚本](../contrib/fosite/run.sh)要求以普通用户运行，PATH 中有 `initdb`、`pg_ctl`、`psql`、`pg_basebackup` 和 `openssl`，本地端口 55439、55440 空闲。默认运行跳过需要临时 PostgreSQL 的用例。
 
@@ -111,8 +111,8 @@ AUTHXLY_PG=1 ./verify.sh
 
 1. 对外模块只能依赖可解析的版本，不能依赖本地 `replace` 或占位版本。若多个模块同时变更，按根模块、存储模块、适配器的依赖顺序逐个执行验证和发布。
 2. 运行全量验证以准备依赖缓存。执行 `python3 scripts/check_consumer.py`，在临时文件代理中预演本地子模块。临时版本不会上传。
-3. 验证通过后发布对应模块的标签。子模块标签带完整目录前缀，例如 `contrib/fosite/vX.Y.Z`。同步 §5.3、[README 安装命令](../README.md#安装与能力范围)和本地示例、测试的依赖声明。[`check_consumer.py`](../scripts/check_consumer.py) 从表格前两列读取目录和版本，每个子模块只保留一行。缺少或重复版本时检查失败。
-4. 执行 `GOPROXY=direct python3 scripts/check_consumer.py --released`。只验收单个模块时追加目录名，例如 `contrib/fosite`。复查历史版本时用 `--version vX.Y.Z contrib/fosite` 替代 `--released`。
+3. 验证通过后发布对应模块的标签。子模块标签带完整目录前缀，例如 `contrib/fosite/vX.Y.Z`。同步 §5.3、[README 安装命令](../README.md#安装与能力范围)和仓库内示例、测试的依赖声明。[`check_consumer.py`](../scripts/check_consumer.py) 从表格前两列读取目录和版本，每个模块只保留一行。缺少或重复版本时检查失败。
+4. 执行 `GOPROXY=direct python3 scripts/check_consumer.py --released` 逐个验证根模块和七个子模块。只复验本次三个模块时，追加 `. contrib/fosite contrib/zitadel`。复查历史安装时，用 `--version vX.Y.Z contrib/fosite` 替代 `--released`，跳过当前版本的退出断言。
 
 ### 5.3 正式版本安装验收
 
@@ -120,17 +120,20 @@ AUTHXLY_PG=1 ./verify.sh
 
 | 模块 | 正式版本 | 标签对应提交 | 外部项目结果 |
 |---|---|---|---|
-| `github.com/apus-run/authxly` | `v0.1.1` | [41360c7](https://github.com/apus-run/authxly/commit/41360c7e481bf94fadbb44f8be9434b118cef7b9) | Go 1.25.8 编译根包与 `resource`，无第三方依赖 |
+| `github.com/apus-run/authxly` | `v0.1.2` | [12a654b](https://github.com/apus-run/authxly/commit/12a654bd231af290e2508b1698f5362cd2e06cc3) | Go 1.25.8 编译根包与 `resource`，无第三方依赖 |
 | `storage/db` | `v0.1.0` | [e4a54d2](https://github.com/apus-run/authxly/commit/e4a54d2910923aa6cb5b1530e87384fbef742a46) | 安装、编译通过 |
 | `storage/rdb` | `v0.1.0` | `e4a54d2` | 安装、编译通过 |
 | `contrib/authnly` | `v0.1.0` | [06cd74a](https://github.com/apus-run/authxly/commit/06cd74a6b82dd43a6552d6e7fad2e72be211cda1) | 安装、编译通过 |
 | `contrib/authzly` | `v0.1.0` | `06cd74a` | 安装、编译通过 |
-| `contrib/fosite` | `v0.1.1` | [cc51870](https://github.com/apus-run/authxly/commit/cc51870c1433787f1aeec3f781369283309a09f3) | 安装、编译及 `Example_service` 通过，返回 200 和 `Cache-Control: no-store` |
+| `contrib/fosite` | `v0.1.2` | [a8dace4](https://github.com/apus-run/authxly/commit/a8dace4d581807584132cd4b72d20a649162d2db) | 安装、编译、`Example_service` 和退出故障测试通过 |
 | `contrib/oidcclient` | `v0.1.0` | `06cd74a` | 安装、编译通过 |
-| `contrib/zitadel` | `v0.1.0` | `06cd74a` | 安装、编译通过 |
+| `contrib/zitadel` | `v0.1.1` | `a8dace4` | 安装、编译和退出故障测试通过 |
 
-七个子模块使用 Go 1.27.5 验收。脚本在空项目中逐个执行 `go get`、`go test -mod=readonly` 和版本核对，并确认 Fosite 的 `Example_service` 实际运行。
+使用 Go 1.27.5 逐个验收表中八个模块，`go get`、`go test -mod=readonly`、`go mod verify` 和版本核对均通过。另用 Go 1.25.8 验证根模块。此次仅发布根模块、Fosite 和 ZITADEL，其他五个公开模块沿用原标签。
 
-**Fosite 补丁验收**　与此前的 `contrib/fosite/v0.1.0` 相比，独立项目选中的 378 个模块中，只有 Fosite 自身和 `gorm.io/driver/mysql` 的版本变化。该驱动从 `v1.6.0` 升到 `v1.6.1`，`go mod verify` 通过。根模块和其他六个子模块未重新发布。
+**退出故障验收**　两个独立项目分别只安装 [Fosite](../scripts/testdata/fosite/provider_test.go) 或 [ZITADEL](../scripts/testdata/zitadel/provider_test.go)，均自动选中表中的根模块版本。[TestLogoutFailure](../scripts/testdata/logout_test.go) 验证了以下行为。
+
+- 登录查询故障时，退出页和提交确认均返回 503，不重定向、不泄露底层错误、不调用 `EndSession`。服务恢复后原确认仍可使用。
+- `EndSession` 失败时返回 503，重复提交确认返回 403。宿主调用两次 `RetryLogout`，仅首次重新执行 `EndSession`。
 
 **已知警告**　Go 在安装 Fosite 时提示 `github.com/dgraph-io/ristretto v1.0.0` 已撤回。`go mod why -m github.com/dgraph-io/ristretto` 显示该依赖由 `github.com/ory/fosite v0.49.0` 引入。[上游撤回说明](https://github.com/dgraph-io/ristretto/blob/v1.0.1/go.mod)指出版本兼容性问题，`v1.0.1` 也已撤回。本次保留上游依赖选择，未给消费方添加 `replace`。升级时需复验 Fosite 的兼容性。
