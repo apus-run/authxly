@@ -1,0 +1,1445 @@
+package authxly // import "github.com/apus-run/authxly"
+
+Package authxly is a modular, composable, and zero-dependency core for OAuth
+2.0, OpenID Connect, and SSO in Go across three protocol roles: Provider
+(AS/OP), Client (RP via contrib/oidcclient), and Resource (RS via resource/).
+
+# Choosing a provider
+
+Import contrib/fosite for a configured server or contrib/zitadel to reuse native
+OP storage. Keep their complete HTTP handlers for browser routes. OAuth2Provider
+and OIDCProvider can be consumed separately. Provider composes both. Embed it
+to override a single operation with a Decorator. Wrap applies middleware to the
+entire HTTP handler.
+
+# State, reliability, and recovery
+
+Pass a distinct Namespace per tenant, issuer, and engine. Use Update for local
+transactional mutations. On ErrCommitUnknown, never return a credential or
+replay issuance. UpdateOnce deduplicates local consumer work by immutable
+operation ID. Use Checkpoint and Ready to guard against stale snapshot
+rollbacks, Ledger.Backfill for legacy index migration, and Ledger.Reclaim
+for sharded exact-digest archival. The host schedules Ledger.DrainEvents,
+Ledger.RetryLogouts, Ledger.DeliverLogoutJobs, and Ledger.Cleanup and owns retry
+policy.
+
+CONSTANTS
+
+const (
+	GrantTypeTokenExchange = "urn:ietf:params:oauth:grant-type:token-exchange"
+	TokenTypeAccessToken   = "urn:ietf:params:oauth:token-type:access_token"
+	TokenTypeRefreshToken  = "urn:ietf:params:oauth:token-type:refresh_token"
+	TokenTypeIDToken       = "urn:ietf:params:oauth:token-type:id_token"
+	TokenTypeJWT           = "urn:ietf:params:oauth:token-type:jwt"
+)
+    RFC 8693 OAuth 2.0 Token Exchange grant type and standard token type URNs.
+
+const (
+	AlgRS256 = "RS256"
+	AlgES256 = "ES256"
+	AlgEdDSA = "EdDSA"
+)
+    Supported asymmetric JWS signing algorithms for dynamic KeySet. Symmetric
+    algorithms (HS*) and "none" are intentionally unsupported.
+
+const (
+	EventInteractionStarted      = "interaction.started"
+	EventGrantApproved           = "grant.approved"
+	EventGrantDenied             = "grant.denied"
+	EventCodeExchanged           = "code.exchanged"
+	EventCodeReused              = "code.reused"
+	EventTokenRevoked            = "token.revoked"
+	EventGrantRevoked            = "grant.revoked"
+	EventSessionLogoutPending    = "session.logout_pending"
+	EventSessionEnded            = "session.ended"
+	EventClientDisabled          = "client.disabled"
+	EventServiceTokenIssued      = "service_token.issued"
+	EventRefreshIssued           = "refresh_token.issued"
+	EventRefreshRotated          = "refresh_token.rotated"
+	EventRefreshReused           = "refresh_token.reused"
+	EventRefreshRevoked          = "refresh_token.revoked"
+	EventConsentSaved            = "consent.saved"
+	EventConsentRevoked          = "consent.revoked"
+	EventBackChannelLogoutSent   = "backchannel_logout.sent"
+	EventBackChannelLogoutFailed = "backchannel_logout.failed"
+	EventDeviceStarted           = "device.started"
+	EventDeviceApproved          = "device.approved"
+	EventDeviceDenied            = "device.denied"
+	EventTokenExchanged          = "token.exchanged"
+	EventPARCreated              = "par.created"
+)
+    Standard transactional protocol event kinds (SPEC §10).
+
+const BackChannelLogoutEventURI = "http://schemas.openid.net/event/backchannel-logout"
+    BackChannelLogoutEventURI is the required OpenID Connect Back-Channel Logout
+    1.0 events claim key.
+
+const DefaultConsentTTL = 30 * 24 * time.Hour
+    DefaultConsentTTL is used when Dependencies.Consents is enabled and
+    ConsentTTL is unset.
+
+const GrantTypeDeviceCode = "urn:ietf:params:oauth:grant-type:device_code"
+    GrantTypeDeviceCode is the RFC 8628 OAuth 2.0 Device Authorization Grant
+    type.
+
+const MinClientSecretBytes = 32
+    MinClientSecretBytes is the minimum byte length required for confidential
+    OAuth 2.0 client secrets.
+
+const PARRequestURIPrefix = "urn:ietf:params:oauth:request_uri:"
+    PARRequestURIPrefix is the standard RFC 9126 §2.2 request_uri URN prefix.
+
+
+VARIABLES
+
+var (
+	ErrDenied    = errors.New("denied")
+	ErrNotFound  = errors.New("key not found")
+	ErrDuplicate = errors.New("authxly: duplicate record")
+	ErrConflict  = errors.New("authxly: stale client revision")
+)
+    Core sentinel errors.
+
+var ErrCommitUnknown = errors.New("authxly: commit outcome unknown")
+    ErrCommitUnknown means that Commit returned an error without a portable
+    proof of rollback. Never replay issuance or release a credential on this
+    error.
+
+
+FUNCTIONS
+
+func Check(c context.Context, p Policy, a Access) error
+func Checkpoint(c context.Context, s Store, previous, next string) error
+    Checkpoint advances a quiesced namespace. Pin next independently of backups.
+    Never auto-initialize on startup. Use a fresh random identifier per cut.
+
+func DPoPThumbprint(pub crypto.PublicKey) (string, error)
+    DPoPThumbprint computes the RFC 7638 SHA-256 JWK thumbprint (base64url
+    without padding) for an *ecdsa.PublicKey (P-256), ed25519.PublicKey,
+    or *rsa.PublicKey (>= 2048 bits).
+
+func DeliverBackChannelHTTP(c context.Context, client *http.Client, targetURI, logoutToken string) error
+    DeliverBackChannelHTTP posts a signed logout_token to an RP's HTTPS
+    backchannel_logout_uri per OIDC Back-Channel Logout 1.0 §2.5.
+
+func GenerateUserCode() (string, error)
+    GenerateUserCode generates an RFC 8628 §6.1 unambiguous 8-character
+    uppercase consonant user code formatted as "XXXX-XXXX" (over 25 billion
+    combinations).
+
+func HashClientSecret(secret string) (string, error)
+    HashClientSecret produces a salted HMAC-SHA256 verifier
+    ("s256$<salt>$<mac>") for a high-entropy confidential client secret of at
+    least MinClientSecretBytes.
+
+func IsReservedClaim(name string) bool
+    IsReservedClaim reports whether name is one of the 19 OIDC/OAuth2
+    protocol-reserved claims protected from custom claim injection.
+
+func MatchRedirectURI(registered, requested string, public bool) bool
+    MatchRedirectURI checks whether requested matches a registered redirect URI.
+    Exact string equality is required except for public client RFC 8252
+    loopback registrations with no explicit port, where any valid ephemeral port
+    (1..65535) on the exact same IP literal, path, and query is permitted.
+
+func NormalizeUserCode(raw string) string
+    NormalizeUserCode canonicalizes user-entered device codes by uppercasing and
+    stripping spaces and hyphens. Returns "" if the result is not a valid 8-char
+    code from the unambiguous alphabet.
+
+func Ready(c context.Context, s Store, expected string) error
+    Ready checks an externally supplied checkpoint. A mismatch never repairs
+    itself.
+
+func ReadyCheck(c context.Context, store Store, checks ...func(context.Context) error) error
+    ReadyCheck performs a read-only readiness check against store and any
+    additional host checks (such as signing key availability) without creating
+    grants. For deployment checkpoint gating, use Ready(ctx, store, expected).
+
+func ReadyHandler(store Store, checks ...func(context.Context) error) http.Handler
+    ReadyHandler serves a sanitized HTTP readiness probe returning 200
+    when ReadyCheck succeeds and 503 without leaking internal error strings
+    otherwise.
+
+func ReservedClaims() []string
+    ReservedClaims returns a sorted copy of all 19 protected protocol claim
+    names.
+
+func SanitizeClaims(raw map[string]any) map[string]any
+    SanitizeClaims returns a new map containing only non-empty, non-reserved
+    custom claims from raw. Returns nil when no allowed claims remain.
+
+func SessionID(issuer, clientID, sessionRef string) string
+    SessionID derives a deterministic pairwise opaque sid bound to (issuer,
+    clientID, sessionRef). It never exposes the host's raw SessionRef to relying
+    parties.
+
+func SupportedAlgorithms(keys []PublicKey) []string
+    SupportedAlgorithms returns the deduplicated list of JWS algorithms present
+    across keys, preserving first-seen order.
+
+func Update(c context.Context, s Store, fn func(Tx) error) error
+    Update never retries a callback. When Commit returns an error, it is joined
+    with ErrCommitUnknown so callers never blindly replay issuance.
+
+func UpdateOnce(c context.Context, s Store, id string, fn func(Tx) error) error
+    UpdateOnce records a receipt in the same transaction as the consumer's
+    mutation. The key must identify exactly one immutable operation in this
+    namespace. fn must only modify the supplied Tx, never an external service.
+
+func ValidRedirectURI(raw string, public bool) bool
+    ValidRedirectURI validates a registered or requested redirect URI.
+    Confidential clients (public == false) must use HTTPS with a non-empty host.
+    Public clients (public == true) additionally allow RFC 8252 native loopback
+    IP literals (127.0.0.1 or ::1 over http) and reverse-DNS private-use
+    custom URI schemes (e.g. com.example.app:/callback). Fragments, userinfo,
+    control/space characters, and reserved OAuth response query parameter names
+    are always rejected.
+
+func ValidateLogoutTokenClaims(claims BackChannelLogoutClaims, issuer, clientID string, now time.Time, clockSkew time.Duration) error
+    ValidateLogoutTokenClaims verifies an OIDC Back-Channel Logout 1.0
+    logout_token claim set against issuer, clientID, current time, and allowed
+    clockSkew.
+
+func VerifyClientSecret(secret, encodedHash string) bool
+    VerifyClientSecret verifies secret against an encoded hash produced by
+    HashClientSecret using constant-time comparison.
+
+func VerifyClientSecrets(secret string, creds []ClientSecret, now time.Time) bool
+    VerifyClientSecrets verifies secret against a set of hashed credentials for
+    overlap rotation. Credentials with a non-zero ExpiresAt expire strictly when
+    now is equal to or after ExpiresAt (SPEC A26).
+
+func VerifyRequestObject(in JARVerifyInput) (url.Values, error)
+    VerifyRequestObject verifies an RFC 9101 signed request object JWT using
+    only the Go standard library and returns the verified authorization
+    parameters as url.Values. It enforces asymmetric algorithm whitelisting
+    (ES256/EdDSA/RS256), client key signature verification, iss == ClientID,
+    aud == Issuer, A26 exact exp boundary, nbf/iat skew, lifetime cap, and
+    forbids nested request/request_uri.
+
+func Wrap(h http.Handler, outerToInner ...Middleware) http.Handler
+
+TYPES
+
+type Access struct {
+	Subject, ClientID, Audience string
+	Scopes                      []string
+}
+    Access describes an authorization decision tuple.
+
+type AllowExchange func(context.Context, TokenExchangeRequest) (TokenExchangeDecision, bool, error)
+    AllowExchange authorizes an RFC 8693 token exchange request. Return
+    (decision, true, nil) to allow, (zero, false, nil) to deny, or (zero, false,
+    err) on an operational dependency failure.
+
+type AllowService func(context.Context, ServiceIdentity) (bool, error)
+    AllowService authorizes a machine-to-machine client_credentials request.
+    Return (true, nil) to allow, (false, nil) to deny, or (false, err) on
+    dependency failure.
+
+type BackChannelLogoutClaims struct {
+	Issuer   string         `json:"iss"`
+	Subject  string         `json:"sub,omitempty"`
+	Audience any            `json:"aud"`
+	IssuedAt int64          `json:"iat"`
+	Expires  int64          `json:"exp,omitempty"`
+	JTI      string         `json:"jti"`
+	SID      string         `json:"sid,omitempty"`
+	Nonce    string         `json:"nonce,omitempty"`
+	Events   map[string]any `json:"events"`
+}
+    BackChannelLogoutClaims represents the standard JWT claim set of an OIDC
+    Back-Channel Logout 1.0 logout_token.
+
+type ClaimsRequest struct {
+	Subject       string
+	ClientID      string
+	Audience      string
+	GrantedScopes []string
+	Target        ClaimsTarget
+}
+    ClaimsRequest describes the authenticated authorization context for
+    resolving custom claims.
+
+type ClaimsSource interface {
+	Claims(ctx context.Context, req ClaimsRequest) (map[string]any, error)
+}
+    ClaimsSource resolves optional custom claims for ID Tokens or UserInfo. Any
+    protocol-reserved OIDC/OAuth2 claim returned by a ClaimsSource is stripped
+    by the built-in 19-field guard and can never overwrite protocol claims.
+
+func ChainClaims(sources ...ClaimsSource) ClaimsSource
+    ChainClaims composes multiple ClaimsSources in order. Later non-reserved
+    keys overwrite earlier keys, nil sources are ignored, reserved claims are
+    stripped at every layer, and any error or context cancellation fails closed.
+
+type ClaimsSourceFunc func(ctx context.Context, req ClaimsRequest) (map[string]any, error)
+    ClaimsSourceFunc adapts a function into a ClaimsSource.
+
+func (f ClaimsSourceFunc) Claims(ctx context.Context, req ClaimsRequest) (map[string]any, error)
+
+type ClaimsTarget string
+    ClaimsTarget identifies where custom claims will be emitted.
+
+const (
+	ClaimsTargetIDToken  ClaimsTarget = "id_token"
+	ClaimsTargetUserInfo ClaimsTarget = "userinfo"
+)
+type ClientAuthenticator func(ctx context.Context, clientID, secret string) error
+    ClientAuthenticator verifies a confidential client's secret independently
+    of ClientView metadata. Return nil on valid credentials, ErrDenied for
+    invalid or unknown credentials, or another error on operational failure
+    (fail-closed).
+
+type ClientKeyLookup func(ctx context.Context, clientID string) ([]PublicKey, error)
+    ClientKeyLookup resolves the registered asymmetric public verification keys
+    for a client (used by RFC 9101 JAR request object verification).
+
+type ClientSecret struct {
+	ID        string
+	Hash      string
+	ExpiresAt time.Time
+}
+    ClientSecret stores one hashed client credential with an optional expiry
+    window for zero-downtime secret rotation. Never store plaintext secrets
+    here.
+
+type ClientView struct {
+	ID, Revision                                        string
+	Enabled, Public                                     bool
+	BackChannelLogoutURI                                string
+	RedirectURIs, LogoutRedirectURIs, Scopes, Audiences []string
+}
+    ClientView restricts a native registration. It never holds client secrets.
+
+type Consent struct {
+	ID, CSRF, ClientID, Subject string
+	Scopes                      []string
+}
+    Consent contains display fields and two one-use form values for POST
+    /approve.
+
+type ConsentKey struct {
+	Subject, ClientID, ClientRevision, Audience string
+}
+    ConsentKey identifies one remembered consent scope set bound to a specific
+    subject, client, client revision, and audience.
+
+type ConsentStore interface {
+	Find(context.Context, ConsentKey) (RememberedConsent, bool, error)
+	Save(context.Context, ConsentKey, RememberedConsent) error
+	Delete(context.Context, ConsentKey) error
+}
+    ConsentStore persists remembered user consents keyed by subject, client,
+    client revision, and audience.
+
+type Current interface {
+	Current(*http.Request) (Identity, error)
+}
+
+type CurrentFunc func(*http.Request) (Identity, error)
+
+func (f CurrentFunc) Current(r *http.Request) (Identity, error)
+
+type DPoPConfig struct {
+	// MaxAge is the maximum age of a DPoP proof iat claim (default 60s).
+	MaxAge time.Duration
+	// ClockSkew is the allowed future clock skew on iat (default 5s).
+	ClockSkew time.Duration
+	// RequireDPoP rejects token endpoint requests that omit a valid DPoP header.
+	RequireDPoP bool
+}
+    DPoPConfig enables RFC 9449 Demonstrating Proof of Possession (DPoP) when
+    non-nil on Dependencies. When nil, DPoP metadata is omitted from discovery.
+
+func (c *DPoPConfig) ProofMaxAge() time.Duration
+    ProofMaxAge returns the effective maximum age of a DPoP proof.
+
+func (c *DPoPConfig) Skew() time.Duration
+    Skew returns the effective clock skew allowance for DPoP proofs.
+
+type DPoPProof struct {
+	Thumbprint string
+	JTI        string
+	Algorithm  string
+	IssuedAt   time.Time
+}
+    DPoPProof is the verified metadata extracted from a valid RFC 9449 proof.
+
+func VerifyDPoPProof(in DPoPVerifyInput) (DPoPProof, error)
+    VerifyDPoPProof validates an RFC 9449 DPoP proof JWT using only
+    the Go standard library: typ=dpop+jwt, asymmetric alg whitelist
+    (ES256/EdDSA/RS256), public-only embedded JWK, cryptographic signature,
+    htm/htu/jti/iat bounds, optional ath access token hash binding, and optional
+    nonce binding.
+
+type DPoPVerifyInput struct {
+	Proof         string
+	Method        string
+	URI           string
+	AccessToken   string
+	ExpectedNonce string
+	MaxAge        time.Duration
+	ClockSkew     time.Duration
+	Now           time.Time
+}
+    DPoPVerifyInput contains the HTTP request context and options required to
+    verify an RFC 9449 DPoP proof JWT.
+
+type Decorator func(Provider) Provider
+    Decorator wraps one provider at assembly time. Its result must be
+    concurrency safe.
+
+type Deliver func(context.Context, Event) error
+    Deliver consumes one outbox event. Consumers must deduplicate by Event.ID.
+
+type Dependencies struct {
+	// GrantIssued receives an internal grant reference after commit. Never expose it to the RP.
+	GrantIssued func(context.Context, string, Access)
+	Consent     func(http.ResponseWriter, *http.Request, Consent)
+	// BeginLogin is invoked when authorization requires authentication or reauthentication
+	// (unauthenticated, prompt=login, or max_age exceeded). If nil, unauthenticated
+	// requests return 401.
+	BeginLogin func(http.ResponseWriter, *http.Request, LoginRequest)
+	// EndSession terminates the exact host session identified by sessionRef.
+	// Setting EndSession enables the RP-Initiated logout endpoint and advertises
+	// end_session_endpoint in discovery.
+	EndSession EndSession
+	// Logout renders the logout confirmation page. If nil when EndSession is set,
+	// a minimal safe confirmation form is rendered.
+	Logout  func(http.ResponseWriter, *http.Request, LogoutConfirmation)
+	Store   Store
+	Login   Current
+	Status  SessionStatus
+	Policy  Policy
+	Profile ProfileFunc
+	// ReadProfile optionally supersedes Profile to supply name, email, and email_verified
+	// claims gated strictly by grantedScopes ("profile" and "email").
+	ReadProfile ReadProfile
+	// ResourceAuth enables introspection and revocation together. Return the authenticated
+	// resource audience, ErrDenied for invalid credentials, or an operational error.
+	ResourceAuth func(ctx context.Context, id, secret string) (string, error)
+	// AllowService optionally enables machine-to-machine client_credentials token issuance.
+	// When nil, client_credentials is disabled and omitted from discovery metadata.
+	AllowService AllowService
+	// Refresh optionally enables refresh_token issuance, single-use rotation, and family
+	// revocation. When nil, refresh_token is disabled and omitted from discovery metadata.
+	Refresh *RefreshConfig
+	// Consents optionally enables remembered user consent so repeat authorization
+	// requests whose scopes are already covered by a valid, unexpired consent for
+	// the current client revision can skip re-prompting (and allow prompt=none to
+	// succeed). When nil, every authorization requires interactive consent.
+	Consents ConsentStore
+	// ConsentTTL controls how long newly approved consents are remembered when
+	// Consents is non-nil. Defaults to DefaultConsentTTL (30 days) when <= 0.
+	ConsentTTL time.Duration
+	// KeySet optionally supplies a dynamic crypto.Signer-backed signing and
+	// verification key set for zero-restart key rotation (KMS/HSM compatible).
+	KeySet KeySet
+	// ClaimsSource optionally supplies custom claims for ID Tokens and UserInfo.
+	// All 19 OIDC/OAuth2 protocol-reserved claims are automatically stripped.
+	ClaimsSource ClaimsSource
+	// LookupClient optionally resolves dynamic ClientView metadata per request
+	// without exposing secrets. Ledger.LookupClient satisfies this signature.
+	LookupClient LookupClient
+	// AuthenticateClient optionally verifies confidential client secrets
+	// independently of ClientView metadata. Ledger.VerifyClientSecret satisfies
+	// this signature.
+	AuthenticateClient ClientAuthenticator
+	// Device optionally enables the RFC 8628 Device Authorization Grant.
+	// When nil, device endpoints and grant_type are disabled and omitted from
+	// discovery metadata.
+	Device *DeviceConfig
+	// Exchange optionally enables the RFC 8693 OAuth 2.0 Token Exchange grant.
+	// When nil, token exchange is disabled and omitted from discovery metadata.
+	Exchange *ExchangeConfig
+	// PAR optionally enables RFC 9126 Pushed Authorization Requests.
+	// When nil, the /par endpoint is disabled and omitted from discovery metadata.
+	PAR *PARConfig
+	// DPoP optionally enables RFC 9449 Demonstrating Proof of Possession (DPoP).
+	// When nil, DPoP metadata is omitted from discovery.
+	DPoP *DPoPConfig
+	// JAR optionally enables RFC 9101 JWT-Secured Authorization Requests.
+	// When nil, signed request objects are rejected and omitted from discovery.
+	JAR *JARConfig
+}
+
+func (h Dependencies) AllowMachine(ctx context.Context, id ServiceIdentity) error
+    AllowMachine checks whether a client_credentials request is permitted.
+    Identity scopes (openid, profile, email) are always rejected so machine
+    tokens never impersonate a human user or OIDC session.
+
+func (h Dependencies) AuthorizeExchange(ctx context.Context, req TokenExchangeRequest) (TokenExchangeDecision, error)
+    AuthorizeExchange evaluates the host AllowExchange policy and enforces
+    fail-closed scope and token-type invariants.
+
+func (h Dependencies) Bound(ctx context.Context, ref string, a Access) error
+
+func (h Dependencies) BoundRefresh(ctx context.Context, ref string, a Access, offline bool) error
+    BoundRefresh checks authorization for a refresh token or its derived
+    access token. Online tokens always verify both host session liveness
+    and policy. Offline tokens skip the browser session liveness check only
+    when Dependencies.Refresh.OfflineSurvivesLogout is explicitly enabled,
+    while still enforcing policy, subject/client revisions, and grant/family
+    revocations.
+
+func (h Dependencies) ConsentDuration() time.Duration
+    ConsentDuration returns the effective TTL for newly remembered consents.
+
+func (h Dependencies) CustomClaims(ctx context.Context, req ClaimsRequest) (map[string]any, error)
+    CustomClaims resolves optional custom claims via Dependencies.ClaimsSource
+    with defensive scope copying and the 19-field protocol-reserved claim guard.
+
+func (h Dependencies) NotifyGrantIssued(ctx context.Context, grantRef string, a Access)
+    NotifyGrantIssued invokes GrantIssued if configured, isolating any panic so
+    an external observer failure cannot abort an already-committed grant flow.
+
+func (h Dependencies) ResolveClient(ctx context.Context, id string) (ClientView, bool, error)
+    ResolveClient resolves dynamic client metadata via LookupClient if
+    configured, returning defensive copies of slice fields.
+
+func (h Dependencies) UserClaims(ctx context.Context, subject, clientID string, grantedScopes []string) (Profile, error)
+    UserClaims resolves optional identity claims strictly filtered by
+    grantedScopes. Only "profile" releases Name, and only "email" releases Email
+    and EmailVerified.
+
+func (h Dependencies) VerifyClient(ctx context.Context, clientID, secret string) error
+    VerifyClient authenticates a confidential client secret via
+    AuthenticateClient. Missing authenticator or empty inputs fail closed with
+    ErrDenied.
+
+type DeviceConfig struct {
+	// VerificationURI is the fixed HTTPS URL of the host's device verification
+	// page where the user enters the user_code.
+	VerificationURI string
+	// TTL is the lifetime of a pending device authorization request (default 10m).
+	TTL time.Duration
+	// Interval is the minimum polling interval enforced on the token endpoint (default 5s).
+	Interval time.Duration
+	// AccessTTL is the lifetime of access tokens issued via device flow (default 599s).
+	AccessTTL time.Duration
+}
+    DeviceConfig enables the RFC 8628 Device Authorization Grant when non-nil
+    on Dependencies. When nil, device endpoints and grant type are disabled and
+    omitted from discovery metadata.
+
+func (c *DeviceConfig) Lifetime() time.Duration
+    Lifetime returns the effective device authorization lifetime.
+
+func (c *DeviceConfig) PollInterval() time.Duration
+    PollInterval returns the effective minimum polling interval.
+
+func (c *DeviceConfig) TokenTTL() time.Duration
+    TokenTTL returns the effective access token lifetime for device grants.
+
+type DevicePollResult struct {
+	Status     DeviceStatus
+	GrantRef   string
+	SessionRef string
+	Subject    string
+	Payload    []byte
+	Interval   time.Duration
+}
+    DevicePollResult is the outcome of one atomic Ledger.PollDevice call.
+
+type DeviceState struct {
+	ClientID  string
+	Audience  string
+	Scopes    []string
+	ExpiresAt time.Time
+	Status    DeviceStatus
+}
+    DeviceState is the read-only metadata returned to the host verification UI
+    when looking up a user_code. It intentionally omits the device_code.
+
+type DeviceStatus string
+    DeviceStatus represents the RFC 8628 polling state of a device request.
+
+const (
+	DevicePending      DeviceStatus = "authorization_pending"
+	DeviceSlowDown     DeviceStatus = "slow_down"
+	DeviceAccessDenied DeviceStatus = "access_denied"
+	DeviceExpired      DeviceStatus = "expired_token"
+	DeviceApproved     DeviceStatus = "approved"
+)
+type EndSession func(ctx context.Context, sessionRef string) error
+    EndSession terminates the exact host session identified by sessionRef.
+    Implementations must be idempotent and never revoke other sessions.
+
+type Event struct {
+	ID, Issuer, Kind, Reference string
+	OccurredAt                  time.Time
+}
+    Event represents a persisted protocol outbox event. It carries only opaque
+    references and never raw tokens, secrets, or form bodies.
+
+type ExchangeConfig struct {
+	// Allow is the required host policy hook authorizing each exchange.
+	Allow AllowExchange
+	// AccessTTL is the default lifetime of exchanged access tokens (default 599s).
+	AccessTTL time.Duration
+	// AllowDelegation permits actor_token delegation exchanges when true.
+	AllowDelegation bool
+}
+    ExchangeConfig enables the RFC 8693 OAuth 2.0 Token Exchange grant when
+    non-nil on Dependencies. When nil, token exchange is disabled and omitted
+    from discovery metadata.
+
+func (c *ExchangeConfig) TokenTTL() time.Duration
+    TokenTTL returns the effective lifetime for an exchanged access token.
+
+type Identity struct {
+	Subject, SessionRef string
+	ReauthenticatedFor  string
+	AuthTime            time.Time
+}
+    Identity represents the authenticated host user and session binding.
+
+func (i Identity) SatisfiesAuth(interactionID string, force bool, maxAge *time.Duration, now time.Time) bool
+    SatisfiesAuth reports whether the identity is authenticated and satisfies
+    any force-reauthentication (prompt=login) or max_age constraint for
+    interactionID.
+
+type JARConfig struct {
+	// ClientKeys resolves registered public keys for the requesting client.
+	ClientKeys ClientKeyLookup
+	// RequireJAR rejects unsigned authorization requests that omit a signed
+	// request object and advertises require_signed_request_object=true.
+	RequireJAR bool
+	// MaxLifetime caps the maximum validity window (exp - iat) of a request
+	// object (default 5m).
+	MaxLifetime time.Duration
+	// ClockSkew is the allowed clock skew for nbf/iat checks (default 5s).
+	ClockSkew time.Duration
+}
+    JARConfig enables RFC 9101 JWT-Secured Authorization Requests (JAR) when
+    non-nil on Dependencies. When nil, request_parameter_supported is omitted.
+
+func (c *JARConfig) LifetimeLimit() time.Duration
+    LifetimeLimit returns the effective maximum lifetime for a JAR request
+    object.
+
+func (c *JARConfig) Skew() time.Duration
+    Skew returns the effective clock skew allowance for JAR verification.
+
+type JARVerifyInput struct {
+	RequestObject string
+	ClientID      string
+	Issuer        string
+	Keys          []PublicKey
+	MaxLifetime   time.Duration
+	ClockSkew     time.Duration
+	Now           time.Time
+}
+    JARVerifyInput contains the inputs required to verify an RFC 9101 signed
+    authorization request object JWT.
+
+type KeySet interface {
+	SigningKey(ctx context.Context) (SigningKey, error)
+	Keys(ctx context.Context) ([]PublicKey, error)
+}
+    KeySet supplies the active signing key and all currently published
+    verification keys for zero-restart key rotation (pre-publish -> switch
+    -> retire). Implementations must be concurrency safe and honor context
+    cancellation.
+
+type Ledger struct {
+	Store  Store
+	Issuer string
+	Now    func() time.Time
+}
+    Ledger combines transactional CRUD into protocol transitions. Assign a
+    dedicated Store namespace to each issuer.
+
+func (l Ledger) Approve(c context.Context, k, ref string, body []byte, id string) (bool, error)
+
+func (l Ledger) ApproveDevice(c context.Context, userCode, subject, sessionRef string, payload []byte) (bool, error)
+    ApproveDevice atomically approves a pending device authorization request on
+    behalf of an authenticated host user and consumes the user_code.
+
+func (l Ledger) ApproveSilent(c context.Context, k, ref string, body []byte, a Access, redirect string) (bool, error)
+    ApproveSilent atomically issues an authorization code grant without a
+    pending interactive consent record, used when a valid remembered consent
+    already covers the requested scopes.
+
+func (l Ledger) ApproveSilentFromLogin(c context.Context, loginID, browser, k, ref string, body []byte, a Access, redirect string) (bool, error)
+    ApproveSilentFromLogin atomically consumes a pending login interaction and
+    issues an authorization code grant when a valid remembered consent already
+    covers the requested scopes.
+
+func (l Ledger) Backfill(c context.Context, kind, id string) error
+    Backfill imports one known legacy row offline, before enabling new writers.
+    Inventory must exclude already indexed data and use internal record IDs.
+
+func (l Ledger) Begin(c context.Context, id, ref, proof, q string, at time.Time) error
+
+func (l Ledger) BeginAccess(c context.Context, id, ref, proof, q string, at time.Time, a Access, redirect string) error
+    BeginAccess captures both generations in the same transaction as the
+    interaction.
+
+func (l Ledger) BeginDevice(c context.Context, deviceHash, userCode, clientID, audience string, scopes []string, ttl, interval time.Duration) error
+    BeginDevice atomically persists a pending RFC 8628 device authorization
+    request indexed by both deviceHash and normalized userCode.
+
+func (l Ledger) BeginLogin(c context.Context, id, browser, clientID, query string, force bool, maxAge *time.Duration, at time.Time) error
+    BeginLogin records a one-shot login or reauthentication interaction bound to
+    a browser cookie digest.
+
+func (l Ledger) BeginLogoutConfirm(c context.Context, id, ref, sub, browser, proof, clientID, redirectURI, state string, at time.Time) error
+    BeginLogoutConfirm stores a one-shot logout confirmation bound to browser,
+    session and CSRF proof.
+
+func (l Ledger) CancelLogout(c context.Context, id, ref, browser, proof string) error
+    CancelLogout consumes a logout confirmation without revoking any grants or
+    sessions.
+
+func (l Ledger) Cleanup(c context.Context, limit int) (int, error)
+    Cleanup drains up to limit due entries per queue. Schedule from the host.
+
+func (l Ledger) Code(c context.Context, k string) (string, []byte, error)
+
+func (l Ledger) Committed(c context.Context, kind, ref string) (bool, error)
+    Committed checks whether a stateful protocol record already committed
+    when a prior transaction ended with an unknown outcome. Supported kinds:
+    "grant", "token", "revoke_session", "logout_pending", "service_token",
+    "refresh_token", "refresh_family".
+
+func (l Ledger) CompleteLogin(c context.Context, loginID, browser, consentID, ref, proof, q string, at time.Time, a Access, redirect string) error
+    CompleteLogin atomically consumes a login interaction and transitions it
+    into a pending consent.
+
+func (l Ledger) CompleteLogout(c context.Context, ref string, at time.Time) error
+    CompleteLogout clears the pending logout marker after the host has
+    terminated the exact sessionRef, while preserving the revocation barrier
+    f/<ref>.
+
+func (l Ledger) ConfirmLogout(c context.Context, id, ref, browser, proof string, at time.Time) (LogoutState, error)
+    ConfirmLogout atomically consumes the logout confirmation, sets the session
+    revocation barrier (f/<ref>), and records logout_pending/<ref> until the
+    host finishes terminating the exact session.
+
+func (l Ledger) ConsentKeyFor(c context.Context, subject, clientID, audience string) (ConsentKey, bool, error)
+    ConsentKeyFor resolves the current ConsentKey for (subject, clientID,
+    audience) using the live subject and client state in the Ledger. Returns
+    ok=false if the subject or client is disabled.
+
+func (l Ledger) ConsentStore() ConsentStore
+    ConsentStore returns a Store-backed ConsentStore sharing the same Ledger
+    namespace, clock, subject/client revision checks, outbox, and expiry
+    cleanup.
+
+func (l Ledger) ConsumeAuthRequest(c context.Context, uriHash, clientID string) (string, bool, error)
+    ConsumeAuthRequest atomically verifies client ownership and A26 exact
+    expiration, then consumes (deletes) the pushed authorization request so the
+    request_uri is strictly single-use (RFC 9126 §2.2 / §4).
+
+func (l Ledger) ConsumeDPoP(c context.Context, in DPoPVerifyInput) (DPoPProof, error)
+    ConsumeDPoP verifies an RFC 9449 DPoP proof and atomically records its (jkt,
+    jti) pair in Store to prevent replay within the proof validity window.
+
+func (l Ledger) DeliverEvents(c context.Context, limit int, deliver Deliver) (int, error)
+    DeliverEvents drains up to limit persisted outbox events in FIFO order using
+    l.Issuer. Prefer DrainEvents when passing the issuer explicitly.
+
+func (l Ledger) DeliverLogoutJobs(c context.Context, limit int, notify NotifyLogout) (LogoutDeliveryReport, error)
+    DeliverLogoutJobs attempts to deliver up to limit queued back-channel logout
+    jobs. Delivery runs outside any write transaction. When one RP fails,
+    its exact job (preserving EventID for jti idempotency) is requeued at the
+    tail so other RPs are not head-of-line blocked.
+
+func (l Ledger) Deny(c context.Context, id, ref, proof, redirect, state string) (string, error)
+    Deny consumes a pending interaction once. Only use a validated registered
+    redirect.
+
+func (l Ledger) DenyDevice(c context.Context, userCode string) (bool, error)
+    DenyDevice atomically denies a pending device authorization request and
+    consumes the user_code.
+
+func (l Ledger) DrainEvents(c context.Context, issuer string, limit int, deliver Deliver) (int, error)
+    DrainEvents delivers persisted outbox events in FIFO order per namespace
+    using a lease-protected queue. Supply the issuer bound to this store.
+    Delivery is at least once; consumers must deduplicate by Event.ID.
+
+func (l Ledger) InspectAccessToken(c context.Context, k string) (string, []byte, time.Time, bool, error)
+    InspectAccessToken reads one live access token binding and reports whether
+    it belongs to an offline_access refresh family configured to survive central
+    logout.
+
+func (l Ledger) InspectRefreshToken(c context.Context, refreshHash string) (RefreshGrant, time.Time, error)
+    InspectRefreshToken reads one live refresh token binding. The caller must
+    still recheck policy (and session liveness unless offline survives logout).
+
+func (l Ledger) InspectServiceToken(c context.Context, hash string) ([]byte, time.Time, error)
+    InspectServiceToken reads one live machine-to-machine token binding.
+    The caller must still recheck AllowMachine and audience matching.
+
+func (l Ledger) InspectToken(c context.Context, k string) (string, []byte, time.Time, error)
+    InspectToken reads one live binding. The caller must recheck session and
+    policy.
+
+func (l Ledger) LogoutPending(c context.Context, ref string) (bool, error)
+    LogoutPending reports whether host session termination is still pending for
+    ref.
+
+func (l Ledger) LookupClient(c context.Context, id string) (ClientView, bool, error)
+
+func (l Ledger) LookupDeviceByUserCode(c context.Context, userCode string) (DeviceState, bool, error)
+    LookupDeviceByUserCode performs a read-only lookup of a pending device
+    authorization request for the host verification UI.
+
+func (l Ledger) OutboxOldest(c context.Context) (time.Time, bool, error)
+    OutboxOldest returns the timestamp of the oldest undelivered outbox event,
+    if any, for lag monitoring.
+
+func (l Ledger) PeekLogin(c context.Context, id, browser string) (LoginState, bool, error)
+    PeekLogin reads an active login interaction matching the browser binding
+    digest.
+
+func (l Ledger) PeekRefresh(c context.Context, refreshHash string) (RefreshGrant, bool, bool, error)
+    PeekRefresh performs a read-only lookup of a refresh token before rotation.
+    When reused is true, the caller must verify client ownership before invoking
+    RotateRefresh so an unowned client cannot trigger family revocation.
+
+func (l Ledger) Pending(c context.Context, id, ref, proof string) (string, time.Time, error)
+
+func (l Ledger) PendingLogoutJobs(c context.Context) (int, error)
+    PendingLogoutJobs returns the number of queued back-channel logout jobs.
+
+func (l Ledger) PollDevice(c context.Context, deviceHash, clientID, accessHash string, accessTTL time.Duration) (DevicePollResult, error)
+    PollDevice atomically polls an RFC 8628 device authorization request from
+    the token endpoint. It enforces client ownership, A26 exact expiration,
+    RFC 8628 §3.5 slow_down rate limiting, and single-use redemption
+    into a standard grant and access token binding (compatible with
+    InspectToken/RevokeToken/RevokeSession).
+
+func (l Ledger) Publish(c context.Context, k, ref, hash string) (bool, error)
+
+func (l Ledger) PublishExchange(c context.Context, grantRef, accessHash, sessionRef, clientID, subject, audience string, payload []byte, ttl time.Duration) (bool, error)
+    PublishExchange atomically commits an RFC 8693 exchanged access token bound
+    to the current subject, optional source session, and requesting confidential
+    client revision, using standard g/ and t/ keys so InspectToken, RevokeToken,
+    RevokeGrant, RevokeSubject, and RevokeSession apply uniformly.
+
+func (l Ledger) PublishService(c context.Context, hash, clientID, audience string, body []byte, ttl time.Duration) (bool, error)
+    PublishService atomically persists a machine-to-machine access token bound
+    to the client's current ClientView revision (if registered) and emits a
+    transactional outbox event.
+
+func (l Ledger) PublishWithRefresh(c context.Context, codeHash, ref, accessHash, familyID, refreshHash string, offline, offlineSurvivesLogout bool, refreshTTL time.Duration) (bool, error)
+    PublishWithRefresh atomically consumes an authorization code, publishes an
+    access token, and creates an independent refresh token family with its first
+    single-use refresh token.
+
+func (l Ledger) PushAuthRequest(c context.Context, uriHash, clientID, query string, ttl time.Duration) (time.Time, error)
+    PushAuthRequest atomically stores a pre-validated RFC 9126 authorization
+    request query keyed by the SHA-256 hash of its request_uri.
+
+func (l Ledger) Reclaim(c context.Context, kind, id string, after time.Time) error
+    Reclaim compacts live rows after the host's retention deadline while
+    preserving exact replay/revocation protection in sharded digest buckets.
+    Upgrade every reader before starting compaction.
+
+func (l Ledger) RetryEndSession(c context.Context, ref string, end func(context.Context, string) error) error
+    RetryEndSession retries terminating the exact pending sessionRef without
+    affecting any newly created session. If End fails again, the revocation
+    barrier and pending marker remain intact.
+
+func (l Ledger) RetryLogout(c context.Context, ref string, end EndSession) error
+    RetryLogout completes one pending host session termination for ref,
+    preserving the revocation barrier f/<ref>. It is a no-op if the session is
+    no longer pending.
+
+func (l Ledger) RetryLogouts(c context.Context, limit int, end EndSession) (int, error)
+    RetryLogouts discovers and retries pending session ends after a restart.
+    Failed items are moved to the tail so one failing session does not block
+    others.
+
+func (l Ledger) RevokeFamily(c context.Context, familyID string) error
+    RevokeFamily atomically revokes a refresh token family by its internal
+    family ID. Unknown or already-revoked families are idempotent no-ops.
+
+func (l Ledger) RevokeGrant(c context.Context, ref string) error
+
+func (l Ledger) RevokeRefreshToken(c context.Context, refreshHash string, owns func([]byte) bool) error
+    RevokeRefreshToken conditionally revokes the entire refresh token family
+    owned by the authenticated client. Unknown, expired, already-revoked,
+    or unowned tokens are silent no-ops. owns must be a pure in-memory check.
+
+func (l Ledger) RevokeServiceToken(c context.Context, hash string, owns func([]byte) bool) error
+    RevokeServiceToken conditionally removes one machine-to-machine token owned
+    by the authenticated client. owns must be a pure in-memory check.
+
+func (l Ledger) RevokeSession(c context.Context, ref string) error
+
+func (l Ledger) RevokeSubject(c context.Context, sub string) error
+
+func (l Ledger) RevokeToken(c context.Context, k string, owns func([]byte) bool) error
+    RevokeToken conditionally removes one token, preserving its parent grant.
+    owns must be a pure in-memory check; do not call the store from inside it.
+
+func (l Ledger) RotateRefresh(c context.Context, oldRefreshHash, newRefreshHash, newAccessHash string, refreshTTL time.Duration, owns func([]byte) bool) (RefreshGrant, bool, error)
+    RotateRefresh atomically rotates a single-use refresh token and issues a
+    new access token within the same family. If an already-used or superseded
+    refresh token is presented by its owning client (owns returns true),
+    the entire family is revoked and EventRefreshReused is emitted. owns must be
+    a pure in-memory check; do not call the store from inside it.
+
+func (l Ledger) SaveClient(c context.Context, v ClientView) (ClientView, error)
+    SaveClient creates with an empty revision or replaces the exact revision
+    read. Each successful write invalidates outstanding grants for this client.
+
+func (l Ledger) SaveClientSecrets(c context.Context, clientID string, creds []ClientSecret) error
+    SaveClientSecrets atomically replaces the decoupled hashed credentials for
+    clientID under a dedicated storage key separate from ClientView metadata.
+    Passing an empty slice removes all stored dynamic secrets for clientID.
+
+func (l Ledger) SetSubjectEnabled(c context.Context, sub string, enabled bool) error
+
+func (l Ledger) Token(c context.Context, k string) (string, []byte, error)
+
+func (l Ledger) VerifyClientSecret(c context.Context, clientID, secret string) error
+    VerifyClientSecret verifies clientID and secret against the decoupled secret
+    store and checks that any registered ClientView is enabled and confidential.
+    It satisfies ClientAuthenticator directly.
+
+type LoginRequest struct {
+	InteractionID, ClientID string
+	Force                   bool
+	MaxAge                  *time.Duration // nil unspecified, 0 requires fresh authentication
+}
+    LoginRequest carries an opaque interaction handle for host login or
+    reauthentication. Never accept an arbitrary return URL from the client.
+
+type LoginState struct {
+	ClientID, Query, Browser string
+	Force                    bool
+	MaxAge                   *time.Duration
+	At                       time.Time
+}
+    LoginState holds a short-lived pending login or reauthentication
+    interaction.
+
+type LogoutConfirmation struct {
+	ID, CSRF, ClientID, Subject string
+	PostLogoutRedirectURI       string
+	State                       string
+}
+    LogoutConfirmation contains display fields and one-use form values for POST
+    /logout.
+
+type LogoutDeliveryReport struct {
+	Delivered int
+	Failed    int
+}
+    LogoutDeliveryReport summarizes one DeliverLogoutJobs pass.
+
+type LogoutJob struct {
+	EventID    string
+	ClientID   string
+	SessionRef string
+	Subject    string
+	SID        string
+}
+    LogoutJob describes one pending RP back-channel logout notification.
+    EventID is stable across retries so the RP can deduplicate by jti.
+
+type LogoutState struct {
+	SessionRef, Subject, Browser, Proof string
+	ClientID, RedirectURI, State        string
+	At                                  time.Time
+}
+    LogoutState holds a short-lived logout confirmation record bound to one
+    browser and session.
+
+type LookupClient func(ctx context.Context, id string) (ClientView, bool, error)
+    LookupClient resolves dynamic client metadata by client ID without exposing
+    any secret material. Ledger.LookupClient satisfies this signature directly.
+
+type Middleware func(http.Handler) http.Handler
+    Middleware wraps an http.Handler.
+
+type NotifyLogout func(context.Context, LogoutJob) error
+    NotifyLogout delivers one back-channel logout notification to an RP.
+
+type OAuth2Provider interface {
+	Authorize(http.ResponseWriter, *http.Request)
+	Token(http.ResponseWriter, *http.Request)
+}
+    OAuth2Provider handles authorization and token exchange.
+
+type OIDCProvider interface {
+	Discovery(http.ResponseWriter, *http.Request)
+	JWKS(http.ResponseWriter, *http.Request)
+	UserInfo(http.ResponseWriter, *http.Request)
+}
+    OIDCProvider exposes issuer metadata, public keys and UserInfo.
+
+type PARConfig struct {
+	// TTL is the short lifetime of a pushed authorization request_uri
+	// (default 60s, capped at 10m).
+	TTL time.Duration
+	// RequirePAR rejects direct GET /authorize requests without a valid PAR
+	// request_uri and advertises require_pushed_authorization_requests=true
+	// in discovery metadata.
+	RequirePAR bool
+}
+    PARConfig enables RFC 9126 Pushed Authorization Requests when non-nil on
+    Dependencies. When nil, the /par endpoint is disabled and omitted from
+    discovery metadata.
+
+func (c *PARConfig) Lifetime() time.Duration
+    Lifetime returns the effective PAR request_uri lifetime, defaulting to 60s
+    and capped at 10m.
+
+type Policy interface {
+	Allow(context.Context, Access) (bool, error)
+}
+
+func AllOf(policies ...Policy) Policy
+    AllOf composes multiple policies by intersection (logical AND). Every policy
+    must allow the access; an empty list, nil policy, or error fails closed.
+
+func WithSession(next Policy, status SessionStatus, ref string) Policy
+    WithSession narrows a decision by querying SessionStatus at the point of
+    use. A missing or expired login cannot be overridden by a policy result.
+    The returned object belongs to one request.
+
+type PolicyFunc func(context.Context, Access) (bool, error)
+
+func (f PolicyFunc) Allow(c context.Context, a Access) (bool, error)
+
+type Profile struct {
+	Name          string
+	Email         string
+	EmailVerified *bool // nil indicates unknown and is omitted
+}
+    Profile holds optional OIDC identity claims released according to granted
+    scopes. Protocol-reserved claims (such as sub) are always controlled by the
+    provider.
+
+type ProfileFunc func(context.Context, string) (string, error)
+    ProfileFunc returns the name permitted by the profile scope.
+
+type Provider interface {
+	OAuth2Provider
+	OIDCProvider
+}
+    Provider combines protocol operations. Routing remains an http.Handler
+    concern.
+
+type PublicKey struct {
+	ID        string
+	Algorithm string
+	Public    crypto.PublicKey
+}
+    PublicKey represents a verification key published in JWKS.
+
+func ResolvePublicKeys(ctx context.Context, ks KeySet) ([]PublicKey, error)
+    ResolvePublicKeys fetches and validates all currently published verification
+    keys from ks. It rejects empty sets, invalid keys, and duplicate key IDs.
+
+func (k PublicKey) Validate() error
+    Validate checks that k has a valid key ID, supported asymmetric algorithm,
+    and a matching public key of sufficient cryptographic strength.
+
+type ReadProfile func(ctx context.Context, subject, clientID string, grantedScopes []string) (Profile, error)
+    ReadProfile returns optional identity claims for the subject, client,
+    and granted scopes.
+
+type RefreshConfig struct {
+	// OnlineTTL is the maximum lifetime for session-bound refresh tokens (default 24h).
+	OnlineTTL time.Duration
+	// OfflineTTL is the maximum lifetime for offline_access refresh tokens (default 30 days).
+	OfflineTTL time.Duration
+	// OfflineSurvivesLogout controls whether offline_access refresh tokens and their
+	// derived access tokens remain valid after central session logout (RevokeSession / EndSession).
+	// Online refresh tokens are always invalidated by central logout.
+	OfflineSurvivesLogout bool
+}
+    RefreshConfig enables refresh_token issuance, single-use rotation, and
+    family revocation. When nil on Dependencies, refresh_token is disabled and
+    omitted from discovery metadata.
+
+func (c *RefreshConfig) TTL(offline bool) time.Duration
+    TTL returns the configured refresh family lifetime for online or
+    offline_access grants.
+
+type RefreshGrant struct {
+	FamilyID              string
+	SessionRef            string
+	Payload               []byte
+	Offline               bool
+	OfflineSurvivesLogout bool
+}
+    RefreshGrant describes the persisted metadata of a refresh token family.
+
+type RememberedConsent struct {
+	Scopes    []string
+	ExpiresAt time.Time
+}
+    RememberedConsent records previously granted scopes and their expiration
+    time.
+
+func (rc RememberedConsent) Covers(requested []string, now time.Time) bool
+    Covers reports whether rc is unexpired at now and covers every requested
+    scope.
+
+type RotatingKeySet struct {
+	// Has unexported fields.
+}
+    RotatingKeySet is a concurrency-safe in-memory KeySet supporting staged
+    zero-restart key rotation: PrePublish -> Switch -> Retire. It accepts any
+    crypto.Signer (local key, KMS, or HSM).
+
+func NewRotatingKeySet(active SigningKey, extra ...PublicKey) (*RotatingKeySet, error)
+    NewRotatingKeySet validates active and optional extra verification keys and
+    rejects duplicate key IDs.
+
+func (r *RotatingKeySet) Keys(ctx context.Context) ([]PublicKey, error)
+    Keys returns the active signing key's public key followed by all overlap
+    verification keys.
+
+func (r *RotatingKeySet) PrePublish(pub PublicKey) error
+    PrePublish adds a future verification key to JWKS without changing the
+    active signing key (stage 1 of rotation).
+
+func (r *RotatingKeySet) Retire(id string) error
+    Retire removes a retired verification key from JWKS (stage 3 of rotation).
+    Retiring the currently active signing key is always rejected with ErrDenied.
+    Retiring an unknown key ID returns ErrNotFound.
+
+func (r *RotatingKeySet) SigningKey(ctx context.Context) (SigningKey, error)
+    SigningKey returns the currently active signing key.
+
+func (r *RotatingKeySet) Switch(next SigningKey, keepPrevious bool) error
+    Switch promotes next to the active signing key (stage 2 of rotation).
+    If next.ID was previously pre-published in the verification set, its
+    matching entry is promoted cleanly (mismatched key material for the same ID
+    is rejected). When keepPrevious is true, the previous active public key is
+    retained in JWKS for the overlap window.
+
+type Routes struct{ Authorize, Token, UserInfo, Discovery, JWKS string }
+    Routes names exact endpoint paths relative to the mounted handler. Discovery
+    and JWKS default to the standard discovery path and /jwks.
+
+func (r Routes) Bind(h http.Handler) (Provider, error)
+    Bind adapts a native HTTP router. Methods require their configured request
+    path.
+
+func (r Routes) Decorate(h http.Handler, ds ...Decorator) (http.Handler, error)
+    Decorate preserves the original HTTP router for all non-protocol routes.
+
+func (r Routes) Handler(p Provider, fallback http.Handler, ds ...Decorator) (http.Handler, error)
+    Handler dispatches to the outermost methods, including for a custom
+    composition. A nil fallback returns 404. Engines use their original login
+    and callback router.
+
+type ServiceIdentity struct {
+	ClientID, Audience string
+	Scopes             []string
+}
+    ServiceIdentity identifies a non-interactive client_credentials grant
+    request. It carries no human subject or browser session.
+
+type SessionEnder interface {
+	End(http.ResponseWriter, *http.Request, string) error
+}
+
+type SessionSource interface {
+	Current
+	SessionStatus
+	SessionEnder
+}
+
+type SessionStatus interface {
+	Active(context.Context, string, string) (bool, error)
+}
+
+type SigningKey struct {
+	ID        string
+	Algorithm string
+	Signer    crypto.Signer
+}
+    SigningKey pairs a key identifier and JWS algorithm with a standard
+    crypto.Signer (local key, KMS, or HSM). Signer.Public() must match
+    Algorithm.
+
+func ResolveSigningKey(ctx context.Context, ks KeySet) (SigningKey, error)
+    ResolveSigningKey fetches and validates the active signing key from ks and
+    enforces the SPEC §7 invariant that the active key must be present in the
+    currently published verification set with matching algorithm and public key.
+
+func (k SigningKey) PublicKey() PublicKey
+    PublicKey returns the public verification view of k.
+
+func (k SigningKey) Validate() error
+    Validate checks that k has a valid key ID, supported asymmetric algorithm,
+    non-nil crypto.Signer, and a public key matching Algorithm and minimum
+    strength.
+
+type StatusFunc func(context.Context, string, string) (bool, error)
+
+func (f StatusFunc) Active(ctx context.Context, ref, sub string) (bool, error)
+
+type Store interface {
+	Get(ctx context.Context, key string) ([]byte, error)
+	Set(ctx context.Context, key string, value []byte) error
+	Delete(ctx context.Context, key string) error
+	BeginTx(context.Context) (Tx, error)
+}
+
+func Namespace(store Store, id string) Store
+    Namespace applies identical length-delimited prefixes inside and outside Tx.
+    Use a stable issuer/tenant identifier. It is not a database ACL.
+
+func ProtectStore(store Store, key []byte) (Store, error)
+    ProtectStore wraps store with AES-256-GCM authenticated encryption at rest.
+    Each record key is bound as AAD so ciphertext cannot be transplanted across
+    keys. key must be exactly 32 bytes.
+
+type TokenExchangeDecision struct {
+	Audience string
+	Scopes   []string
+	TTL      time.Duration
+	Act      map[string]any
+}
+    TokenExchangeDecision is the host policy outcome for one token exchange.
+
+type TokenExchangeRequest struct {
+	ClientID           string
+	Subject            string
+	SourceClientID     string
+	SourceAudience     string
+	SourceScopes       []string
+	TargetAudience     string
+	RequestedScopes    []string
+	ActorSubject       string
+	ActorClientID      string
+	RequestedTokenType string
+}
+    TokenExchangeRequest describes a verified RFC 8693 token exchange request
+    passed to the host AllowExchange policy hook.
+
+type Tx interface {
+	Get(ctx context.Context, key string) ([]byte, error)
+	Set(ctx context.Context, key string, value []byte) error
+	Delete(ctx context.Context, key string) error
+	Commit() error
+	Rollback() error
+}
+
+
+=== ./resource ===
+package resource // import "github.com/apus-run/authxly/resource"
+
+Package resource provides zero-dependency OAuth 2.0 Resource Server (RS)
+protection middleware, RFC 6750 Bearer token extraction, and RFC 7662 online
+token introspection with fail-closed 503 semantics.
+
+VARIABLES
+
+var (
+	// ErrMissingToken indicates that the request carried no Authorization header.
+	ErrMissingToken = errors.New("resource: missing bearer token")
+	// ErrInvalidToken indicates a malformed, inactive, expired, or mismatched token.
+	ErrInvalidToken = errors.New("resource: invalid token")
+	// ErrInsufficientScope indicates a valid token lacking required scope(s).
+	ErrInsufficientScope = errors.New("resource: insufficient scope")
+	// ErrUnavailable indicates an introspection or dependency outage; callers must fail closed.
+	ErrUnavailable = errors.New("resource: validation unavailable")
+)
+
+FUNCTIONS
+
+func ExtractBearer(r *http.Request) (string, error)
+    ExtractBearer extracts a Bearer token strictly from the HTTP Authorization
+    header per RFC 6750 §2.1. Query parameters and form bodies are never read.
+
+func Middleware(v Validator, opts ...Options) func(http.Handler) http.Handler
+    Middleware returns a standard net/http middleware that extracts the Bearer
+    token, validates it via v, enforces optional RequiredScopes, and injects the
+    verified Principal into r.Context().
+
+    Error mapping follows RFC 6750 and fail-closed semantics:
+      - Missing Authorization header: 401 with WWW-Authenticate: Bearer
+        realm="..."
+      - Malformed/inactive/mismatched token: 401 with error="invalid_token"
+      - Missing required scope: 403 with error="insufficient_scope"
+      - Validator outage or nil validator: 503 fail-closed (never allows access)
+
+func RequireScopes(scopes ...string) func(http.Handler) http.Handler
+    RequireScopes returns a route-level middleware that verifies the Principal
+    in r.Context() holds every listed scope. Layer it inside Middleware.
+
+func WithPrincipal(ctx context.Context, p Principal) context.Context
+    WithPrincipal returns a child context carrying a defensive copy of p.
+
+
+TYPES
+
+type Introspector struct {
+	// Has unexported fields.
+}
+    Introspector validates opaque or JWT Bearer tokens against an RFC 7662
+    introspection endpoint using HTTP Basic authentication.
+
+func NewIntrospector(cfg IntrospectorConfig) (*Introspector, error)
+    NewIntrospector validates cfg and returns a ready-to-use RFC 7662
+    Introspector.
+
+func (in *Introspector) Validate(ctx context.Context, token string) (Principal, error)
+    Validate introspects token against the configured RFC 7662 endpoint. Network
+    errors, non-200 responses, and malformed payloads return ErrUnavailable
+    so callers fail closed with HTTP 503. Inactive, expired, wrong-audience,
+    wrong-issuer, or non-Bearer tokens return ErrInvalidToken.
+
+type IntrospectorConfig struct {
+	// Endpoint is the required HTTPS RFC 7662 introspection endpoint URL.
+	Endpoint string
+	// ClientID and Secret authenticate the resource server via HTTP Basic auth.
+	ClientID string
+	Secret   string
+	// Audience is the required expected audience for this resource server.
+	// Tokens whose aud claim does not match Audience are rejected.
+	Audience string
+	// Issuer optionally pins the expected token issuer (iss claim).
+	Issuer string
+	// HTTPClient optionally overrides the HTTP client used for introspection calls.
+	// Redirects are always disabled to avoid leaking credentials or tokens.
+	HTTPClient *http.Client
+	// Now optionally overrides the clock used for exp/nbf boundary checks.
+	Now func() time.Time
+	// ClockSkew optionally allows a small non-negative skew for exp/nbf checks.
+	ClockSkew time.Duration
+}
+    IntrospectorConfig configures an RFC 7662 online token introspector.
+
+type Options struct {
+	// Realm sets the WWW-Authenticate Bearer realm. Defaults to "authxly".
+	Realm string
+	// RequiredScopes optionally enforces that every request carries all listed scopes.
+	RequiredScopes []string
+}
+    Options configures Middleware behavior.
+
+type Principal struct {
+	Issuer    string
+	Subject   string
+	ClientID  string
+	Audience  string
+	Scopes    []string
+	TokenType string
+	ExpiresAt time.Time
+}
+    Principal holds the verified token attributes attached to the request
+    context after successful validation.
+
+func FromContext(ctx context.Context) (Principal, bool)
+    FromContext retrieves the verified Principal stored by Middleware.
+
+func (p Principal) HasAllScopes(scopes ...string) bool
+    HasAllScopes reports whether the principal holds every required scope.
+
+func (p Principal) HasAnyScope(scopes ...string) bool
+    HasAnyScope reports whether the principal holds at least one of the given
+    scopes.
+
+func (p Principal) HasScope(scope string) bool
+    HasScope reports whether the principal was granted the given scope.
+
+type Validator interface {
+	Validate(ctx context.Context, token string) (Principal, error)
+}
+    Validator validates a raw Bearer token and returns its verified Principal.
+    Return ErrInvalidToken for inactive/rejected tokens, ErrInsufficientScope
+    for scope denials, or any other error (such as ErrUnavailable) for
+    operational outages so Middleware fails closed with HTTP 503.
+
+type ValidatorFunc func(ctx context.Context, token string) (Principal, error)
+    ValidatorFunc adapts an ordinary function to Validator.
+
+func (f ValidatorFunc) Validate(ctx context.Context, token string) (Principal, error)
+
+
+=== ./providertest ===
+package providertest // import "github.com/apus-run/authxly/providertest"
+
+Package providertest provides a reusable, zero-dependency protocol contract
+and security regression suite for any authxly.Provider or OAuth 2.0 / OIDC
+http.Handler implementation.
+
+FUNCTIONS
+
+func GeneratePKCE() (verifier, challenge string)
+    GeneratePKCE returns a fresh RFC 7636 S256 verifier and challenge pair.
+
+func Run(t *testing.T, h Harness)
+    Run executes the cross-engine OAuth 2.0 / OIDC contract and security suite.
+
+func RunProviderContract(t *testing.T, p ax.Provider, routes ax.Routes)
+    RunProviderContract verifies that a custom authxly.Provider works cleanly
+    with Routes.Handler and Decorator composition without bypassing outer
+    layers.
+
+
+TYPES
+
+type ClientConfig struct {
+	ID          string
+	Secret      string
+	RedirectURI string
+	Public      bool
+	Scopes      []string
+}
+    ClientConfig describes a registered OAuth 2.0 / OIDC client or resource
+    server credential used by the contract suite.
+
+type Harness struct {
+	// Issuer is the exact HTTPS origin of the provider (e.g. "https://id.example.org").
+	Issuer string
+	// Handler is the mounted provider http.Handler. When HTTPClient is nil,
+	// requests are dispatched directly against Handler via httptest.ResponseRecorder.
+	Handler http.Handler
+	// HTTPClient is an optional HTTP client (such as httptest.Server.Client())
+	// used when testing over a real TLS listener. When set, requests are sent
+	// to Issuer over HTTPClient with redirect following disabled.
+	HTTPClient *http.Client
+	// Client is the primary client used for authorization and token tests.
+	Client ClientConfig
+	// ResourceClient holds optional Basic credentials for POST /introspect.
+	ResourceClient *ClientConfig
+	// Approve optionally completes the host login/consent interaction for an
+	// authorization response and returns the final redirect response to the RP.
+	Approve func(t *testing.T, client *http.Client, authorizeResp *http.Response) *http.Response
+	// Deny optionally completes user denial on the host consent interaction
+	// and returns the final redirect response to the RP.
+	Deny func(t *testing.T, client *http.Client, authorizeResp *http.Response) *http.Response
+}
+    Harness configures a provider under test.
+
+
+=== ./storage/memory ===
+package memory // import "github.com/apus-run/authxly/storage/memory"
+
+Package memory provides a process-local transactional store for tests and
+examples.
+
+TYPES
+
+type Store struct {
+	// Has unexported fields.
+}
+
+func New() *Store
+
+func (s *Store) BeginTx(c context.Context) (ax.Tx, error)
+
+func (s *Store) Delete(c context.Context, k string) error
+
+func (s *Store) Get(c context.Context, k string) ([]byte, error)
+
+func (s *Store) Set(c context.Context, k string, v []byte) error
+
+func (s *Store) View(c context.Context, fn func(func(context.Context, string) ([]byte, error)) error) error
+

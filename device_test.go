@@ -1,0 +1,155 @@
+package authxly_test
+
+import (
+	"testing"
+	"time"
+
+	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/storage/memory"
+)
+
+func TestDeviceUserCodeGenerationAndNormalization(t *testing.T) {
+	seen := make(map[string]bool, 32)
+	for i := 0; i < 32; i++ {
+		code, err := ax.GenerateUserCode()
+		if err != nil {
+			t.Fatalf("GenerateUserCode: %v", err)
+		}
+		if len(code) != 9 || code[4] != '-' {
+			t.Fatalf("unexpected format %q", code)
+		}
+		if seen[code] {
+			t.Fatalf("duplicate generated code %q", code)
+		}
+		seen[code] = true
+		norm := ax.NormalizeUserCode(" " + code[:4] + " " + code[5:] + " ")
+		if len(norm) != 8 {
+			t.Fatalf("NormalizeUserCode(%q) = %q", code, norm)
+		}
+	}
+	// Ambiguous vowels/digits and wrong lengths must be rejected.
+	for _, bad := range []string{"", "ABCD-EFGH", "0123-4567", "BCDF-GHJ", "BCDF-GHJK-L"} {
+		if got := ax.NormalizeUserCode(bad); got != "" {
+			t.Errorf("NormalizeUserCode(%q) = %q, want empty", bad, got)
+		}
+	}
+}
+
+func TestDeviceAuthorizationLifecycleSlowDownAndRevocation(t *testing.T) {
+	ctx := t.Context()
+	now := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+	store := memory.New()
+	ledger := ax.Ledger{Store: store, Issuer: "https://id.example.org", Now: func() time.Time { return now }}
+
+	userCode, err := ax.GenerateUserCode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.BeginDevice(ctx, "dev-hash-1", userCode, "cli-app", "api", []string{"read"}, 5*time.Minute, 5*time.Second); err != nil {
+		t.Fatalf("BeginDevice: %v", err)
+	}
+
+	// Lookup by lowercase/unhyphenated user code works.
+	st, found, err := ledger.LookupDeviceByUserCode(ctx, userCode[:4]+userCode[5:])
+	if err != nil || !found || st.ClientID != "cli-app" || st.Status != ax.DevicePending {
+		t.Fatalf("LookupDeviceByUserCode = (%+v, %v, %v)", st, found, err)
+	}
+
+	// Wrong client cannot poll or observe another client's device flow.
+	res, err := ledger.PollDevice(ctx, "dev-hash-1", "other-client", "tok-wrong", 10*time.Minute)
+	if err != nil || res.Status != ax.DeviceExpired {
+		t.Fatalf("wrong client poll = (%+v, %v), want expired_token", res, err)
+	}
+
+	// First poll is authorization_pending.
+	res, err = ledger.PollDevice(ctx, "dev-hash-1", "cli-app", "tok-1", 10*time.Minute)
+	if err != nil || res.Status != ax.DevicePending {
+		t.Fatalf("first poll = (%+v, %v), want authorization_pending", res, err)
+	}
+
+	// Polling again after only 2s triggers RFC 8628 slow_down and bumps interval to 10s.
+	now = now.Add(2 * time.Second)
+	res, err = ledger.PollDevice(ctx, "dev-hash-1", "cli-app", "tok-1", 10*time.Minute)
+	if err != nil || res.Status != ax.DeviceSlowDown || res.Interval != 10*time.Second {
+		t.Fatalf("fast poll = (%+v, %v), want slow_down with 10s interval", res, err)
+	}
+
+	// Waiting full 10s returns authorization_pending again.
+	now = now.Add(10 * time.Second)
+	res, err = ledger.PollDevice(ctx, "dev-hash-1", "cli-app", "tok-1", 10*time.Minute)
+	if err != nil || res.Status != ax.DevicePending {
+		t.Fatalf("paced poll = (%+v, %v), want authorization_pending", res, err)
+	}
+
+	// User approves the device code on the verification page.
+	ok, err := ledger.ApproveDevice(ctx, userCode, "alice", "sess-1", []byte(`{"sub":"alice"}`))
+	if err != nil || !ok {
+		t.Fatalf("ApproveDevice = (%v, %v), want (true, nil)", ok, err)
+	}
+
+	// Single-use user_code is consumed immediately upon approval.
+	if _, found, err := ledger.LookupDeviceByUserCode(ctx, userCode); err != nil || found {
+		t.Fatalf("expected user_code consumed after approval, got found=%v err=%v", found, err)
+	}
+
+	// Next poll redeems once and issues a standard Ledger token binding.
+	res, err = ledger.PollDevice(ctx, "dev-hash-1", "cli-app", "tok-1", 10*time.Minute)
+	if err != nil || res.Status != ax.DeviceApproved || res.Subject != "alice" || string(res.Payload) != `{"sub":"alice"}` {
+		t.Fatalf("approved poll = (%+v, %v)", res, err)
+	}
+
+	// Re-polling the redeemed device_code fails (one-time redemption).
+	res2, err := ledger.PollDevice(ctx, "dev-hash-1", "cli-app", "tok-2", 10*time.Minute)
+	if err != nil || res2.Status != ax.DeviceExpired {
+		t.Fatalf("re-poll after redemption = (%+v, %v), want expired_token", res2, err)
+	}
+
+	// Issued access token is inspectable via standard Ledger.Token and revoked by RevokeSession.
+	ref, body, err := ledger.Token(ctx, "tok-1")
+	if err != nil || ref != "sess-1" || string(body) != `{"sub":"alice"}` {
+		t.Fatalf("Ledger.Token = (%q, %q, %v)", ref, body, err)
+	}
+	if err := ledger.RevokeSession(ctx, "sess-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, body, err := ledger.Token(ctx, "tok-1"); err != nil || body != nil {
+		t.Fatalf("token should be revoked after RevokeSession, got body=%q err=%v", body, err)
+	}
+}
+
+func TestDeviceDenyAndA26ExpiryBoundary(t *testing.T) {
+	ctx := t.Context()
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	ledger := ax.Ledger{Store: memory.New(), Issuer: "https://id.example.org", Now: func() time.Time { return now }}
+
+	// Deny flow.
+	code1, _ := ax.GenerateUserCode()
+	if err := ledger.BeginDevice(ctx, "dev-deny", code1, "cli", "api", []string{"read"}, 5*time.Minute, 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	ok, err := ledger.DenyDevice(ctx, code1)
+	if err != nil || !ok {
+		t.Fatalf("DenyDevice = (%v, %v)", ok, err)
+	}
+	res, err := ledger.PollDevice(ctx, "dev-deny", "cli", "tok-x", 10*time.Minute)
+	if err != nil || res.Status != ax.DeviceAccessDenied {
+		t.Fatalf("denied poll = (%+v, %v), want access_denied", res, err)
+	}
+
+	// A26 exact expiry boundary: now == ExpiresAt must expire immediately.
+	code2, _ := ax.GenerateUserCode()
+	if err := ledger.BeginDevice(ctx, "dev-exp", code2, "cli", "api", []string{"read"}, 5*time.Minute, 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(5 * time.Minute)
+	if _, found, err := ledger.LookupDeviceByUserCode(ctx, code2); err != nil || found {
+		t.Fatalf("LookupDeviceByUserCode at exact expiry = (%v, %v), want false", found, err)
+	}
+	res, err = ledger.PollDevice(ctx, "dev-exp", "cli", "tok-y", 10*time.Minute)
+	if err != nil || res.Status != ax.DeviceExpired {
+		t.Fatalf("poll at exact expiry = (%+v, %v), want expired_token", res, err)
+	}
+	if removed, err := ledger.Cleanup(ctx, 10); err != nil || removed < 0 {
+		t.Fatalf("Cleanup = (%d, %v)", removed, err)
+	}
+}

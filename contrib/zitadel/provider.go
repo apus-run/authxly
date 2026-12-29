@@ -1,0 +1,195 @@
+// Package zitadel assembles a ZITADEL OP with host-owned interaction routes.
+package zitadel
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+
+	"net/http"
+	"strings"
+
+	ax "github.com/apus-run/authxly"
+	jose "github.com/go-jose/go-jose/v4"
+	"github.com/zitadel/oidc/v3/pkg/oidc"
+	"github.com/zitadel/oidc/v3/pkg/op"
+
+	"github.com/apus-run/authxly/internal/check"
+	"github.com/apus-run/authxly/internal/ssohttp"
+	"github.com/apus-run/authxly/internal/tokenhttp"
+)
+
+type methods = ax.Provider
+type Provider struct {
+	methods
+	mux    *http.ServeMux
+	routes ax.Routes
+}
+
+var _ ax.Provider = (*Provider)(nil)
+var _ http.Handler = (*Provider)(nil)
+
+// New preserves the OP's endpoint configuration and the host's /login/ handler.
+// When using the Ledger adapter apply Storage.Browser to the final handler.
+func New(p op.OpenIDProvider, login http.Handler) (*Provider, error) {
+	if check.Nil(p) || check.Nil(login) {
+		return nil, errors.New("zitadel: provider and login required")
+	}
+	routes := ax.Routes{Authorize: p.AuthorizationEndpoint().Relative(), Token: p.TokenEndpoint().Relative(), UserInfo: p.UserinfoEndpoint().Relative(), Discovery: oidc.DiscoveryEndpoint, JWKS: p.KeysEndpoint().Relative()}
+	for _, v := range []string{routes.Authorize, routes.Token, routes.UserInfo, routes.JWKS} {
+		if v == "" || v == "/login" || strings.HasPrefix(v, "/login/") {
+			return nil, errors.New("zitadel: missing endpoint or login route conflict")
+		}
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/login/", login)
+	if st, ok := p.Storage().(*Storage); ok {
+		ip, rp, ep := p.IntrospectionEndpoint().Relative(), p.RevocationEndpoint().Relative(), p.EndSessionEndpoint().Relative()
+		seen := map[string]bool{routes.Authorize: true, routes.Token: true, routes.Discovery: true, routes.JWKS: true, routes.UserInfo: true, routes.Authorize + "/callback": true}
+		for _, v := range []string{ip, rp, ep} {
+			if v == "" || v == "/" || seen[v] || strings.HasPrefix(v, "/login") || strings.ContainsAny(v, "{} ?#%") || strings.HasSuffix(v, "/") {
+				return nil, errors.New("zitadel: invalid optional service route")
+			}
+			seen[v] = true
+		}
+		intercept := op.NewIssuerInterceptor(p.IssuerFromRequest)
+		enabled := st.deps.ResourceAuth != nil
+		logoutEnabled := st.deps.EndSession != nil
+		mux.Handle("GET "+oidc.DiscoveryEndpoint, intercept.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			m := op.CreateDiscoveryConfig(r.Context(), p, st)
+			m.RevocationEndpointAuthSigningAlgValuesSupported = nil
+			m.IntrospectionEndpointAuthSigningAlgValuesSupported = nil
+			m.RevocationEndpointAuthMethodsSupported = nil
+			m.IntrospectionEndpointAuthMethodsSupported = nil
+			if !enabled {
+				m.RevocationEndpoint = ""
+				m.IntrospectionEndpoint = ""
+			} else {
+				m.IntrospectionEndpointAuthMethodsSupported = []oidc.AuthMethod{oidc.AuthMethodBasic}
+				m.RevocationEndpointAuthMethodsSupported = []oidc.AuthMethod{oidc.AuthMethodBasic}
+			}
+			if !logoutEnabled {
+				m.EndSessionEndpoint = ""
+			}
+			op.Discover(w, m)
+		}))
+		if !logoutEnabled {
+			mux.Handle(ep, http.NotFoundHandler())
+		} else {
+			logoutSvc := ssohttp.LogoutService{
+				Host:   st.deps,
+				Issuer: p.IssuerFromRequest,
+				VerifyHint: func(ctx context.Context, raw string) (string, string, bool) {
+					return verifyIDTokenHint(ctx, raw, op.IssuerFromContext(ctx), st)
+				},
+				FallbackLogoutRedirects: func(ctx context.Context, clientID string) []string {
+					cl, err := st.GetClientByClientID(ctx, clientID)
+					if err != nil || cl == nil {
+						return nil
+					}
+					return cl.PostLogoutRedirectURIs()
+				},
+			}
+			mux.Handle(ep, intercept.Handler(logoutSvc.Handler()))
+		}
+		if !enabled {
+			mux.Handle(ip, http.NotFoundHandler())
+			mux.Handle(rp, http.NotFoundHandler())
+		} else {
+			svc := tokenhttp.Service{Host: st.deps, Issuer: p.IssuerFromRequest,
+				Client: func(c context.Context, id, secret string) error {
+					client, err := st.GetClientByClientID(c, id)
+					if err != nil || client == nil || client.AuthMethod() != oidc.AuthMethodBasic {
+						return ax.ErrDenied
+					}
+					if e := st.AuthorizeClientIDSecret(c, id, secret); e != nil {
+						return ax.ErrDenied
+					}
+					return nil
+				},
+				Resolve: func(raw string) (string, string) {
+					plain, e := p.Crypto().Decrypt(raw)
+					if e != nil {
+						return "", ""
+					}
+					id, sub, ok := strings.Cut(plain, ":")
+					if !ok || id == "" || sub == "" {
+						return "", ""
+					}
+					return hash(id), sub
+				},
+				Decode: func(data []byte) (ax.Access, error) {
+					var v request
+					if e := json.Unmarshal(data, &v); e != nil {
+						return ax.Access{}, e
+					}
+					return ax.Access{Subject: v.GetSubject(), ClientID: v.ClientID, Audience: st.audience, Scopes: v.GetScopes()}, nil
+				}}
+			mux.Handle(ip, intercept.Handler(svc.Handler(false)))
+			mux.Handle(rp, intercept.Handler(svc.Handler(true)))
+		}
+	}
+	mux.Handle("/", p)
+	ops, e := routes.Bind(mux)
+	if e != nil {
+		return nil, e
+	}
+	return &Provider{ops, mux, routes}, nil
+}
+func (p *Provider) ServeHTTP(w http.ResponseWriter, r *http.Request) { p.mux.ServeHTTP(w, r) }
+func (p *Provider) Decorate(ds ...ax.Decorator) (http.Handler, error) {
+	return p.routes.Decorate(p, ds...)
+}
+func NewDecorated(p op.OpenIDProvider, login http.Handler, ds ...ax.Decorator) (http.Handler, error) {
+	base, e := New(p, login)
+	if e != nil {
+		return nil, e
+	}
+	return base.Decorate(ds...)
+}
+
+func verifyIDTokenHint(ctx context.Context, raw, issuer string, st *Storage) (string, string, bool) {
+	sig, err := jose.ParseSigned(raw, []jose.SignatureAlgorithm{jose.RS256})
+	if err != nil || len(sig.Signatures) != 1 {
+		return "", "", false
+	}
+	keys, err := st.KeySet(ctx)
+	if err != nil {
+		return "", "", false
+	}
+	kid := sig.Signatures[0].Header.KeyID
+	var payload []byte
+	for _, k := range keys {
+		if kid != "" && k.ID() != kid {
+			continue
+		}
+		if b, err := sig.Verify(k.Key()); err == nil {
+			payload = b
+			break
+		}
+	}
+	if payload == nil {
+		return "", "", false
+	}
+	var claims struct {
+		Iss string `json:"iss"`
+		Sub string `json:"sub"`
+		Aud any    `json:"aud"`
+	}
+	if json.Unmarshal(payload, &claims) != nil || claims.Iss != issuer || claims.Sub == "" {
+		return "", "", false
+	}
+	switch v := claims.Aud.(type) {
+	case string:
+		if v != "" {
+			return v, claims.Sub, true
+		}
+	case []any:
+		if len(v) == 1 {
+			if s, ok := v[0].(string); ok && s != "" {
+				return s, claims.Sub, true
+			}
+		}
+	}
+	return "", "", false
+}

@@ -1,0 +1,445 @@
+package zitadel
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	ax "github.com/apus-run/authxly"
+	"github.com/zitadel/oidc/v3/pkg/oidc"
+	"github.com/zitadel/oidc/v3/pkg/op"
+
+	"github.com/apus-run/authxly/internal/check"
+	"github.com/apus-run/authxly/internal/ssohttp"
+)
+
+// Storage overlays the pre-authenticated code + S256 flow on native OP services.
+// Configure only confidential code clients with opaque access tokens.
+// Use a separate namespace per engine and issuer. Mount Browser around the OP.
+type Storage struct {
+	op.Storage
+	deps     ax.Dependencies
+	db       ax.Ledger
+	audience string
+}
+
+var _ op.Storage = (*Storage)(nil)
+
+func NewStorage(base op.Storage, h ax.Dependencies, audience string) (*Storage, error) {
+	if check.Nil(base) || audience == "" {
+		return nil, ax.ErrDenied
+	}
+	if err := check.Host(h.Store, h.Login, h.Status, h.Policy); err != nil {
+		return nil, err
+	}
+	return &Storage{base, h, ax.Ledger{Store: h.Store}, audience}, nil
+}
+
+type browserKey struct{}
+
+type browserState struct {
+	w http.ResponseWriter
+	r *http.Request
+}
+
+func (s *Storage) Browser(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), browserKey{}, browserState{w: w, r: r})))
+	})
+}
+
+func (s *Storage) browser(c context.Context) (browserState, bool) {
+	bs, ok := c.Value(browserKey{}).(browserState)
+	return bs, ok && bs.r != nil
+}
+
+func (s *Storage) ensureBrowserHash(c context.Context) (string, bool) {
+	bs, ok := s.browser(c)
+	if !ok || bs.w == nil {
+		return "", false
+	}
+	return ssohttp.EnsureBrowserCookie(bs.w, bs.r), true
+}
+
+func (s *Storage) readBrowserHash(c context.Context) (string, bool) {
+	bs, ok := s.browser(c)
+	if !ok {
+		return "", false
+	}
+	return ssohttp.ReadBrowserCookie(bs.r)
+}
+
+func (s *Storage) current(c context.Context) (ax.Identity, error) {
+	bs, ok := s.browser(c)
+	if !ok {
+		return ax.Identity{}, ax.ErrDenied
+	}
+	i, e := s.deps.Login.Current(bs.r.WithContext(c))
+	if e != nil || i.Subject == "" || i.SessionRef == "" || i.AuthTime.IsZero() {
+		return ax.Identity{}, ax.ErrDenied
+	}
+	return i, nil
+}
+
+func pendingProof(sub, browserHash string) string {
+	return sub + ":" + browserHash
+}
+
+type request struct {
+	oidc.AuthRequest
+	ID       string
+	CSRF     string `json:",omitempty"`
+	Identity ax.Identity
+	codeHash string
+	approved bool
+}
+
+func (r *request) GetID() string          { return r.ID }
+func (r *request) GetSubject() string     { return r.Identity.Subject }
+func (r *request) GetClientID() string    { return r.ClientID }
+func (r *request) GetScopes() []string    { return slices.Clone(r.Scopes) }
+func (r *request) GetAudience() []string  { return []string{r.ClientID} }
+func (r *request) GetAuthTime() time.Time { return r.Identity.AuthTime }
+func (r *request) GetACR() string         { return "" }
+func (r *request) GetAMR() []string       { return nil }
+func (r *request) Done() bool             { return r.approved }
+func (r *request) GetCodeChallenge() *oidc.CodeChallenge {
+	return &oidc.CodeChallenge{Challenge: r.CodeChallenge, Method: r.CodeChallengeMethod}
+}
+func hash(v string) string { b := sha256.Sum256([]byte(v)); return hex.EncodeToString(b[:]) }
+func (s *Storage) check(c context.Context, r *request) error {
+	return s.deps.Bound(c, r.Identity.SessionRef, ax.Access{Subject: r.GetSubject(), ClientID: r.ClientID, Audience: s.audience, Scopes: r.GetScopes()})
+}
+func (s *Storage) CreateAuthRequest(c context.Context, q *oidc.AuthRequest, hint string) (op.AuthRequest, error) {
+	if q == nil || q.ResponseType != "code" || q.CodeChallengeMethod != "S256" || q.CodeChallenge == "" || q.Nonce == "" || !slices.Contains(q.Scopes, "openid") || slices.Contains(q.Scopes, "offline_access") || len(q.ACRValues) > 0 || q.IDTokenHint != "" || q.RequestParam != "" || q.LoginHint != "" {
+		return nil, ax.ErrDenied
+	}
+	force, _, none, pErr := ssohttp.ParsePrompt(strings.Join(q.Prompt, " "))
+	if pErr != nil {
+		return nil, oidc.ErrInvalidRequest()
+	}
+	var maxAge *time.Duration
+	if q.MaxAge != nil {
+		d := time.Duration(*q.MaxAge) * time.Second
+		if d < 0 {
+			return nil, oidc.ErrInvalidRequest()
+		}
+		maxAge = &d
+	}
+	browserHash, ok := s.ensureBrowserHash(c)
+	if !ok {
+		return nil, ax.ErrDenied
+	}
+	i, e := s.current(c)
+	authenticated := e == nil && (hint == "" || hint == i.Subject) && i.SatisfiesAuth("", force, maxAge, time.Now())
+
+	if none {
+		if !authenticated {
+			return nil, oidc.ErrLoginRequired()
+		}
+		if err := s.deps.Bound(c, i.SessionRef, ax.Access{Subject: i.Subject, ClientID: q.ClientID, Audience: s.audience, Scopes: slices.Clone(q.Scopes)}); err != nil {
+			if errors.Is(err, ax.ErrDenied) {
+				return nil, oidc.ErrAccessDenied()
+			}
+			return nil, oidc.ErrServerError()
+		}
+		return nil, &oidc.Error{ErrorType: "consent_required"}
+	}
+
+	if !authenticated {
+		if s.deps.BeginLogin == nil {
+			return nil, ax.ErrDenied
+		}
+		needForce := force || (maxAge != nil && *maxAge == 0)
+		r := &request{AuthRequest: *q, ID: rand.Text(), CSRF: rand.Text()}
+		b, err := json.Marshal(r)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.db.BeginLogin(c, hash(r.ID), browserHash, r.ClientID, string(b), needForce, maxAge, time.Now()); err != nil {
+			return nil, err
+		}
+		return r, nil
+	}
+
+	i.ReauthenticatedFor = ""
+	r := &request{AuthRequest: *q, ID: rand.Text(), CSRF: rand.Text(), Identity: i}
+	if e = s.check(c, r); e != nil {
+		if errors.Is(e, ax.ErrDenied) {
+			return nil, oidc.ErrAccessDenied()
+		}
+		return nil, oidc.ErrServerError()
+	}
+	b, e := json.Marshal(r)
+	if e != nil {
+		return nil, e
+	}
+	if e = s.db.BeginAccess(c, hash(r.ID), i.SessionRef, pendingProof(i.Subject, browserHash), string(b), time.Now(), ax.Access{Subject: i.Subject, ClientID: r.ClientID, Audience: s.audience, Scopes: r.GetScopes()}, r.RedirectURI); e != nil {
+		return nil, e
+	}
+	return r, nil
+}
+
+// InspectLogin checks whether authRequestID requires host login or reauthentication.
+func (s *Storage) InspectLogin(c context.Context, id string) (ax.LoginRequest, bool, error) {
+	browserHash, ok := s.readBrowserHash(c)
+	if !ok {
+		return ax.LoginRequest{}, false, nil
+	}
+	st, found, err := s.db.PeekLogin(c, hash(id), browserHash)
+	if err != nil || !found {
+		return ax.LoginRequest{}, false, err
+	}
+	return ax.LoginRequest{InteractionID: id, ClientID: st.ClientID, Force: st.Force, MaxAge: st.MaxAge}, true, nil
+}
+
+// CompleteLogin binds a newly authenticated or reauthenticated session to a pending login interaction.
+func (s *Storage) CompleteLogin(c context.Context, id string) error {
+	browserHash, ok := s.readBrowserHash(c)
+	if !ok {
+		return ax.ErrDenied
+	}
+	st, found, err := s.db.PeekLogin(c, hash(id), browserHash)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return ax.ErrDenied
+	}
+	i, err := s.current(c)
+	if err != nil || !i.SatisfiesAuth(id, st.Force, st.MaxAge, time.Now()) {
+		return ax.ErrDenied
+	}
+	var r request
+	if json.Unmarshal([]byte(st.Query), &r) != nil || r.ID != id {
+		return ax.ErrDenied
+	}
+	i.ReauthenticatedFor = ""
+	r.Identity = i
+	if err := s.check(c, &r); err != nil {
+		return err
+	}
+	b, err := json.Marshal(&r)
+	if err != nil {
+		return err
+	}
+	access := ax.Access{Subject: i.Subject, ClientID: r.ClientID, Audience: s.audience, Scopes: r.GetScopes()}
+	return s.db.CompleteLogin(c, hash(id), browserHash, hash(id), i.SessionRef, pendingProof(i.Subject, browserHash), string(b), st.At, access, r.RedirectURI)
+}
+
+func (s *Storage) pending(c context.Context, id string) (*request, error) {
+	browserHash, ok := s.readBrowserHash(c)
+	if !ok {
+		return nil, ax.ErrDenied
+	}
+	i, e := s.current(c)
+	if e != nil {
+		return nil, e
+	}
+	body, _, e := s.db.Pending(c, hash(id), i.SessionRef, pendingProof(i.Subject, browserHash))
+	if e != nil {
+		return nil, e
+	}
+	var r request
+	if json.Unmarshal([]byte(body), &r) != nil || r.ID != id || r.Identity.SessionRef != i.SessionRef || r.GetSubject() != i.Subject {
+		return nil, ax.ErrDenied
+	}
+	return &r, s.check(c, &r)
+}
+
+// Inspect returns the current session's consent view. Never cache it.
+func (s *Storage) Inspect(c context.Context, id string) (ax.Consent, error) {
+	r, e := s.pending(c, id)
+	if e != nil {
+		return ax.Consent{}, e
+	}
+	return ax.Consent{ID: id, CSRF: r.CSRF, ClientID: r.ClientID, Subject: r.GetSubject(), Scopes: r.GetScopes()}, nil
+}
+
+// Confirm requires a same-origin POST and explicit approval at the host.
+func (s *Storage) Confirm(c context.Context, id, csrf string) error {
+	r, e := s.pending(c, id)
+	if e != nil {
+		return e
+	}
+	if csrf == "" || subtle.ConstantTimeCompare([]byte(csrf), []byte(r.CSRF)) != 1 {
+		return ax.ErrDenied
+	}
+	return ax.Update(c, s.db.Store, func(t ax.Tx) error {
+		k := hash(id)
+		if _, err := t.Get(c, "p/"+k); err != nil {
+			return err
+		}
+		if _, err := t.Get(c, "confirmed/"+k); err == nil {
+			return ax.ErrDenied
+		} else if !errors.Is(err, ax.ErrNotFound) {
+			return err
+		}
+		return t.Set(c, "confirmed/"+k, []byte(r.Identity.SessionRef))
+	})
+}
+func (s *Storage) AuthRequestByID(c context.Context, id string) (op.AuthRequest, error) {
+	r, e := s.pending(c, id)
+	if e != nil {
+		return nil, e
+	}
+	b, e := s.db.Store.Get(c, "confirmed/"+hash(id))
+	if e != nil || string(b) != r.Identity.SessionRef {
+		return nil, ax.ErrDenied
+	}
+	r.approved = true
+	r.CSRF = ""
+	return r, nil
+}
+func (s *Storage) SaveAuthCode(c context.Context, id, code string) error {
+	a, e := s.AuthRequestByID(c, id)
+	if e != nil {
+		return e
+	}
+	b, e := json.Marshal(a)
+	if e != nil {
+		return e
+	}
+	ok, e := s.db.Approve(c, hash(code), a.(*request).Identity.SessionRef, b, hash(id))
+	if e != nil {
+		return e
+	}
+	if !ok {
+		return ax.ErrDenied
+	}
+	s.deps.NotifyGrantIssued(c, hash(code), ax.Access{Subject: a.GetSubject(), ClientID: a.GetClientID(), Audience: s.audience, Scopes: a.GetScopes()})
+	return nil
+}
+func (s *Storage) DeleteAuthRequest(c context.Context, id string) error {
+	return s.db.Store.Delete(c, "confirmed/"+hash(id))
+}
+func (s *Storage) decode(c context.Context, ref string, b []byte, e error) (*request, error) {
+	if e != nil {
+		return nil, e
+	}
+	var r request
+	if ref == "" || json.Unmarshal(b, &r) != nil || r.Identity.SessionRef != ref {
+		return nil, ax.ErrDenied
+	}
+	r.approved = true
+	return &r, s.check(c, &r)
+}
+func (s *Storage) AuthRequestByCode(c context.Context, code string) (op.AuthRequest, error) {
+	ref, b, e := s.db.Code(c, hash(code))
+	r, e := s.decode(c, ref, b, e)
+	if e != nil {
+		return nil, e
+	}
+	r.codeHash = hash(code)
+	return r, nil
+}
+func (s *Storage) CreateAccessToken(c context.Context, q op.TokenRequest) (string, time.Time, error) {
+	r, ok := q.(*request)
+	if !ok || r.codeHash == "" || s.check(c, r) != nil {
+		return "", time.Time{}, ax.ErrDenied
+	}
+	id := rand.Text()
+	exp := time.Now().Add(599 * time.Second)
+	ok, e := s.db.Publish(c, r.codeHash, r.Identity.SessionRef, hash(id))
+	if e != nil {
+		return "", time.Time{}, errors.New("issuance unavailable")
+	}
+	if !ok {
+		return "", time.Time{}, oidc.ErrInvalidGrant()
+	}
+	return id, exp, nil
+}
+func (s *Storage) SetUserinfoFromToken(c context.Context, u *oidc.UserInfo, id, sub, origin string) error {
+	ref, b, e := s.db.Token(c, hash(id))
+	r, e := s.decode(c, ref, b, e)
+	if e != nil {
+		return e
+	}
+	if sub != r.GetSubject() || origin != "" {
+		return ax.ErrDenied
+	}
+	return s.SetUserinfoFromScopes(c, u, sub, r.ClientID, r.GetScopes())
+}
+func (s *Storage) SetUserinfoFromScopes(c context.Context, u *oidc.UserInfo, sub, client string, scopes []string) error {
+	u.Subject = sub
+	claims, err := s.deps.UserClaims(c, sub, client, scopes)
+	if err != nil {
+		return err
+	}
+	if claims.Name != "" {
+		u.Name = claims.Name
+	}
+	if claims.Email != "" {
+		u.Email = claims.Email
+	}
+	if claims.EmailVerified != nil {
+		u.EmailVerified = oidc.Bool(*claims.EmailVerified)
+	}
+	custom, err := s.deps.CustomClaims(c, ax.ClaimsRequest{
+		Subject:       sub,
+		ClientID:      client,
+		Audience:      s.audience,
+		GrantedScopes: scopes,
+		Target:        ax.ClaimsTargetUserInfo,
+	})
+	if err != nil {
+		return err
+	}
+	for k, v := range custom {
+		u.AppendClaims(k, v)
+	}
+	return nil
+}
+func (s *Storage) CreateAccessAndRefreshTokens(context.Context, op.TokenRequest, string) (string, string, time.Time, error) {
+	return "", "", time.Time{}, ax.ErrDenied
+}
+func (s *Storage) TokenRequestByRefreshToken(context.Context, string) (op.RefreshTokenRequest, error) {
+	return nil, ax.ErrDenied
+}
+func (r *request) GetNonce() string { return r.Nonce }
+
+// The native backend cannot manage grants issued by Ledger.
+func (*Storage) RevokeToken(context.Context, string, string, string) *oidc.Error {
+	return oidc.ErrRequestNotSupported()
+}
+func (*Storage) TerminateSession(context.Context, string, string) error { return ax.ErrDenied }
+func (*Storage) SetIntrospectionFromToken(context.Context, *oidc.IntrospectionResponse, string, string, string) error {
+	return ax.ErrDenied
+}
+func (*Storage) GetRefreshTokenInfo(context.Context, string, string) (string, string, error) {
+	return "", "", ax.ErrDenied
+}
+
+// Deny requires the same authenticated, same-origin POST as Confirm.
+func (s *Storage) Deny(c context.Context, id, csrf string) (string, error) {
+	browserHash, ok := s.readBrowserHash(c)
+	if !ok {
+		return "", ax.ErrDenied
+	}
+	r, e := s.pending(c, id)
+	if e != nil {
+		return "", e
+	}
+	if csrf == "" || subtle.ConstantTimeCompare([]byte(csrf), []byte(r.CSRF)) != 1 {
+		return "", ax.ErrDenied
+	}
+	return s.db.Deny(c, hash(id), r.Identity.SessionRef, pendingProof(r.Identity.Subject, browserHash), r.RedirectURI, r.State)
+}
+
+// AuthorizeClientIDSecret delegates confidential client authentication to
+// Dependencies.AuthenticateClient when configured, decoupling secret storage
+// from client metadata.
+func (s *Storage) AuthorizeClientIDSecret(ctx context.Context, clientID, clientSecret string) error {
+	if s.deps.AuthenticateClient != nil {
+		return s.deps.VerifyClient(ctx, clientID, clientSecret)
+	}
+	return s.Storage.AuthorizeClientIDSecret(ctx, clientID, clientSecret)
+}

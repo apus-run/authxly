@@ -1,0 +1,542 @@
+package providercheck_test
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	n "github.com/apus-run/authnly/core"
+	ax "github.com/apus-run/authxly"
+	f "github.com/apus-run/authxly/contrib/fosite"
+	z "github.com/apus-run/authxly/contrib/zitadel"
+	dbstore "github.com/apus-run/authxly/storage/db"
+	"github.com/apus-run/authxly/storage/memory"
+	"github.com/apus-run/authzly/core/policy"
+	galadb "github.com/apus-run/gala/components/db"
+	"github.com/coreos/go-oidc/v3/oidc"
+	_ "github.com/lib/pq"
+	s "github.com/zitadel/oidc/v3/example/server/storage"
+	"github.com/zitadel/oidc/v3/pkg/op"
+	"golang.org/x/oauth2"
+	gormpg "gorm.io/driver/postgres"
+	"io"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+const callback = "https://rp.example.org/callback"
+
+func check(t *testing.T, e error) {
+	t.Helper()
+	if e != nil {
+		t.Fatal(e)
+	}
+}
+func build(t *testing.T, name, issuer, secret string, deps ax.Dependencies, ds ...ax.Decorator) http.Handler {
+	if name == "zitadel" {
+		base := s.NewStorageWithClients(s.NewUserStore(issuer), map[string]*s.Client{"web": s.WebClient("web", secret, callback), "sign": s.WebClient("sign", "b-"+secret, callback)})
+		store, e := z.NewStorage(base, deps, "api")
+		check(t, e)
+		cfg := &op.Config{CodeMethodS256: true, CryptoKeyId: "test"}
+		rand.Read(cfg.CryptoKey[:])
+		var opts []op.Option
+		if len(ds) > 0 {
+			opts = append(opts, op.WithCustomKeysEndpoint(op.NewEndpoint("tenant/keys")), op.WithCustomTokenEndpoint(op.NewEndpoint("tenant/exchange")))
+		}
+		p, e := op.NewProvider(cfg, store, op.StaticIssuer(issuer), opts...)
+		check(t, e)
+		l := op.NewIssuerInterceptor(p.IssuerFromRequest).HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == "GET" {
+				v, e := store.Inspect(r.Context(), r.URL.Query().Get("authRequestID"))
+				if e != nil {
+					http.Error(w, "login", 401)
+					return
+				}
+				w.Header().Set("Cache-Control", "no-store")
+				deps.Consent(w, r, v)
+				return
+			}
+			if r.Method == "POST" && r.Header.Get("Origin") == issuer && r.PostFormValue("decision") == "deny" {
+				dest, err := store.Deny(r.Context(), r.PostFormValue("id"), r.PostFormValue("csrf"))
+				if err != nil {
+					w.WriteHeader(403)
+					return
+				}
+				http.Redirect(w, r, dest, 303)
+				return
+			}
+			if r.Method != "POST" || r.Header.Get("Origin") != issuer || store.Confirm(r.Context(), r.PostFormValue("id"), r.PostFormValue("csrf")) != nil {
+				http.Error(w, "login", 401)
+				return
+			}
+			http.Redirect(w, r, op.AuthCallbackURL(p)(r.Context(), r.PostFormValue("id")), 302)
+		})
+		login := http.StripPrefix("/login", l)
+		var h http.Handler
+		if len(ds) == 0 {
+			h, e = z.New(p, login)
+		} else {
+			h, e = z.NewDecorated(p, login, ds...)
+		}
+		check(t, e)
+		return store.Browser(h)
+	}
+	k, e := rsa.GenerateKey(rand.Reader, 2048)
+	check(t, e)
+
+	h, e := f.New(f.Config{Issuer: issuer, Audience: "api", Key: x509.MarshalPKCS1PrivateKey(k), Secret: oauth2.GenerateVerifier(), Clients: []f.Client{{ID: "sign", Redirect: callback, Secret: "b-" + secret, Scopes: []string{"openid", "profile"}}, {ID: "web", Redirect: callback, Secret: secret, Scopes: []string{"openid", "profile"}}}}, deps)
+	check(t, e)
+	if len(ds) > 0 {
+		wrapped, e := h.Decorate(ds...)
+		check(t, e)
+		return wrapped
+	}
+	return h
+}
+func TestCompare(t *testing.T) {
+
+	for _, name := range []string{"fosite", "zitadel"} {
+		for _, mode := range []string{"handler", "typed", "handler-invalid", "typed-invalid", "logout", "policy", "concurrent", "before-exchange", "rollback", "policy-before", "layers", "compose", "deny", "services", "manage"} {
+			t.Run(name+"/"+mode, func(t *testing.T) {
+				h := makeHost()
+				exercise(t, name, mode, h, h.issue(), memory.New(), nil)
+			})
+		}
+	}
+}
+func TestShared(t *testing.T) {
+	t.Run("memory", func(t *testing.T) { shared(t, memory.New()) })
+	if os.Getenv("AX_TEST") == "temporary" && os.Getenv("PGHOST") == "127.0.0.1" && os.Getenv("PGPORT") == "55439" {
+		t.Run("postgres", func(t *testing.T) {
+			db, e := sql.Open("postgres", "sslmode=disable")
+			check(t, e)
+			defer db.Close()
+			p, e := galadb.NewDB(gormpg.New(gormpg.Config{Conn: db}))
+			check(t, e)
+			st := dbstore.New(p)
+			check(t, st.Migrate(t.Context()))
+			shared(t, st)
+			peer, e := sql.Open("postgres", "sslmode=disable")
+			check(t, e)
+			defer peer.Close()
+			pp, e := galadb.NewDB(gormpg.New(gormpg.Config{Conn: peer}))
+			check(t, e)
+			other := dbstore.New(pp)
+			for _, name := range []string{"fosite", "zitadel"} {
+				host := makeHost()
+				exercise(t, name, "services", host, host.issue(), st, nil)
+				ns := ax.Namespace(other, name)
+				if _, e := ns.Get(t.Context(), "expiry/t/tail"); e != nil {
+					t.Fatal(e)
+				}
+			}
+		})
+	}
+}
+func shared(t *testing.T, db ax.Store) {
+	h := makeHost()
+	session := h.issue()
+	var probes []func() error
+	for _, name := range []string{"fosite", "zitadel"} {
+		exercise(t, name, "shared", h, session, db, &probes)
+		exercise(t, name, "manage", h, session, ax.Namespace(db, "second-tenant"), nil)
+		t.Log("tenant management", name)
+	}
+	if len(probes) != 2 {
+		t.Fatal("missing provider")
+	}
+	for _, probe := range probes {
+		check(t, probe())
+	}
+	check(t, h.manager.Logout(t.Context(), session))
+	for _, probe := range probes {
+		if probe() == nil {
+			t.Fatal("logout not propagated")
+		}
+	}
+}
+func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue, db ax.Store, probes *[]func() error) {
+	deps := ax.Dependencies{Store: ax.Namespace(db, name), Login: host.login, Status: host, Policy: host.policy, Consent: func(w http.ResponseWriter, _ *http.Request, v ax.Consent) { json.NewEncoder(w).Encode(v) }}
+	if mode == "services" || mode == "manage" {
+		deps.ResourceAuth = resource
+	}
+	admin := ax.Ledger{Store: deps.Store}
+	refs := make(chan string, 8)
+	var view ax.ClientView
+	if mode == "manage" {
+		deps.GrantIssued = func(_ context.Context, k string, _ ax.Access) { refs <- k }
+		var err error
+		view, err = admin.SaveClient(t.Context(), ax.ClientView{ID: "web", Enabled: true, RedirectURIs: []string{callback}, Scopes: []string{"openid", "profile"}, Audiences: []string{"api"}})
+		check(t, err)
+	}
+	fault := &faultStore{Store: deps.Store}
+	if mode == "rollback" {
+		deps.Store = fault
+	}
+	srv := httptest.NewUnstartedServer(nil)
+	issuer := "https://" + srv.Listener.Addr().String()
+	secret := oauth2.GenerateVerifier()
+	var calls atomic.Int64
+	var tr trace
+	var ds []ax.Decorator
+	if mode == "layers" {
+		ds = tr.layers()
+	} else if mode == "compose" {
+		ds = []ax.Decorator{tr.compose}
+	}
+	h := ax.Wrap(build(t, name, issuer, secret, deps, ds...), func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1); next.ServeHTTP(w, r) })
+	})
+	srv.Config.Handler = h
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	cl := srv.Client()
+	cl.Jar, _ = cookiejar.New(nil)
+	origin, _ := url.Parse(issuer)
+	cl.Jar.SetCookies(origin, []*http.Cookie{{Name: "op", Value: string(session), Path: "/", Secure: true}})
+	cl.Timeout = 5 * time.Second
+	cl.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	ctx := oidc.ClientContext(t.Context(), cl)
+	p, e := oidc.NewProvider(ctx, issuer)
+	check(t, e)
+	var meta metadata
+	check(t, p.Claims(&meta))
+	ids := []string{"web"}
+	if mode == "services" || mode == "manage" {
+		if meta.Inspect == "" || meta.Revoke == "" {
+			t.Fatal("missing discovery")
+		}
+		ids = append(ids, "sign")
+	} else if meta.Inspect != "" || meta.Revoke != "" {
+		t.Fatal("disabled endpoints advertised")
+	}
+	var first *oauth2.Token
+	if mode == "manage" {
+		ids = []string{"web", "web", "web", "web"}
+	}
+	var old []*oauth2.Token
+	for i, clientID := range ids {
+		password := secret
+		if clientID == "sign" {
+			password = "b-" + secret
+		}
+		cfg := oauth2.Config{ClientID: clientID, ClientSecret: password, Endpoint: p.Endpoint(), RedirectURL: callback, Scopes: []string{"openid", "profile"}}
+		cfg.Endpoint.AuthStyle = oauth2.AuthStyleInHeader
+		state, nonce, v := oauth2.GenerateVerifier(), oauth2.GenerateVerifier(), oauth2.GenerateVerifier()
+		r, e := cl.Get(cfg.AuthCodeURL(state, oidc.Nonce(nonce), oauth2.S256ChallengeOption(v)))
+		check(t, e)
+		defer r.Body.Close()
+		deny := func(endpoint string, v ax.Consent) {
+			for i := 0; i < 2; i++ {
+				req, e := http.NewRequest("POST", endpoint, strings.NewReader(url.Values{"id": {v.ID}, "csrf": {v.CSRF}, "decision": {"deny"}}.Encode()))
+				check(t, e)
+				req.Header.Set("Origin", issuer)
+				req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				res, e := cl.Do(req)
+				check(t, e)
+				res.Body.Close()
+				if i == 1 {
+					if res.StatusCode != 403 || res.Header.Get("Location") != "" {
+						t.Fatal("repeated denial")
+					}
+					return
+				}
+				u, e := res.Location()
+				check(t, e)
+				if res.StatusCode != 303 || u.Scheme+"://"+u.Host+u.Path != callback || u.Query().Get("error") != "access_denied" || u.Query().Get("state") != state || u.Query().Has("code") {
+					t.Fatal("denial response")
+				}
+			}
+		}
+		if name == "fosite" {
+			var c ax.Consent
+			check(t, json.NewDecoder(r.Body).Decode(&c))
+			if mode == "deny" {
+				deny(issuer+"/approve", c)
+				return
+			}
+			req, e := http.NewRequest("POST", issuer+"/approve", strings.NewReader(url.Values{"id": {c.ID}, "csrf": {c.CSRF}}.Encode()))
+			check(t, e)
+			req.Header.Set("Origin", issuer)
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			r, e = cl.Do(req)
+			check(t, e)
+		} else {
+			u, e := r.Location()
+			check(t, e)
+			if u.Path != "/login/username" {
+				t.Fatal("unexpected login route")
+			}
+			if "https://"+u.Host != issuer {
+				t.Fatal("login issuer")
+			}
+			view, e := cl.Get(u.String())
+			check(t, e)
+			var consent ax.Consent
+			check(t, json.NewDecoder(view.Body).Decode(&consent))
+			view.Body.Close()
+			if consent.CSRF == "" || consent.Subject != "alice" || consent.ClientID != clientID || consent.ID != u.Query().Get("authRequestID") {
+				t.Fatal("bad consent")
+			}
+			if mode == "deny" {
+				deny(issuer+u.Path, consent)
+				return
+			}
+			approve := func(csrf string) *http.Response {
+				post, e := http.NewRequest("POST", issuer+u.Path, strings.NewReader(url.Values{"id": {consent.ID}, "csrf": {csrf}}.Encode()))
+				check(t, e)
+				post.Header.Set("Origin", issuer)
+				post.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				res, e := cl.Do(post)
+				check(t, e)
+				return res
+			}
+			bad := approve("wrong")
+			bad.Body.Close()
+			if bad.StatusCode != 401 {
+				t.Fatal("csrf")
+			}
+			r = approve(consent.CSRF)
+			r.Body.Close()
+			u, e = r.Location()
+			check(t, e)
+			if "https://"+u.Host != issuer {
+				t.Fatal("callback issuer")
+			}
+			r, e = cl.Get(u.String())
+			check(t, e)
+		}
+		defer r.Body.Close()
+		u, e := r.Location()
+		check(t, e)
+		q := u.Query()
+		if "https://"+u.Host+u.Path != callback || q.Get("state") != state || q.Get("code") == "" {
+			t.Fatal("callback mismatch", q.Get("error"))
+		}
+		if mode == "before-exchange" {
+			check(t, host.manager.Logout(ctx, session))
+			if token, err := cfg.Exchange(ctx, q.Get("code"), oauth2.VerifierOption(v)); err == nil || token != nil {
+				t.Fatal("logout ignored")
+			}
+			return
+		}
+		if mode == "policy-before" {
+			check(t, host.engine.ReplacePolicySet("tenant", policy.Set{}))
+			if token, err := cfg.Exchange(ctx, q.Get("code"), oauth2.VerifierOption(v)); err == nil || token != nil {
+				t.Fatal("policy ignored")
+			}
+			return
+		}
+		if mode == "rollback" {
+			fault.armed.Store(true)
+			if token, err := cfg.Exchange(ctx, q.Get("code"), oauth2.VerifierOption(v)); err == nil || token != nil || fault.armed.Load() || strings.Contains(err.Error(), "test write failure") {
+				t.Fatal("transaction failure not observed")
+			}
+		}
+		if mode == "concurrent" {
+			results := make(chan bool, 2)
+			for range 2 {
+				go func() {
+					tok, e := cfg.Exchange(ctx, q.Get("code"), oauth2.VerifierOption(v))
+					results <- e == nil && tok != nil
+				}()
+			}
+			if <-results == <-results {
+				t.Fatal("expected exactly one success")
+			}
+			return
+		}
+		if mode == "layers" {
+			tr.want(t, "")
+			if name == "zitadel" && cfg.Endpoint.TokenURL != issuer+"/tenant/exchange" {
+				t.Fatal("custom path")
+			}
+			denied, err := cfg.Exchange(ctx, q.Get("code"), oauth2.VerifierOption(v))
+			var re *oauth2.RetrieveError
+			if denied != nil || !errors.As(err, &re) || re.Response.StatusCode != 503 || re.ErrorCode != "temporarily_unavailable" {
+				t.Fatal("gate failed")
+			}
+			tr.want(t, "A!/A")
+		}
+		correct := v
+		var tok *oauth2.Token
+		if strings.HasSuffix(mode, "invalid") {
+			v = oauth2.GenerateVerifier()
+		}
+		if strings.HasPrefix(mode, "typed") {
+			var api exchanger = bridge{h, cfg}
+			tok, e = api.Token(ctx, grant{q.Get("code"), v})
+		} else {
+			tok, e = cfg.Exchange(ctx, q.Get("code"), oauth2.VerifierOption(v))
+		}
+		if strings.HasSuffix(mode, "invalid") {
+			var re *oauth2.RetrieveError
+			if tok != nil || !errors.As(e, &re) || re.Response.StatusCode != 400 || re.ErrorCode != "invalid_grant" {
+				t.Fatalf("expected protocol error, got %T", e)
+			}
+			t.Log(re.ErrorCode)
+			tok, e = cfg.Exchange(ctx, q.Get("code"), oauth2.VerifierOption(correct))
+		}
+		check(t, e)
+		raw, _ := tok.Extra("id_token").(string)
+		id, e := p.Verifier(&oidc.Config{ClientID: clientID}).Verify(ctx, raw)
+		check(t, e)
+		if id.Nonce != nonce || id.Subject == "" {
+			t.Fatal("claims")
+		}
+		ui, e := p.UserInfo(ctx, oauth2.StaticTokenSource(tok))
+		check(t, e)
+		if id.Subject != "alice" || ui.Subject != id.Subject || calls.Load() < 5 {
+			t.Fatal("userinfo or wrapper")
+		}
+		if mode == "manage" {
+			assertActive := func(x *oauth2.Token, want bool) {
+				req, err := http.NewRequest("POST", meta.Inspect, strings.NewReader(url.Values{"token": {x.AccessToken}}.Encode()))
+				check(t, err)
+				req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				req.SetBasicAuth("rs", "resource-test")
+				res, err := cl.Do(req)
+				check(t, err)
+				defer res.Body.Close()
+				var result struct{ Active *bool }
+				check(t, json.NewDecoder(res.Body).Decode(&result))
+				_, err = p.UserInfo(ctx, oauth2.StaticTokenSource(x))
+				if res.StatusCode != 200 || result.Active == nil || *result.Active != want || (err == nil) != want {
+					t.Fatalf("iteration %d expected active=%v", i, want)
+				}
+			}
+			assertActive(tok, true)
+			var ref string
+			select {
+			case ref = <-refs:
+			default:
+				t.Fatal("missing grant")
+			}
+			switch i {
+			case 0:
+				for range 2 {
+					check(t, admin.RevokeGrant(ctx, ref))
+				}
+			case 1:
+				for _, on := range []bool{false, true} {
+					view.Enabled = on
+					view, e = admin.SaveClient(ctx, view)
+					check(t, e)
+					assertActive(tok, false)
+				}
+			case 2:
+				for _, on := range []bool{false, true} {
+					check(t, admin.SetSubjectEnabled(ctx, id.Subject, on))
+					assertActive(tok, false)
+				}
+			}
+			if i < 3 {
+				old = append(old, tok)
+			}
+			for _, x := range old {
+				assertActive(x, false)
+			}
+		}
+		if mode == "services" {
+			if first == nil {
+				first = tok
+				continue
+			}
+			services(t, ctx, cl, p, meta, secret, first, tok, func() { check(t, host.manager.Logout(ctx, session)) })
+		}
+		if mode == "layers" {
+			tr.want(t, "A!/AAB/B/AU")
+		} else if mode == "compose" {
+			tr.want(t, "DATKU")
+		}
+		if probes != nil {
+			*probes = append(*probes, func() error { _, err := p.UserInfo(ctx, oauth2.StaticTokenSource(tok)); return err })
+		}
+		if mode == "logout" || mode == "policy" {
+			if mode == "logout" {
+				check(t, host.manager.Logout(ctx, session))
+			} else {
+				check(t, host.engine.ReplacePolicySet("tenant", policy.Set{}))
+			}
+			if _, err := p.UserInfo(ctx, oauth2.StaticTokenSource(tok)); err == nil {
+				t.Fatal("stale session or policy")
+			}
+		}
+
+	}
+
+}
+
+// Experimental in-process capability, limited to confidential Basic clients.
+type grant struct{ code, verifier string }
+type exchanger interface {
+	Token(context.Context, grant) (*oauth2.Token, error)
+}
+type bridge struct {
+	handler http.Handler
+	cfg     oauth2.Config
+}
+
+func (b bridge) Token(ctx context.Context, g grant) (*oauth2.Token, error) {
+	form := url.Values{"grant_type": {"authorization_code"}, "code": {g.code}, "code_verifier": {g.verifier}, "redirect_uri": {b.cfg.RedirectURL}}
+	req := httptest.NewRequestWithContext(ctx, "POST", b.cfg.Endpoint.TokenURL, strings.NewReader(form.Encode()))
+	req.SetBasicAuth(b.cfg.ClientID, b.cfg.ClientSecret)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w := httptest.NewRecorder()
+	b.handler.ServeHTTP(w, req)
+	if w.Code != 200 {
+		var payload struct {
+			Code string `json:"error"`
+		}
+		if err := json.NewDecoder(w.Body).Decode(&payload); err != nil {
+			return nil, err
+		}
+		return nil, &oauth2.RetrieveError{Response: w.Result(), ErrorCode: payload.Code}
+	}
+	var data struct {
+		Access string `json:"access_token"`
+		ID     string `json:"id_token"`
+		Kind   string `json:"token_type"`
+	}
+	if e := json.NewDecoder(w.Body).Decode(&data); e != nil {
+		return nil, e
+	}
+	if data.Access == "" {
+		return nil, io.ErrUnexpectedEOF
+	}
+	return (&oauth2.Token{AccessToken: data.Access, TokenType: data.Kind}).WithExtra(map[string]any{"id_token": data.ID}), nil
+}
+
+// Fail the final issuance event, after the token and grant writes.
+type faultStore struct {
+	ax.Store
+	armed atomic.Bool
+}
+type faultTx struct {
+	ax.Tx
+	parent *faultStore
+}
+
+func (f *faultStore) BeginTx(c context.Context) (ax.Tx, error) {
+	tx, e := f.Store.BeginTx(c)
+	if e != nil {
+		return nil, e
+	}
+	return faultTx{tx, f}, nil
+}
+func (f faultTx) Set(c context.Context, k string, b []byte) error {
+	if strings.HasSuffix(k, "/issued") && f.parent.armed.CompareAndSwap(true, false) {
+		return errors.New("test write failure")
+	}
+	return f.Tx.Set(c, k, b)
+}

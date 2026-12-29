@@ -1,0 +1,28 @@
+# Changelog
+
+All notable changes to `authxly` are documented in this file.
+
+## [0.1.0] - 2026-12-28
+
+### Added
+
+- **Frozen Core Contracts (Zero External Dependencies)**:
+  - `OAuth2Provider` (2 methods), `OIDCProvider` (3 methods), `Provider` composition, explicit route dispatch, and `Store`/`Tx` (6 methods) in root module `github.com/apus-run/authxly`.
+  - Public zero-dependency provider contract test suite (`providertest/`), Resource Server middleware & RFC 7662 introspection (`resource/`), and reference in-memory store (`storage/memory/`).
+- **P0 Core Protocol, SSO & Reliability Kernel (M1.1–M1.7.1)**:
+  - Authorization Code + S256 PKCE + `iss` parameter, OIDC ID Token & UserInfo with scope-gated profile claims, RFC 7662 Introspection & RFC 7009 Revocation, RP-Initiated Logout, multi-tab browser binding, and dynamic `ClientView` / subject / grant lifecycle management.
+  - Reliability primitives: `ErrCommitUnknown` reconciliation (`Committed`, `UpdateOnce`), `Checkpoint`/`Ready`/`ReadyHandler`, `Backfill`/`Reclaim`, lease-based `DrainEvents`/`RetryLogouts`, and `ProtectStore` (AES-256-GCM at-rest encryption).
+- **P1 Core OAuth 2.0 & OIDC Extensions (M2.1–M2.5)**:
+  - `client_credentials` machine-to-machine tokens (`AllowMachine`, `PublishService`, `InspectServiceToken`, `RevokeServiceToken`).
+  - `refresh_token` rotation with reuse-detection family revocation (`RefreshConfig`, `PublishWithRefresh`, `RotateRefresh`).
+  - RFC 8252 public clients (loopback ephemeral port & reverse-DNS private-use URI schemes) with RFC 8252 §8.6 consent enforcement.
+  - `ConsentStore` remembered consent with TTL and `prompt=none` / `prompt=consent` handling.
+  - OIDC Back-Channel Logout 1.0 (`SessionID`, `BackChannelLogoutClaims`, `DeliverLogoutJobs`, `DeliverBackChannelHTTP`).
+- **P2 Federation, Key/Claims/Client Extensibility & FAPI Extensions (M3–M7 + RFC 8628/8693/9126/9449/9101)**:
+  - Upstream OIDC RP adapter (`contrib/oidcclient`) with strict `(Issuer, Subject)` explicit account linking (`StoreLinker`, no email auto-merge).
+  - Dynamic `KeySet` (`StaticKeySet`, `ResolveSigningKey`, `ResolvePublicKeys`, multi-alg `RS256`/`ES256`/`EdDSA`) and `ClaimsSource` with 19-field reserved claim protection.
+  - Decoupled dynamic client lookup (`LookupClient`) and salted HMAC-SHA256 secret overlap rotation (`ClientAuthenticator`, `HashClientSecret`, `VerifyClientSecrets`, `SaveClientSecrets`).
+  - RFC 8628 Device Authorization Grant (`device.go`), RFC 8693 Token Exchange (`exchange.go`), RFC 9126 Pushed Authorization Requests (`par.go`), RFC 9449 DPoP (`dpop.go`), and RFC 9101 JWT-Secured Authorization Requests (`jar.go`).
+- **Storage & Provider Adapters**:
+  - Unified Gala storage backends: `storage/db` (Postgres / MySQL / SQLite) and `storage/rdb` (Redis with Lua atomic leases).
+  - Provider & host adapters: `contrib/fosite`, `contrib/zitadel`, `contrib/authnly`, `contrib/authzly`, plus `examples/` (host UI, multi-issuer routing) and `scripts/ablation.py` (13/13 security guard ablation cases).

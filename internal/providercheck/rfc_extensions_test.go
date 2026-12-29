@@ -1,0 +1,496 @@
+package providercheck_test
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	ax "github.com/apus-run/authxly"
+	f "github.com/apus-run/authxly/contrib/fosite"
+	"github.com/apus-run/authxly/storage/memory"
+	"github.com/coreos/go-oidc/v3/oidc"
+	"golang.org/x/oauth2"
+)
+
+func signES256JWT(t *testing.T, priv *ecdsa.PrivateKey, header, claims map[string]any) string {
+	t.Helper()
+	hb, err := json.Marshal(header)
+	check(t, err)
+	cb, err := json.Marshal(claims)
+	check(t, err)
+	enc := base64.RawURLEncoding.EncodeToString(hb) + "." + base64.RawURLEncoding.EncodeToString(cb)
+	sum := sha256.Sum256([]byte(enc))
+	r, s, err := ecdsa.Sign(rand.Reader, priv, sum[:])
+	check(t, err)
+	sig := make([]byte, 64)
+	r.FillBytes(sig[:32])
+	s.FillBytes(sig[32:])
+	return enc + "." + base64.RawURLEncoding.EncodeToString(sig)
+}
+
+func makeES256DPoPProof(t *testing.T, priv *ecdsa.PrivateKey, method, uri, jti string) string {
+	t.Helper()
+	xb := make([]byte, 32)
+	yb := make([]byte, 32)
+	priv.X.FillBytes(xb)
+	priv.Y.FillBytes(yb)
+	header := map[string]any{
+		"typ": "dpop+jwt",
+		"alg": ax.AlgES256,
+		"jwk": map[string]any{
+			"kty": "EC",
+			"crv": "P-256",
+			"x":   base64.RawURLEncoding.EncodeToString(xb),
+			"y":   base64.RawURLEncoding.EncodeToString(yb),
+		},
+	}
+	claims := map[string]any{
+		"jti": jti,
+		"htm": method,
+		"htu": uri,
+		"iat": time.Now().Unix(),
+	}
+	return signES256JWT(t, priv, header, claims)
+}
+
+// TestP2RFCExtensionsFositeEndToEnd exercises all five OAuth 2.0 / FAPI protocol
+// extensions wired into contrib/fosite over real HTTPS:
+//   - RFC 8628 Device Authorization Grant (/device/authorize + /token polling)
+//   - RFC 8693 OAuth 2.0 Token Exchange (/token token-exchange + scope/audience guards)
+//   - RFC 9126 Pushed Authorization Requests (/par + single-use request_uri + RequirePAR)
+//   - RFC 9449 DPoP (/token DPoP header verification + RequireDPoP + jti replay guard)
+//   - RFC 9101 JAR (signed request object on /par + RequireJAR)
+func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
+	store := memory.New()
+	sessions := newTestSessionBox("rfc_op")
+
+	srv := httptest.NewUnstartedServer(nil)
+	issuer := "https://" + srv.Listener.Addr().String()
+	scopedStore := ax.Namespace(store, issuer)
+	ledger := ax.Ledger{Store: scopedStore, Issuer: issuer}
+
+	opKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	check(t, err)
+	jarKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	check(t, err)
+	dpopKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	check(t, err)
+
+	fapiSecret := oauth2.GenerateVerifier()
+	deviceSecret := oauth2.GenerateVerifier()
+
+	op, err := f.New(f.Config{
+		Issuer:   issuer,
+		Audience: "api",
+		Key:      x509.MarshalPKCS1PrivateKey(opKey),
+		Secret:   oauth2.GenerateVerifier(),
+		Clients: []f.Client{
+			{
+				ID:       "fapi",
+				Redirect: callback,
+				Secret:   fapiSecret,
+				Scopes:   []string{"openid", "profile", "read"},
+			},
+			{
+				ID:       "tv",
+				Redirect: callback,
+				Secret:   deviceSecret,
+				Scopes:   []string{"read"},
+			},
+		},
+	}, ax.Dependencies{
+		Store:  scopedStore,
+		Login:  sessions,
+		Status: sessions,
+		Policy: ax.PolicyFunc(func(_ context.Context, a ax.Access) (bool, error) {
+			return a.Subject == "alice", nil
+		}),
+		Consent: func(w http.ResponseWriter, _ *http.Request, v ax.Consent) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(v)
+		},
+		Device: &ax.DeviceConfig{
+			VerificationURI: issuer + "/device",
+			TTL:             5 * time.Minute,
+			Interval:        5 * time.Second,
+			AccessTTL:       5 * time.Minute,
+		},
+		Exchange: &ax.ExchangeConfig{
+			Allow: func(_ context.Context, req ax.TokenExchangeRequest) (ax.TokenExchangeDecision, bool, error) {
+				if req.TargetAudience != "downstream-api" {
+					return ax.TokenExchangeDecision{}, false, nil
+				}
+				for _, sc := range req.RequestedScopes {
+					if !slices.Contains(req.SourceScopes, sc) {
+						return ax.TokenExchangeDecision{}, false, nil
+					}
+				}
+				return ax.TokenExchangeDecision{
+					Audience: req.TargetAudience,
+					Scopes:   req.RequestedScopes,
+					TTL:      3 * time.Minute,
+				}, true, nil
+			},
+		},
+		PAR: &ax.PARConfig{
+			TTL:        time.Minute,
+			RequirePAR: true,
+		},
+		DPoP: &ax.DPoPConfig{
+			MaxAge:      time.Minute,
+			RequireDPoP: true,
+		},
+		JAR: &ax.JARConfig{
+			RequireJAR: true,
+			ClientKeys: func(_ context.Context, clientID string) ([]ax.PublicKey, error) {
+				if clientID == "fapi" {
+					return []ax.PublicKey{{ID: "jar-1", Algorithm: ax.AlgES256, Public: &jarKey.PublicKey}}, nil
+				}
+				return nil, nil
+			},
+		},
+	})
+	check(t, err)
+	srv.Config.Handler = op
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	httpClient := srv.Client()
+	browser := &http.Client{
+		Jar:           newPerOriginJar(),
+		Transport:     httpClient.Transport,
+		Timeout:       5 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	originURL, _ := url.Parse(issuer)
+	cookieVal, sessionRef := sessions.create("alice")
+	browser.Jar.SetCookies(originURL, []*http.Cookie{{Name: "rfc_op", Value: cookieVal, Path: "/", Secure: true}})
+
+	postForm := func(path, clientID, secret, dpopHeader string, form url.Values) (int, []byte) {
+		req, err := http.NewRequest(http.MethodPost, issuer+path, strings.NewReader(form.Encode()))
+		check(t, err)
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if clientID != "" {
+			req.SetBasicAuth(clientID, secret)
+		}
+		if dpopHeader != "" {
+			req.Header.Set("DPoP", dpopHeader)
+		}
+		res, err := httpClient.Do(req)
+		check(t, err)
+		body, err := io.ReadAll(res.Body)
+		res.Body.Close()
+		check(t, err)
+		return res.StatusCode, body
+	}
+
+	// --- 1. Discovery metadata exposes all 5 RFC extensions ---
+	{
+		res, err := httpClient.Get(issuer + "/.well-known/openid-configuration")
+		check(t, err)
+		var meta struct {
+			GrantTypes               []string `json:"grant_types_supported"`
+			DeviceEndpoint           string   `json:"device_authorization_endpoint"`
+			PAREndpoint              string   `json:"pushed_authorization_request_endpoint"`
+			RequirePAR               bool     `json:"require_pushed_authorization_requests"`
+			DPoPAlgs                 []string `json:"dpop_signing_alg_values_supported"`
+			RequestParamSupported    bool     `json:"request_parameter_supported"`
+			RequestObjectSigningAlgs []string `json:"request_object_signing_alg_values_supported"`
+			RequireSignedRequestObj  bool     `json:"require_signed_request_object"`
+		}
+		check(t, json.NewDecoder(res.Body).Decode(&meta))
+		res.Body.Close()
+		if !slices.Contains(meta.GrantTypes, ax.GrantTypeDeviceCode) || !slices.Contains(meta.GrantTypes, ax.GrantTypeTokenExchange) {
+			t.Fatalf("discovery missing device/exchange grant types: %v", meta.GrantTypes)
+		}
+		if meta.DeviceEndpoint != issuer+"/device/authorize" || meta.PAREndpoint != issuer+"/par" || !meta.RequirePAR {
+			t.Fatalf("discovery device/PAR mismatch: %+v", meta)
+		}
+		if !slices.Contains(meta.DPoPAlgs, ax.AlgES256) || !meta.RequestParamSupported || !meta.RequireSignedRequestObj || !slices.Contains(meta.RequestObjectSigningAlgs, ax.AlgES256) {
+			t.Fatalf("discovery DPoP/JAR mismatch: %+v", meta)
+		}
+	}
+
+	// --- 2. RFC 9126 PAR + RFC 9101 JAR + RFC 9449 DPoP end-to-end FAPI flow ---
+	var userAccessToken string
+	{
+		state := oauth2.GenerateVerifier()
+		nonce := oauth2.GenerateVerifier()
+		verifier := oauth2.GenerateVerifier()
+		challengeSum := sha256.Sum256([]byte(verifier))
+		challenge := base64.RawURLEncoding.EncodeToString(challengeSum[:])
+
+		// 2a. Raw GET /authorize without PAR request_uri must be rejected (RequirePAR=true).
+		rawAuthRes, err := browser.Get(issuer + "/authorize?" + url.Values{
+			"client_id":             {"fapi"},
+			"response_type":         {"code"},
+			"redirect_uri":          {callback},
+			"scope":                 {"openid read"},
+			"state":                 {state},
+			"nonce":                 {nonce},
+			"code_challenge":        {challenge},
+			"code_challenge_method": {"S256"},
+		}.Encode())
+		check(t, err)
+		rawAuthRes.Body.Close()
+		if rawAuthRes.StatusCode != http.StatusBadRequest {
+			t.Fatalf("RequirePAR failed: raw /authorize status=%d, want 400", rawAuthRes.StatusCode)
+		}
+
+		// 2b. Unsigned POST /par without JAR request object must be rejected (RequireJAR=true).
+		status, _ := postForm("/par", "fapi", fapiSecret, "", url.Values{
+			"response_type":         {"code"},
+			"redirect_uri":          {callback},
+			"scope":                 {"openid read"},
+			"state":                 {state},
+			"nonce":                 {nonce},
+			"code_challenge":        {challenge},
+			"code_challenge_method": {"S256"},
+		})
+		if status != http.StatusBadRequest {
+			t.Fatalf("RequireJAR failed: unsigned /par status=%d, want 400", status)
+		}
+
+		// 2c. Signed JAR request object on POST /par returns 201 Created + request_uri.
+		now := time.Now().Unix()
+		jarJWT := signES256JWT(t, jarKey,
+			map[string]any{"typ": "oauth-authz-req+jwt", "alg": ax.AlgES256, "kid": "jar-1"},
+			map[string]any{
+				"iss":                   "fapi",
+				"aud":                   issuer,
+				"iat":                   now,
+				"exp":                   now + 120,
+				"client_id":             "fapi",
+				"response_type":         "code",
+				"redirect_uri":          callback,
+				"scope":                 "openid read",
+				"state":                 state,
+				"nonce":                 nonce,
+				"code_challenge":        challenge,
+				"code_challenge_method": "S256",
+			},
+		)
+		status, body := postForm("/par", "fapi", fapiSecret, "", url.Values{"request": {jarJWT}})
+		if status != http.StatusCreated {
+			t.Fatalf("POST /par with JAR failed: status=%d body=%s", status, body)
+		}
+		var parResp struct {
+			RequestURI string `json:"request_uri"`
+			ExpiresIn  int64  `json:"expires_in"`
+		}
+		check(t, json.Unmarshal(body, &parResp))
+		if !strings.HasPrefix(parResp.RequestURI, ax.PARRequestURIPrefix) || parResp.ExpiresIn <= 0 {
+			t.Fatalf("unexpected PAR response: %+v", parResp)
+		}
+
+		// 2d. GET /authorize with PAR request_uri consumes it and renders consent.
+		authURL := issuer + "/authorize?" + url.Values{"client_id": {"fapi"}, "request_uri": {parResp.RequestURI}}.Encode()
+		res, err := browser.Get(authURL)
+		check(t, err)
+		var consent ax.Consent
+		check(t, json.NewDecoder(res.Body).Decode(&consent))
+		res.Body.Close()
+		if res.StatusCode != http.StatusOK || consent.ID == "" {
+			t.Fatalf("GET /authorize with PAR request_uri failed: status=%d", res.StatusCode)
+		}
+
+		// 2e. Replaying the same PAR request_uri must fail with 400 (strict single-use).
+		replayRes, err := browser.Get(authURL)
+		check(t, err)
+		replayRes.Body.Close()
+		if replayRes.StatusCode != http.StatusBadRequest {
+			t.Fatalf("PAR request_uri replay status=%d, want 400", replayRes.StatusCode)
+		}
+
+		// 2f. User approves consent -> 303 with authorization code.
+		appReq, err := http.NewRequest(http.MethodPost, issuer+"/approve", strings.NewReader(url.Values{
+			"id": {consent.ID}, "csrf": {consent.CSRF},
+		}.Encode()))
+		check(t, err)
+		appReq.Header.Set("Origin", issuer)
+		appReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		appRes, err := browser.Do(appReq)
+		check(t, err)
+		appRes.Body.Close()
+		loc, err := appRes.Location()
+		check(t, err)
+		code := loc.Query().Get("code")
+		if code == "" || loc.Query().Get("state") != state {
+			t.Fatalf("unexpected approve redirect: %s", loc)
+		}
+
+		// 2g. POST /token without DPoP header must be rejected with 400 invalid_dpop_proof (RequireDPoP=true).
+		tokenForm := url.Values{
+			"grant_type":    {"authorization_code"},
+			"code":          {code},
+			"redirect_uri":  {callback},
+			"code_verifier": {verifier},
+		}
+		status, body = postForm("/token", "fapi", fapiSecret, "", tokenForm)
+		if status != http.StatusBadRequest || !strings.Contains(string(body), `"invalid_dpop_proof"`) {
+			t.Fatalf("RequireDPoP failed: status=%d body=%s", status, body)
+		}
+
+		// 2h. POST /token with valid ES256 DPoP proof succeeds.
+		dpop1 := makeES256DPoPProof(t, dpopKey, http.MethodPost, issuer+"/token", "jti-token-1")
+		status, body = postForm("/token", "fapi", fapiSecret, dpop1, tokenForm)
+		if status != http.StatusOK {
+			t.Fatalf("POST /token with DPoP failed: status=%d body=%s", status, body)
+		}
+		var tokOut struct {
+			AccessToken string `json:"access_token"`
+			IDToken     string `json:"id_token"`
+		}
+		check(t, json.Unmarshal(body, &tokOut))
+		if tokOut.AccessToken == "" || tokOut.IDToken == "" {
+			t.Fatalf("missing tokens in DPoP response: %s", body)
+		}
+		userAccessToken = tokOut.AccessToken
+
+		// Verify ID Token via OIDC discovery + JWKS.
+		oidcCtx := oidc.ClientContext(t.Context(), httpClient)
+		provider, err := oidc.NewProvider(oidcCtx, issuer)
+		check(t, err)
+		idTok, err := provider.Verifier(&oidc.Config{ClientID: "fapi"}).Verify(oidcCtx, tokOut.IDToken)
+		check(t, err)
+		if idTok.Subject != "alice" || idTok.Nonce != nonce {
+			t.Fatalf("ID token mismatch: sub=%q nonce=%q", idTok.Subject, idTok.Nonce)
+		}
+
+		// 2i. Replaying the exact same DPoP proof (same jti) must be rejected with 400 invalid_dpop_proof.
+		status, body = postForm("/token", "fapi", fapiSecret, dpop1, url.Values{"grant_type": {"authorization_code"}})
+		if status != http.StatusBadRequest || !strings.Contains(string(body), `"invalid_dpop_proof"`) {
+			t.Fatalf("DPoP jti replay was not rejected: status=%d body=%s", status, body)
+		}
+	}
+
+	// --- 3. RFC 8693 Token Exchange (with fresh DPoP proofs) ---
+	{
+		// 3a. Narrowed scope + allowed target audience succeeds.
+		dpopEx1 := makeES256DPoPProof(t, dpopKey, http.MethodPost, issuer+"/token", "jti-ex-1")
+		status, body := postForm("/token", "fapi", fapiSecret, dpopEx1, url.Values{
+			"grant_type":         {ax.GrantTypeTokenExchange},
+			"subject_token":      {userAccessToken},
+			"subject_token_type": {ax.TokenTypeAccessToken},
+			"audience":           {"downstream-api"},
+			"scope":              {"read"},
+		})
+		if status != http.StatusOK {
+			t.Fatalf("RFC 8693 token exchange failed: status=%d body=%s", status, body)
+		}
+		var exOut struct {
+			AccessToken     string `json:"access_token"`
+			IssuedTokenType string `json:"issued_token_type"`
+			Scope           string `json:"scope"`
+		}
+		check(t, json.Unmarshal(body, &exOut))
+		if exOut.AccessToken == "" || exOut.IssuedTokenType != ax.TokenTypeAccessToken || exOut.Scope != "read" {
+			t.Fatalf("unexpected token exchange response: %+v", exOut)
+		}
+
+		// 3b. Scope escalation (requesting "admin" not in source scopes) must fail.
+		dpopEx2 := makeES256DPoPProof(t, dpopKey, http.MethodPost, issuer+"/token", "jti-ex-2")
+		status, _ = postForm("/token", "fapi", fapiSecret, dpopEx2, url.Values{
+			"grant_type":         {ax.GrantTypeTokenExchange},
+			"subject_token":      {userAccessToken},
+			"subject_token_type": {ax.TokenTypeAccessToken},
+			"audience":           {"downstream-api"},
+			"scope":              {"read admin"},
+		})
+		if status != http.StatusBadRequest {
+			t.Fatalf("RFC 8693 scope escalation status=%d, want 400", status)
+		}
+
+		// 3c. Unpermitted target audience must fail.
+		dpopEx3 := makeES256DPoPProof(t, dpopKey, http.MethodPost, issuer+"/token", "jti-ex-3")
+		status, _ = postForm("/token", "fapi", fapiSecret, dpopEx3, url.Values{
+			"grant_type":         {ax.GrantTypeTokenExchange},
+			"subject_token":      {userAccessToken},
+			"subject_token_type": {ax.TokenTypeAccessToken},
+			"audience":           {"forbidden-api"},
+			"scope":              {"read"},
+		})
+		if status != http.StatusBadRequest {
+			t.Fatalf("RFC 8693 unpermitted audience status=%d, want 400", status)
+		}
+	}
+
+	// --- 4. RFC 8628 Device Authorization Grant ---
+	{
+		status, body := postForm("/device/authorize", "tv", deviceSecret, "", url.Values{"scope": {"read"}})
+		if status != http.StatusOK {
+			t.Fatalf("POST /device/authorize failed: status=%d body=%s", status, body)
+		}
+		var devResp struct {
+			DeviceCode      string `json:"device_code"`
+			UserCode        string `json:"user_code"`
+			VerificationURI string `json:"verification_uri"`
+			ExpiresIn       int64  `json:"expires_in"`
+			Interval        int64  `json:"interval"`
+		}
+		check(t, json.Unmarshal(body, &devResp))
+		if devResp.DeviceCode == "" || devResp.UserCode == "" || devResp.VerificationURI != issuer+"/device" {
+			t.Fatalf("unexpected device_authorize response: %+v", devResp)
+		}
+
+		pollForm := url.Values{
+			"grant_type":  {ax.GrantTypeDeviceCode},
+			"device_code": {devResp.DeviceCode},
+		}
+
+		// 4a. First poll before user approval -> 400 authorization_pending.
+		status, body = postForm("/token", "tv", deviceSecret, makeES256DPoPProof(t, dpopKey, http.MethodPost, issuer+"/token", "jti-dev-1"), pollForm)
+		if status != http.StatusBadRequest || !strings.Contains(string(body), `"authorization_pending"`) {
+			t.Fatalf("device first poll: status=%d body=%s", status, body)
+		}
+
+		// 4b. Immediate second poll within interval -> 400 slow_down.
+		status, body = postForm("/token", "tv", deviceSecret, makeES256DPoPProof(t, dpopKey, http.MethodPost, issuer+"/token", "jti-dev-2"), pollForm)
+		if status != http.StatusBadRequest || !strings.Contains(string(body), `"slow_down"`) {
+			t.Fatalf("device rapid poll: status=%d body=%s", status, body)
+		}
+
+		// 4c. Host user approves user_code via Ledger.ApproveDevice.
+		devPayload := []byte(`{"Version":1,"Issuer":"` + issuer + `","Audience":"api","ClientID":"tv","Code":{"Subject":"alice","Scopes":["read"]}}`)
+		approved, err := ledger.ApproveDevice(t.Context(), devResp.UserCode, "alice", sessionRef, devPayload)
+		check(t, err)
+		if !approved {
+			t.Fatal("ApproveDevice returned approved=false")
+		}
+
+		// 4d. Poll after approval -> 200 OK with access_token and scope=read.
+		status, body = postForm("/token", "tv", deviceSecret, makeES256DPoPProof(t, dpopKey, http.MethodPost, issuer+"/token", "jti-dev-3"), pollForm)
+		if status != http.StatusOK {
+			t.Fatalf("device approved poll failed: status=%d body=%s", status, body)
+		}
+		var devTok struct {
+			AccessToken string `json:"access_token"`
+			TokenType   string `json:"token_type"`
+			Scope       string `json:"scope"`
+		}
+		check(t, json.Unmarshal(body, &devTok))
+		if devTok.AccessToken == "" || devTok.TokenType != "Bearer" || devTok.Scope != "read" {
+			t.Fatalf("unexpected device token response: %+v", devTok)
+		}
+
+		// 4e. Polling again after single-use redemption -> 400 expired_token.
+		status, body = postForm("/token", "tv", deviceSecret, makeES256DPoPProof(t, dpopKey, http.MethodPost, issuer+"/token", "jti-dev-4"), pollForm)
+		if status != http.StatusBadRequest || !strings.Contains(string(body), `"expired_token"`) {
+			t.Fatalf("device replay poll: status=%d body=%s", status, body)
+		}
+	}
+}
