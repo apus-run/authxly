@@ -399,7 +399,7 @@ func (l Ledger) Backfill(c context.Context, kind, id string) error {
 				if v.At.IsZero() {
 					return ErrDenied
 				}
-				at = v.At.Add(10 * time.Minute)
+				at = v.At.Add(interactionTTL)
 			}
 			if at.IsZero() {
 				return ErrDenied

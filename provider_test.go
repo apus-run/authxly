@@ -326,3 +326,45 @@ func TestAssemblyFailures(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+func TestEndpointMiddleware(t *testing.T) {
+	routes := ax.Routes{Authorize: "/auth", Token: "/exchange", UserInfo: "/me"}
+	var built int
+	mark := func(name string) ax.Middleware {
+		return func(next http.Handler) http.Handler {
+			built++
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Trace", w.Header().Get("Trace")+name)
+				next.ServeHTTP(w, r)
+			})
+		}
+	}
+	base := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) })
+	outer := ax.EndpointMiddleware{Token: mark("outer-")}
+	inner := ax.EndpointMiddleware{
+		Authorize: mark("auth"), Token: mark("token"), UserInfo: mark("me"),
+		Discovery: mark("discovery"), JWKS: mark("keys"),
+	}
+	h, err := routes.Decorate(base, outer.Decorate, inner.Decorate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{
+		"/auth": "auth", "/exchange?x=1": "outer-token", "/me": "me",
+		"/.well-known/openid-configuration": "discovery", "/jwks": "keys",
+		"/auth/callback": "", "/login": "", "/token": "",
+	} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("POST", path, nil))
+		if got := w.Header().Get("Trace"); got != want || w.Code != 204 {
+			t.Errorf("%s: status %d trace %q, want 204 %q", path, w.Code, got, want)
+		}
+	}
+	if built != 6 {
+		t.Errorf("constructed middleware %d times, want 6", built)
+	}
+	bad := ax.EndpointMiddleware{Token: func(http.Handler) http.Handler { return http.HandlerFunc(nil) }}
+	if h, err := routes.Decorate(base, bad.Decorate); err == nil || h != nil {
+		t.Fatal("accepted a typed nil middleware result")
+	}
+}

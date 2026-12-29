@@ -8,6 +8,8 @@ import (
 	dbstore "github.com/apus-run/authxly/storage/db"
 	galadb "github.com/apus-run/gala/components/db"
 	gormpg "gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 
 	_ "github.com/lib/pq"
 	"os"
@@ -23,7 +25,8 @@ func dbopen() *sql.DB {
 	return db
 }
 func pgStore(db *sql.DB) *dbstore.Store {
-	p, e := galadb.NewDB(gormpg.New(gormpg.Config{Conn: db}))
+	// The exchange subprocess reserves stdout for its JSON result.
+	p, e := galadb.NewDB(gormpg.New(gormpg.Config{Conn: db}), &gorm.Config{Logger: logger.Discard})
 	must(e)
 	return dbstore.New(p)
 }

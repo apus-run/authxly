@@ -444,3 +444,32 @@ func verifyRS256LogoutToken(t *testing.T, rawJWT string, pub *rsa.PublicKey, iss
 		t.Fatalf("logout_token claims mismatch: sub=%q sid=%q (want sub=%q sid=%q)", claims.Subject, claims.SID, subject, wantSID)
 	}
 }
+
+func TestFositeDefaultGrants(t *testing.T) {
+	host := makeHost()
+	op := build(t, "fosite", "https://op.example", oauth2.GenerateVerifier(), ax.Dependencies{
+		Store: memory.New(), Login: host.login, Status: host, Policy: host.policy,
+		Consent: func(http.ResponseWriter, *http.Request, ax.Consent) { t.Fatal("unexpected consent") },
+	})
+	w := httptest.NewRecorder()
+	op.ServeHTTP(w, httptest.NewRequest("GET", "/.well-known/openid-configuration", nil))
+	var meta p1DiscoveryMeta
+	check(t, json.Unmarshal(w.Body.Bytes(), &meta))
+	if !slices.Equal(meta.GrantTypes, []string{"authorization_code"}) {
+		t.Fatalf("unexpected default grants: %v", meta.GrantTypes)
+	}
+	for _, grant := range []string{"refresh_token", "client_credentials", ax.GrantTypeDeviceCode, ax.GrantTypeTokenExchange, "unknown"} {
+		form := url.Values{"grant_type": {grant}}
+		r := httptest.NewRequest("POST", "/token", strings.NewReader(form.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		w := httptest.NewRecorder()
+		op.ServeHTTP(w, r)
+		var reply struct {
+			Error string `json:"error"`
+		}
+		check(t, json.Unmarshal(w.Body.Bytes(), &reply))
+		if w.Code != 400 || reply.Error != "unsupported_grant_type" || w.Header().Get("Cache-Control") != "no-store" {
+			t.Errorf("%s: status %d, error %q", grant, w.Code, reply.Error)
+		}
+	}
+}

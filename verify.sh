@@ -4,6 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GO_BIN="${GO_BIN:-go}"
 ROOT_ONLY=0
+export GOWORK=off
 
 for arg in "$@"; do
   case "$arg" in
@@ -23,40 +24,43 @@ done
 
 run_mod() {
   local dir="$1"
-  shift
-  echo "==> [$dir] go vet & go test $*"
-  (cd "$ROOT_DIR/$dir" && GOWORK=off "$GO_BIN" vet ./... && GOWORK=off "$GO_BIN" test -race -count=1 "$@")
+  echo "==> [$dir] go vet & go test ./..."
+  (cd "$ROOT_DIR/$dir" && "$GO_BIN" vet ./... && "$GO_BIN" test -race -count=1 ./...)
 }
 
 echo "==> [root] checking zero external dependencies"
-MOD_LIST="$(cd "$ROOT_DIR" && GOWORK=off "$GO_BIN" list -m all)"
+MOD_LIST="$(cd "$ROOT_DIR" && "$GO_BIN" list -m all)"
 if [ "$MOD_LIST" != "github.com/apus-run/authxly" ]; then
   echo "FAIL: root module has unexpected external dependencies:" >&2
   echo "$MOD_LIST" >&2
   exit 1
 fi
-run_mod "." "./..."
+run_mod "."
 
 if [ "$ROOT_ONLY" -eq 1 ]; then
   echo "OK: root-only verification passed."
   exit 0
 fi
 
-run_mod "storage/db" "./..."
-run_mod "storage/rdb" "./..."
-run_mod "contrib/authnly" "./..."
-run_mod "contrib/authzly" "./..."
-run_mod "contrib/oidcclient" "./..."
-run_mod "contrib/zitadel" "./..."
-run_mod "examples" "./..."
+for dir in storage/db storage/rdb contrib/{authnly,authzly,oidcclient,zitadel} examples; do
+  run_mod "$dir"
+done
 
 if [ "${AUTHXLY_PG:-0}" = "1" ]; then
-  run_mod "contrib/fosite" "./..."
+  echo "==> [contrib/fosite] isolated PostgreSQL primary and replica"
+  (
+    cd "$ROOT_DIR/contrib/fosite"
+    # run.sh uses the local toolchain, so select the module's Go version first.
+    GOROOT="$("$GO_BIN" env GOROOT)"
+    export GOROOT PATH="$GOROOT/bin:$PATH"
+    go vet ./...
+    bash run.sh -race
+  )
 else
-  echo "==> [contrib/fosite] skipping PG-only tests (set AUTHXLY_PG=1 to run)"
-  run_mod "contrib/fosite" -run 'TestClientBoundary|TestIssuerBoundary|TestHost|TestPolicyChange|TestRotation|TestGala|TestMemoryFlow|TestApprovalContract' "./..."
+  # PostgreSQL fixtures call t.Skip outside the isolated cluster.
+  run_mod "contrib/fosite"
 fi
 
-run_mod "internal/providercheck" "./..."
+run_mod "internal/providercheck"
 
 echo "OK: all v0.1.0 release candidate module verifications passed."

@@ -2,6 +2,32 @@
 
 通用、可组合、可替换事务存储的 Go OAuth 2.0 / OIDC / SSO 协议库（覆盖 **Provider / Client / Resource** 三角色）。根模块零外部依赖，冻结 `OAuth2Provider`、`OIDCProvider`、`Provider` 与 `Store`/`Tx` 核心契约。
 
+## 从业务场景开始
+
+| 需要做什么 | 只需接入 |
+|---|---|
+| 给业务 API 校验访问令牌 | `resource.Middleware(validator)`，按路由加 `resource.RequireScopes("orders.read")` |
+| 接入上游 OIDC 登录 | `contrib/oidcclient` 的 `StartLogin` 和 `CompleteCallback`，账号绑定由宿主决定 |
+| 给自己的应用签发令牌 | 选 `contrib/fosite` 或 `contrib/zitadel`，接入宿主会话、策略和事务存储 |
+| 增加授权条件或业务声明 | `AllOf` 组合策略，`ChainClaims` 组合声明来源 |
+
+已有 Provider 实例 `op` 和标准 HTTP 中间件 `limit`、`accessLog` 时，可以只给令牌端点限流，并为整个入口记录访问统计。
+
+```go
+mw := ax.EndpointMiddleware{Token: limit}
+h, err := op.Decorate(mw.Decorate)
+if err != nil {
+    return err
+}
+mux.Handle("/", ax.Wrap(h, accessLog))
+```
+
+`ax` 是 `github.com/apus-run/authxly` 的导入别名。端点按方法选择，路径由引擎配置。未设置的字段沿用原方法，登录、同意、回调等路由继续由原处理器分派。多个装饰器从外到内传入。仅做全局处理时直接使用 `ax.Wrap(op, accessLog)`。使用 ZITADEL 的 Ledger 适配器时，还需在最终处理器外层调用 `storage.Browser`。日志应避开凭据、查询串和表单。
+
+[运行示例](example_test.go)展示了相同场景下的中间件和方法覆盖。[分角色装配](examples/composition.go)展示了如何独立使用 OAuth2 与 OIDC。
+
+## 能力与设计
+
 - 架构与完整规格：`docs/SPEC.md`
 - 公开 API 快照：`PUBLIC-API.txt`
 - 发布候选报告（A01–A26 验收证据矩阵、能力矩阵、依赖评审、部署/回退与多模块发版清单）：`docs/RELEASE_CANDIDATE.md`
@@ -42,6 +68,12 @@ AUTHXLY_PG=1 ./verify.sh
 python3 scripts/ablation.py
 
 # 刷新公开 API 快照与运行核心性能基准
-GOWORK=off go doc -all . ./resource ./providertest ./storage/memory > PUBLIC-API.txt
+{
+  GOWORK=off go doc -all .
+  for pkg in ./resource ./providertest ./storage/memory; do
+    printf '\n=== %s ===\n' "$pkg"
+    GOWORK=off go doc -all "$pkg"
+  done
+} > PUBLIC-API.txt
 GOWORK=off go test -bench=. -benchmem -run='^$' .
 ```

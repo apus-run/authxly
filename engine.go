@@ -137,64 +137,92 @@ func blocked(c context.Context, get func(context.Context, string) ([]byte, error
 	return archived(c, get, "f", ref, nil)
 }
 
+func validGrantInput(id, ref string, a Access, redirect string) bool {
+	return id != "" && ref != "" && redirect != "" && a.Subject != "" && a.ClientID != "" && a.Audience != "" && len(a.Scopes) > 0
+}
+
+// bindAccess checks live restrictions and captures both revisions in the
+// same transaction as the consent or silent grant. Native registration
+// checks remain the adapter's responsibility when there is no client view.
+func bindAccess(c context.Context, t Tx, ref string, a Access, redirect string) (binding, bool, error) {
+	var sub subjectState
+	if _, err := load(c, t.Get, "subject/"+a.Subject, &sub); err != nil || sub.Disabled {
+		return binding{}, false, err
+	}
+	var v ClientView
+	found, err := load(c, t.Get, "client/"+a.ClientID, &v)
+	if err != nil {
+		return binding{}, false, err
+	}
+	if found {
+		matches := func(reg string) bool { return MatchRedirectURI(reg, redirect, v.Public) }
+		if !v.Enabled || !slices.Contains(v.Audiences, a.Audience) || !slices.ContainsFunc(v.RedirectURIs, matches) {
+			return binding{}, false, nil
+		}
+		for _, scope := range a.Scopes {
+			if !slices.Contains(v.Scopes, scope) {
+				return binding{}, false, nil
+			}
+		}
+	}
+	if ended, err := blocked(c, t.Get, ref); err != nil || ended {
+		return binding{}, false, err
+	}
+	return binding{Subject: a.Subject, Client: a.ClientID, SubjectRevision: sub.Revision, ClientRevision: v.Revision}, true, nil
+}
+
 func (l Ledger) Begin(c context.Context, id, ref, proof, q string, at time.Time) error {
 	if id == "" || ref == "" {
 		return ErrDenied
 	}
-	return l.begin(c, id, ref, proof, q, at, nil, "")
+	return Update(c, l.Store, func(t Tx) error {
+		return l.startConsent(c, t, id, pending{binding{Standalone: true}, ref, proof, q, at})
+	})
 }
 
-// BeginAccess captures both generations in the same transaction as the interaction.
+// BeginAccess rejects ended sessions and captures both revisions in the
+// same transaction as the pending consent and EventInteractionStarted.
 func (l Ledger) BeginAccess(c context.Context, id, ref, proof, q string, at time.Time, a Access, redirect string) error {
-	if a.Subject == "" || a.ClientID == "" || ref == "" || redirect == "" || a.Audience == "" || len(a.Scopes) == 0 {
+	if !validGrantInput(id, ref, a, redirect) {
 		return ErrDenied
 	}
-	return l.begin(c, id, ref, proof, q, at, &a, redirect)
+	return Update(c, l.Store, func(t Tx) error {
+		p := pending{Ref: ref, Proof: proof, Query: q, At: at}
+		return l.beginAccess(c, t, id, p, a, redirect)
+	})
 }
 
-func (l Ledger) begin(c context.Context, id, ref, proof, q string, at time.Time, a *Access, redirect string) error {
-	return Update(c, l.Store, func(t Tx) error {
-		b := binding{Standalone: a == nil}
-		if a != nil {
-			var sub subjectState
-			var v ClientView
-			if _, e := load(c, t.Get, "subject/"+a.Subject, &sub); e != nil {
-				return e
-			}
-			if sub.Disabled {
-				return ErrDenied
-			}
-			found, e := load(c, t.Get, "client/"+a.ClientID, &v)
-			if e != nil {
-				return e
-			}
-			if found {
-				matchedRedirect := false
-				for _, reg := range v.RedirectURIs {
-					if MatchRedirectURI(reg, redirect, v.Public) {
-						matchedRedirect = true
-						break
-					}
-				}
-				if !v.Enabled || !matchedRedirect || !slices.Contains(v.Audiences, a.Audience) {
-					return ErrDenied
-				}
-				for _, scope := range a.Scopes {
-					if !slices.Contains(v.Scopes, scope) {
-						return ErrDenied
-					}
-				}
-			}
-			b = binding{Subject: a.Subject, Client: a.ClientID, SubjectRevision: sub.Revision, ClientRevision: v.Revision}
-		}
-		if e := enqueue(c, t, "p", id, at.Add(10*time.Minute)); e != nil {
-			return e
-		}
-		if e := create(c, t, "p/"+id, pending{b, ref, proof, q, at}); e != nil {
-			return e
-		}
-		return l.emit(c, t, EventInteractionStarted, id, at)
-	})
+func (l Ledger) beginAccess(c context.Context, t Tx, id string, p pending, a Access, redirect string) error {
+	b, ok, err := bindAccess(c, t, p.Ref, a, redirect)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrDenied
+	}
+	p.Binding = b
+	return l.startConsent(c, t, id, p)
+}
+
+func (l Ledger) startConsent(c context.Context, t Tx, id string, p pending) error {
+	if err := create(c, t, "p/"+id, p); err != nil {
+		return err
+	}
+	if err := enqueue(c, t, "p", id, p.At.Add(interactionTTL)); err != nil {
+		return err
+	}
+	return l.emit(c, t, EventInteractionStarted, id, p.At)
+}
+
+func (p pending) current(c context.Context, get func(context.Context, string) ([]byte, error), ref string, now time.Time) (bool, error) {
+	if p.Ref != ref || !now.Before(p.At.Add(interactionTTL)) {
+		return false, nil
+	}
+	if valid, err := p.Binding.current(c, get); err != nil || !valid {
+		return false, err
+	}
+	ended, err := blocked(c, get, p.Ref)
+	return !ended && err == nil, err
 }
 
 func (l Ledger) Pending(c context.Context, id, ref, proof string) (string, time.Time, error) {
@@ -203,10 +231,10 @@ func (l Ledger) Pending(c context.Context, id, ref, proof string) (string, time.
 	e := view(c, l.Store, func(get func(context.Context, string) ([]byte, error)) error {
 		var p pending
 		ok, e := load(c, get, "p/"+id, &p)
-		if !ok || p.Ref != ref || p.Proof != proof || !l.now().Before(p.At.Add(10*time.Minute)) {
+		if e != nil || !ok || p.Proof != proof {
 			return e
 		}
-		if valid, e := p.Binding.current(c, get); !valid {
+		if valid, e := p.current(c, get, ref, l.now()); e != nil || !valid {
 			return e
 		}
 		q, at = p.Query, p.At
@@ -224,39 +252,40 @@ func (l Ledger) Approve(c context.Context, k, ref string, body []byte, id string
 		now := l.now()
 		var p pending
 		ok, e := load(c, t.Get, "p/"+id, &p)
-		if !ok || p.Ref != ref || !now.Before(p.At.Add(10*time.Minute)) {
+		if e != nil || !ok {
 			return e
 		}
-		if valid, e := p.Binding.current(c, t.Get); !valid {
-			return e
-		}
-		if b, e := blocked(c, t.Get, ref); b {
+		if valid, e := p.current(c, t.Get, ref, now); e != nil || !valid {
 			return e
 		}
 		if e = t.Delete(c, "p/"+id); e != nil {
 			return e
 		}
-		if e = create(c, t, "g/"+k, grant{Binding: p.Binding, Ref: ref, Payload: body, Expires: now.Add(time.Minute)}); e != nil {
-			return e
-		}
-		if e = enqueue(c, t, "g", k, now.Add(661*time.Second)); e != nil {
-			return e
-		}
-		if !p.Binding.Standalone && p.Binding.Client != "" {
-			if e = recordSessionParticipant(c, t, ref, p.Binding.Subject, p.Binding.Client); e != nil {
-				return e
-			}
-		}
-		if e = create(c, t, "e/"+k+"/approved", true); e != nil {
-			return e
-		}
-		if e = l.emit(c, t, EventGrantApproved, k, now); e != nil {
-			return e
+		if err := l.createGrant(c, t, k, ref, body, p.Binding, now); err != nil {
+			return err
 		}
 		approved = true
 		return nil
 	})
 	return approved && e == nil, e
+}
+
+func (l Ledger) createGrant(c context.Context, t Tx, k, ref string, body []byte, b binding, now time.Time) error {
+	if e := create(c, t, "g/"+k, grant{Binding: b, Ref: ref, Payload: body, Expires: now.Add(time.Minute)}); e != nil {
+		return e
+	}
+	if e := enqueue(c, t, "g", k, now.Add(661*time.Second)); e != nil {
+		return e
+	}
+	if !b.Standalone && b.Client != "" {
+		if e := recordSessionParticipant(c, t, ref, b.Subject, b.Client); e != nil {
+			return e
+		}
+	}
+	if e := create(c, t, "e/"+k+"/approved", true); e != nil {
+		return e
+	}
+	return l.emit(c, t, EventGrantApproved, k, now)
 }
 
 // Deny consumes a pending interaction once. Only use a validated registered redirect.
@@ -280,10 +309,10 @@ func (l Ledger) Deny(c context.Context, id, ref, proof, redirect, state string) 
 			return e
 		}
 		now := l.now()
-		if !ok || p.Ref != ref || p.Proof != proof || !now.Before(p.At.Add(10*time.Minute)) {
+		if !ok || p.Proof != proof {
 			return ErrDenied
 		}
-		valid, err := p.Binding.current(c, t.Get)
+		valid, err := p.current(c, t.Get, ref, now)
 		if err != nil {
 			return err
 		}
@@ -650,7 +679,7 @@ func (l Ledger) Cleanup(c context.Context, limit int) (int, error) {
 					}
 					until := v.Expires
 					if kind == "p" || kind == "l" || kind == "lc" {
-						until = v.At.Add(10 * time.Minute)
+						until = v.At.Add(interactionTTL)
 					}
 					if kind == "g" && v.Used {
 						until = until.Add(600 * time.Second)

@@ -182,3 +182,82 @@ func TestLedgerLogoutIsolationAndRetry(t *testing.T) {
 		t.Fatalf("new session s3 must not be affected by s1 retry: body=%q err=%v", body, err)
 	}
 }
+
+func TestConsentAfterLogin(t *testing.T) {
+	start := time.Now().UTC()
+	for name, at := range map[string]time.Time{
+		"zero":    {},
+		"earlier": start.Add(-2 * time.Minute),
+		"later":   start.Add(9 * time.Minute),
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			now := start
+			l := ax.Ledger{Store: memory.New(), Now: func() time.Time { return now }}
+			a := ax.Access{Subject: "alice", ClientID: "web", Audience: "api", Scopes: []string{"read"}}
+			const redirect = "https://app.example/callback"
+			if err := l.BeginLogin(ctx, "login", "browser", "web", "request", false, nil, start); err != nil {
+				t.Fatal(err)
+			}
+			now = start.Add(9 * time.Minute)
+			complete := func(ref string) error {
+				return l.CompleteLogin(ctx, "login", "browser", "consent", ref, "proof", "bound request", at, a, redirect)
+			}
+			if err := l.RevokeSession(ctx, "old"); err != nil {
+				t.Fatal(err)
+			}
+			if err := l.BeginAccess(ctx, "direct", "old", "proof", "request", now, a, redirect); !errors.Is(err, ax.ErrDenied) {
+				t.Errorf("direct consent with ended session: %v", err)
+			}
+			if err := complete("old"); !errors.Is(err, ax.ErrDenied) {
+				t.Errorf("resumed consent with ended session: %v", err)
+			}
+			if err := complete("new"); err != nil {
+				t.Fatal("failed transition consumed login:", err)
+			}
+			if q, at, err := l.Pending(ctx, "consent", "new", "proof"); err != nil || q != "bound request" || !at.Equal(start) {
+				t.Errorf("pending = %q, %v, %v", q, at, err)
+			}
+			now = start.Add(10 * time.Minute)
+			if q, _, err := l.Pending(ctx, "consent", "new", "proof"); err != nil || q != "" {
+				t.Errorf("resuming login extended the consent window: %q, %v", q, err)
+			}
+			var started []string
+			_, err := l.DrainEvents(ctx, "https://op.example", 10, func(_ context.Context, e ax.Event) error {
+				if e.Kind == ax.EventInteractionStarted {
+					started = append(started, e.Reference)
+				}
+				return nil
+			})
+			if err != nil || len(started) != 1 || started[0] != "consent" {
+				t.Fatalf("started = %v, %v", started, err)
+			}
+		})
+	}
+}
+
+func TestConsentBinding(t *testing.T) {
+	ctx := t.Context()
+	l := ax.Ledger{Store: memory.New()}
+	now := time.Now()
+	a := ax.Access{Subject: "alice", ClientID: "app", Audience: "api", Scopes: []string{"read"}}
+	const redirect = "https://app.example/callback"
+	if err := l.BeginAccess(ctx, "", "session", "proof", "request", now, a, redirect); !errors.Is(err, ax.ErrDenied) {
+		t.Errorf("empty interaction id: %v", err)
+	}
+	if err := l.BeginAccess(ctx, "id", "session", "proof", "request", now, a, redirect); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.RevokeSession(ctx, "session"); err != nil {
+		t.Fatal(err)
+	}
+	if q, _, err := l.Pending(ctx, "id", "session", "proof"); err != nil || q != "" {
+		t.Fatalf("ended session has pending consent: %q, %v", q, err)
+	}
+	if approved, err := l.Approve(ctx, "code", "session", nil, "id"); err != nil || approved {
+		t.Errorf("approval after logout = %v, %v", approved, err)
+	}
+	if dest, err := l.Deny(ctx, "id", "session", "proof", redirect, "state"); !errors.Is(err, ax.ErrDenied) || dest != "" {
+		t.Errorf("denial after logout = %q, %v", dest, err)
+	}
+}

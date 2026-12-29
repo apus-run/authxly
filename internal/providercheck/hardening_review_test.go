@@ -267,6 +267,16 @@ func TestHardeningRequestValidation(t *testing.T) {
 	if status != http.StatusBadRequest || !strings.Contains(body, `"invalid_request"`) {
 		t.Fatalf("POST /token?code=x: status=%d body=%s", status, body)
 	}
+	// Reject oversized bodies and ambiguous grant types before dispatch.
+	for _, form := range []url.Values{
+		{"grant_type": {"refresh_token", "authorization_code"}},
+		{"grant_type": {strings.Repeat("a", 16<<10)}},
+	} {
+		status, body := e.postForm("/token", "web", e.secret, form)
+		if status != http.StatusBadRequest || !strings.Contains(body, `"invalid_request"`) {
+			t.Fatalf("malformed token form: status=%d body=%s", status, body)
+		}
+	}
 	// Unsupported grant types must return 400 unsupported_grant_type.
 	for _, grant := range []string{"client_credentials", "urn:ietf:params:oauth:grant-type:device_code", "urn:ietf:params:oauth:grant-type:token-exchange"} {
 		status, body := e.postForm("/token", "web", e.secret, url.Values{"grant_type": {grant}})

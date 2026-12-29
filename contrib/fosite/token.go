@@ -1,0 +1,100 @@
+package fosite
+
+import (
+	"errors"
+	"io"
+	"mime"
+	"net/http"
+	"net/url"
+
+	ax "github.com/apus-run/authxly"
+)
+
+// tokenHandler builds discovery metadata and dispatch together, once per issuer.
+func (c Config) tokenHandler(db ax.Ledger, h Dependencies) ([]string, http.HandlerFunc) {
+	type grantHandler func(http.ResponseWriter, *http.Request, ax.Ledger, Dependencies, url.Values)
+	var names []string
+	grants := make(map[string]grantHandler)
+	add := func(name string, handle grantHandler) {
+		names = append(names, name)
+		grants[name] = handle
+	}
+	add("authorization_code", c.redeem)
+	if h.Refresh != nil {
+		add("refresh_token", c.rotateRefresh)
+	}
+	if h.AllowService != nil {
+		add("client_credentials", c.issueServiceToken)
+	}
+	if h.Device != nil {
+		add(ax.GrantTypeDeviceCode, c.pollDevice)
+	}
+	if h.Exchange != nil {
+		add(ax.GrantTypeTokenExchange, c.exchangeToken)
+	}
+
+	return names, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Pragma", "no-cache")
+		reject := oauthErrorWriter(w)
+		if h.DPoP != nil {
+			proofs := r.Header.Values("DPoP")
+			if len(proofs) > 1 || (len(proofs) == 0 && h.DPoP.RequireDPoP) {
+				reject(400, "invalid_dpop_proof")
+				return
+			}
+			if len(proofs) == 1 {
+				if _, err := db.ConsumeDPoP(r.Context(), ax.DPoPVerifyInput{
+					Proof:     proofs[0],
+					Method:    r.Method,
+					URI:       c.Issuer + tokenPath,
+					MaxAge:    h.DPoP.ProofMaxAge(),
+					ClockSkew: h.DPoP.Skew(),
+				}); err != nil {
+					if errors.Is(err, ax.ErrDenied) {
+						reject(400, "invalid_dpop_proof")
+					} else {
+						reject(503, "temporarily_unavailable")
+					}
+					return
+				}
+			}
+		}
+		v, err := readOAuthForm(w, r)
+		if err != nil || len(v["grant_type"]) != 1 {
+			reject(400, "invalid_request")
+			return
+		}
+		handle := grants[v.Get("grant_type")]
+		if handle == nil {
+			reject(400, "unsupported_grant_type")
+			return
+		}
+		handle(w, r, db, h, v)
+	}
+}
+
+// Read only the bounded request body. Never merge query parameters or
+// accept form values cached by middleware before the size check.
+func readOAuthForm(w http.ResponseWriter, r *http.Request) (url.Values, error) {
+	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mt != "application/x-www-form-urlencoded" || r.URL.RawQuery != "" {
+		return nil, ax.ErrDenied
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 16<<10))
+	if err != nil {
+		return nil, err
+	}
+	return url.ParseQuery(string(body))
+}
+
+func oauthErrorWriter(w http.ResponseWriter) func(int, string) {
+	return func(status int, code string) {
+		w.Header().Set("Content-Type", "application/json")
+		if status == 401 {
+			w.Header().Set("WWW-Authenticate", `Basic realm="authxly"`)
+		}
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, `{"error":"`+code+`"}`)
+	}
+}

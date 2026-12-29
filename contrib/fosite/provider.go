@@ -24,8 +24,6 @@ import (
 	"time"
 
 	jose "github.com/go-jose/go-jose/v4"
-	"io"
-	"mime"
 	"net/http"
 	"net/url"
 	"slices"
@@ -195,6 +193,8 @@ func New(c Config, h Dependencies) (*Provider, error) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(v)
 	}
+	grantTypes, token := c.tokenHandler(db, h)
+	mux.HandleFunc("POST "+tokenPath, token)
 	mux.HandleFunc("GET /.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
 		signingAlgs := []string{"RS256"}
 		if h.KeySet != nil {
@@ -207,19 +207,6 @@ func New(c Config, h Dependencies) (*Provider, error) {
 			signingAlgs = ax.SupportedAlgorithms(pubs)
 		}
 		w.Header().Set("Cache-Control", "public, max-age=300")
-		grantTypes := []string{"authorization_code"}
-		if h.Refresh != nil {
-			grantTypes = append(grantTypes, "refresh_token")
-		}
-		if h.AllowService != nil {
-			grantTypes = append(grantTypes, "client_credentials")
-		}
-		if h.Device != nil {
-			grantTypes = append(grantTypes, ax.GrantTypeDeviceCode)
-		}
-		if h.Exchange != nil {
-			grantTypes = append(grantTypes, ax.GrantTypeTokenExchange)
-		}
 		tokenAuthMethods := []string{"client_secret_basic"}
 		if hasPublic {
 			tokenAuthMethods = append(tokenAuthMethods, "none")
@@ -377,109 +364,6 @@ func New(c Config, h Dependencies) (*Provider, error) {
 		})
 	}
 	interaction(mux, db, h, c)
-	mux.HandleFunc("POST "+tokenPath, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Pragma", "no-cache")
-		if h.DPoP != nil {
-			dpopHeaders := r.Header.Values("DPoP")
-			if len(dpopHeaders) > 1 || (len(dpopHeaders) == 0 && h.DPoP.RequireDPoP) {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(400)
-				_, _ = io.WriteString(w, `{"error":"invalid_dpop_proof"}`)
-				return
-			}
-			if len(dpopHeaders) == 1 {
-				if _, err := db.ConsumeDPoP(r.Context(), ax.DPoPVerifyInput{
-					Proof:     dpopHeaders[0],
-					Method:    r.Method,
-					URI:       c.Issuer + tokenPath,
-					MaxAge:    h.DPoP.ProofMaxAge(),
-					ClockSkew: h.DPoP.Skew(),
-				}); err != nil {
-					w.Header().Set("Content-Type", "application/json")
-					if errors.Is(err, ax.ErrDenied) {
-						w.WriteHeader(400)
-						_, _ = io.WriteString(w, `{"error":"invalid_dpop_proof"}`)
-						return
-					}
-					w.WriteHeader(503)
-					_, _ = io.WriteString(w, `{"error":"temporarily_unavailable"}`)
-					return
-				}
-			}
-		}
-		mt, _, e := mime.ParseMediaType(r.Header.Get("Content-Type"))
-		if e != nil || mt != "application/x-www-form-urlencoded" {
-			w.WriteHeader(400)
-			return
-		}
-		b, e := io.ReadAll(http.MaxBytesReader(w, r.Body, 16384))
-		if e != nil {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(400)
-			_, _ = io.WriteString(w, `{"error":"invalid_request"}`)
-			return
-		}
-		v, e := url.ParseQuery(string(b))
-		if e != nil || r.URL.RawQuery != "" || len(v["grant_type"]) != 1 {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(400)
-			_, _ = io.WriteString(w, `{"error":"invalid_request"}`)
-			return
-		}
-		switch v.Get("grant_type") {
-		case "authorization_code":
-			hasClientID := len(v["client_id"]) == 1 && v.Get("client_id") != ""
-			if !((len(v) == 4 && !v.Has("client_id")) || (len(v) == 5 && hasClientID)) {
-				w.WriteHeader(400)
-				return
-			}
-			for _, k := range []string{"code", "grant_type", "code_verifier", "redirect_uri"} {
-				if len(v[k]) != 1 {
-					w.WriteHeader(400)
-					return
-				}
-			}
-			r.Body = io.NopCloser(strings.NewReader(string(b)))
-			c.redeem(w, r, db, h, v.Get("code"))
-		case "refresh_token":
-			if h.Refresh == nil {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(400)
-				_, _ = io.WriteString(w, `{"error":"unsupported_grant_type"}`)
-				return
-			}
-			c.rotateRefresh(w, r, db, h, v)
-		case "client_credentials":
-			if h.AllowService == nil {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(400)
-				_, _ = io.WriteString(w, `{"error":"unsupported_grant_type"}`)
-				return
-			}
-			c.issueServiceToken(w, r, db, h, v)
-		case ax.GrantTypeDeviceCode:
-			if h.Device == nil {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(400)
-				_, _ = io.WriteString(w, `{"error":"unsupported_grant_type"}`)
-				return
-			}
-			c.pollDevice(w, r, db, h, v)
-		case ax.GrantTypeTokenExchange:
-			if h.Exchange == nil {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(400)
-				_, _ = io.WriteString(w, `{"error":"unsupported_grant_type"}`)
-				return
-			}
-			c.exchangeToken(w, r, db, h, v)
-		default:
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(400)
-			_, _ = io.WriteString(w, `{"error":"unsupported_grant_type"}`)
-		}
-	})
 	mux.HandleFunc("GET "+userInfoPath, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -1385,17 +1269,24 @@ func interaction(mux *http.ServeMux, db ax.Ledger, h Dependencies, c Config) {
 
 func digest(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
 func random() string         { var b [32]byte; rand.Read(b[:]); return hex.EncodeToString(b[:]) }
-func (c Config) redeem(w http.ResponseWriter, r *http.Request, db ax.Ledger, h Dependencies, code string) {
+func (c Config) redeem(w http.ResponseWriter, r *http.Request, db ax.Ledger, h Dependencies, v url.Values) {
+	// tokenHandler already checked grant_type. Only client_id is optional.
+	fields := 4
+	if ids, ok := v["client_id"]; ok {
+		if len(ids) != 1 || ids[0] == "" {
+			w.WriteHeader(400)
+			return
+		}
+		fields++
+	}
+	if len(v) != fields || len(v["code"]) != 1 || len(v["code_verifier"]) != 1 || len(v["redirect_uri"]) != 1 {
+		w.WriteHeader(400)
+		return
+	}
+	code := v.Get("code")
 	ctx := r.Context()
 	k := digest(code)
-	reject := func(status int, errCode string) {
-		w.Header().Set("Content-Type", "application/json")
-		if status == 401 {
-			w.Header().Set("WWW-Authenticate", `Basic realm="authxly"`)
-		}
-		w.WriteHeader(status)
-		io.WriteString(w, `{"error":"`+errCode+`"}`)
-	}
+	reject := oauthErrorWriter(w)
 	ref, b, e := db.Code(ctx, k)
 	if e != nil {
 		reject(503, "temporarily_unavailable")
@@ -1461,6 +1352,8 @@ func (c Config) redeem(w http.ResponseWriter, r *http.Request, db ax.Ledger, h D
 		reject(503, "temporarily_unavailable")
 		return
 	}
+	// Fosite reads PostForm. Give it the exact values validated above.
+	r.PostForm = v
 	ar, e := p.NewAccessRequest(ctx, r, openid.NewDefaultSession())
 	if e != nil {
 		if errors.Is(e, f.ErrServerError) {
@@ -1532,14 +1425,7 @@ func (c Config) acceptsCtx(ctx context.Context, rec record) (bool, error) {
 }
 
 func (c Config) issueServiceToken(w http.ResponseWriter, r *http.Request, db ax.Ledger, h Dependencies, v url.Values) {
-	reject := func(status int, errCode string) {
-		w.Header().Set("Content-Type", "application/json")
-		if status == 401 {
-			w.Header().Set("WWW-Authenticate", `Basic realm="authxly"`)
-		}
-		w.WriteHeader(status)
-		_, _ = io.WriteString(w, `{"error":"`+errCode+`"}`)
-	}
+	reject := oauthErrorWriter(w)
 	if len(r.Header.Values("Authorization")) != 1 || v.Has("client_secret") {
 		reject(401, "invalid_client")
 		return
@@ -1643,14 +1529,7 @@ func (c Config) issueServiceToken(w http.ResponseWriter, r *http.Request, db ax.
 }
 
 func (c Config) rotateRefresh(w http.ResponseWriter, r *http.Request, db ax.Ledger, h Dependencies, v url.Values) {
-	reject := func(status int, errCode string) {
-		w.Header().Set("Content-Type", "application/json")
-		if status == 401 {
-			w.Header().Set("WWW-Authenticate", `Basic realm="authxly"`)
-		}
-		w.WriteHeader(status)
-		_, _ = io.WriteString(w, `{"error":"`+errCode+`"}`)
-	}
+	reject := oauthErrorWriter(w)
 	if v.Has("client_secret") {
 		reject(401, "invalid_client")
 		return
@@ -1920,25 +1799,8 @@ func (c Config) authenticateDeviceClient(r *http.Request, v url.Values) (Client,
 func (c Config) beginDeviceAuth(w http.ResponseWriter, r *http.Request, db ax.Ledger, h Dependencies) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
-	reject := func(status int, errCode string) {
-		w.Header().Set("Content-Type", "application/json")
-		if status == 401 {
-			w.Header().Set("WWW-Authenticate", `Basic realm="authxly"`)
-		}
-		w.WriteHeader(status)
-		_, _ = io.WriteString(w, `{"error":"`+errCode+`"}`)
-	}
-	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || mt != "application/x-www-form-urlencoded" || r.URL.RawQuery != "" {
-		reject(400, "invalid_request")
-		return
-	}
-	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 16384))
-	if err != nil {
-		reject(400, "invalid_request")
-		return
-	}
-	v, err := url.ParseQuery(string(b))
+	reject := oauthErrorWriter(w)
+	v, err := readOAuthForm(w, r)
 	if err != nil {
 		reject(400, "invalid_request")
 		return
@@ -1994,14 +1856,7 @@ func (c Config) beginDeviceAuth(w http.ResponseWriter, r *http.Request, db ax.Le
 }
 
 func (c Config) pollDevice(w http.ResponseWriter, r *http.Request, db ax.Ledger, h Dependencies, v url.Values) {
-	reject := func(status int, errCode string) {
-		w.Header().Set("Content-Type", "application/json")
-		if status == 401 {
-			w.Header().Set("WWW-Authenticate", `Basic realm="authxly"`)
-		}
-		w.WriteHeader(status)
-		_, _ = io.WriteString(w, `{"error":"`+errCode+`"}`)
-	}
+	reject := oauthErrorWriter(w)
 	entry, status, errCode := c.authenticateDeviceClient(r, v)
 	if status != 0 {
 		reject(status, errCode)
@@ -2064,14 +1919,7 @@ func (c Config) pollDevice(w http.ResponseWriter, r *http.Request, db ax.Ledger,
 }
 
 func (c Config) exchangeToken(w http.ResponseWriter, r *http.Request, db ax.Ledger, h Dependencies, v url.Values) {
-	reject := func(status int, errCode string) {
-		w.Header().Set("Content-Type", "application/json")
-		if status == 401 {
-			w.Header().Set("WWW-Authenticate", `Basic realm="authxly"`)
-		}
-		w.WriteHeader(status)
-		_, _ = io.WriteString(w, `{"error":"`+errCode+`"}`)
-	}
+	reject := oauthErrorWriter(w)
 	if len(r.Header.Values("Authorization")) != 1 || v.Has("client_secret") || v.Has("client_id") {
 		reject(401, "invalid_client")
 		return
@@ -2265,25 +2113,8 @@ func (c Config) exchangeToken(w http.ResponseWriter, r *http.Request, db ax.Ledg
 func (c Config) pushAuthRequest(w http.ResponseWriter, r *http.Request, db ax.Ledger, h Dependencies) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
-	reject := func(status int, errCode string) {
-		w.Header().Set("Content-Type", "application/json")
-		if status == 401 {
-			w.Header().Set("WWW-Authenticate", `Basic realm="authxly"`)
-		}
-		w.WriteHeader(status)
-		_, _ = io.WriteString(w, `{"error":"`+errCode+`"}`)
-	}
-	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || mt != "application/x-www-form-urlencoded" || r.URL.RawQuery != "" {
-		reject(400, "invalid_request")
-		return
-	}
-	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 16384))
-	if err != nil {
-		reject(400, "invalid_request")
-		return
-	}
-	v, err := url.ParseQuery(string(b))
+	reject := oauthErrorWriter(w)
+	v, err := readOAuthForm(w, r)
 	if err != nil || v.Has("request_uri") || v.Has("client_secret") {
 		reject(400, "invalid_request")
 		return

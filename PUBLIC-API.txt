@@ -9,7 +9,8 @@ Package authxly is a modular, composable, and zero-dependency core for OAuth
 Import contrib/fosite for a configured server or contrib/zitadel to reuse native
 OP storage. Keep their complete HTTP handlers for browser routes. OAuth2Provider
 and OIDCProvider can be consumed separately. Provider composes both. Embed it
-to override a single operation with a Decorator. Wrap applies middleware to the
+to override a single operation with a Decorator. Use EndpointMiddleware to wrap
+selected methods with standard HTTP middleware. Wrap applies middleware to the
 entire HTTP handler.
 
 # State, reliability, and recovery
@@ -567,6 +568,17 @@ type EndSession func(ctx context.Context, sessionRef string) error
     EndSession terminates the exact host session identified by sessionRef.
     Implementations must be idempotent and never revoke other sessions.
 
+type EndpointMiddleware struct {
+	Authorize, Token, UserInfo, Discovery, JWKS Middleware
+}
+    EndpointMiddleware applies standard HTTP middleware to selected Provider
+    methods. Nil fields leave those methods unchanged. Use Wrap for all routes,
+    including login, approval and callbacks.
+
+func (m EndpointMiddleware) Decorate(next Provider) Provider
+    Decorate is a Decorator. Each configured middleware runs its constructor
+    once at assembly. A nil handler result makes route assembly fail.
+
 type Event struct {
 	ID, Issuer, Kind, Reference string
 	OccurredAt                  time.Time
@@ -675,8 +687,8 @@ func (l Ledger) Backfill(c context.Context, kind, id string) error
 func (l Ledger) Begin(c context.Context, id, ref, proof, q string, at time.Time) error
 
 func (l Ledger) BeginAccess(c context.Context, id, ref, proof, q string, at time.Time, a Access, redirect string) error
-    BeginAccess captures both generations in the same transaction as the
-    interaction.
+    BeginAccess rejects ended sessions and captures both revisions in the same
+    transaction as the pending consent and EventInteractionStarted.
 
 func (l Ledger) BeginDevice(c context.Context, deviceHash, userCode, clientID, audience string, scopes []string, ttl, interval time.Duration) error
     BeginDevice atomically persists a pending RFC 8628 device authorization
@@ -706,8 +718,9 @@ func (l Ledger) Committed(c context.Context, kind, ref string) (bool, error)
     "refresh_token", "refresh_family".
 
 func (l Ledger) CompleteLogin(c context.Context, loginID, browser, consentID, ref, proof, q string, at time.Time, a Access, redirect string) error
-    CompleteLogin atomically consumes a login interaction and transitions it
-    into a pending consent.
+    CompleteLogin atomically consumes a login interaction, creates pending
+    consent and emits EventInteractionStarted. The stored login time determines
+    expiry. The at parameter is retained for compatibility and ignored.
 
 func (l Ledger) CompleteLogout(c context.Context, ref string, at time.Time) error
     CompleteLogout clears the pending logout marker after the host has

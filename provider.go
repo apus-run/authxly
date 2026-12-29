@@ -254,7 +254,7 @@ func (r Routes) Bind(h http.Handler) (Provider, error) {
 	if e != nil {
 		return nil, e
 	}
-	return native{r, h}, nil
+	return r.bind(h), nil
 }
 
 // Decorate preserves the original HTTP router for all non-protocol routes.
@@ -271,7 +271,7 @@ func (r Routes) Decorate(h http.Handler, ds ...Decorator) (http.Handler, error) 
 		if len(ds) == 0 {
 			return h, nil
 		}
-		p = native{r, h}
+		p = r.bind(h)
 	}
 	return r.dispatch(p, h, ds)
 }
@@ -323,24 +323,6 @@ func (r Routes) dispatch(p Provider, fallback http.Handler, ds []Decorator) (htt
 		}
 	}), nil
 }
-
-type native struct {
-	routes Routes
-	h      http.Handler
-}
-
-func (n native) serve(expected string, w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != expected {
-		http.NotFound(w, r)
-		return
-	}
-	n.h.ServeHTTP(w, r)
-}
-func (n native) Authorize(w http.ResponseWriter, r *http.Request) { n.serve(n.routes.Authorize, w, r) }
-func (n native) Token(w http.ResponseWriter, r *http.Request)     { n.serve(n.routes.Token, w, r) }
-func (n native) UserInfo(w http.ResponseWriter, r *http.Request)  { n.serve(n.routes.UserInfo, w, r) }
-func (n native) Discovery(w http.ResponseWriter, r *http.Request) { n.serve(n.routes.Discovery, w, r) }
-func (n native) JWKS(w http.ResponseWriter, r *http.Request)      { n.serve(n.routes.JWKS, w, r) }
 
 func validScope(scope string) bool {
 	if scope == "" {

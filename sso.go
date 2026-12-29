@@ -3,9 +3,10 @@ package authxly
 import (
 	"context"
 	"errors"
-	"slices"
 	"time"
 )
+
+const interactionTTL = 10 * time.Minute
 
 // LoginState holds a short-lived pending login or reauthentication interaction.
 type LoginState struct {
@@ -38,7 +39,7 @@ func (l Ledger) BeginLogin(c context.Context, id, browser, clientID, query strin
 		maxCopy = &d
 	}
 	return Update(c, l.Store, func(t Tx) error {
-		if e := enqueue(c, t, "l", id, at.Add(10*time.Minute)); e != nil {
+		if e := enqueue(c, t, "l", id, at.Add(interactionTTL)); e != nil {
 			return e
 		}
 		return create(c, t, "l/"+id, LoginState{
@@ -60,69 +61,42 @@ func (l Ledger) PeekLogin(c context.Context, id, browser string) (LoginState, bo
 	var out LoginState
 	var found bool
 	e := view(c, l.Store, func(get func(context.Context, string) ([]byte, error)) error {
-		var st LoginState
-		ok, e := load(c, get, "l/"+id, &st)
-		if e != nil || !ok || st.Browser != browser || !l.now().Before(st.At.Add(10*time.Minute)) {
-			return e
-		}
-		out = st
-		found = true
-		return nil
+		var err error
+		out, found, err = loadLogin(c, get, id, browser, l.now())
+		return err
 	})
 	return out, found, e
 }
 
-// CompleteLogin atomically consumes a login interaction and transitions it into a pending consent.
+func loadLogin(c context.Context, get func(context.Context, string) ([]byte, error), id, browser string, now time.Time) (LoginState, bool, error) {
+	var st LoginState
+	ok, err := load(c, get, "l/"+id, &st)
+	if err != nil || !ok || st.Browser != browser || !now.Before(st.At.Add(interactionTTL)) {
+		return LoginState{}, false, err
+	}
+	return st, true, nil
+}
+
+// CompleteLogin atomically consumes a login interaction, creates pending consent
+// and emits EventInteractionStarted. The stored login time determines expiry.
+// The at parameter is retained for compatibility and ignored.
 func (l Ledger) CompleteLogin(c context.Context, loginID, browser, consentID, ref, proof, q string, at time.Time, a Access, redirect string) error {
-	if loginID == "" || browser == "" || consentID == "" || ref == "" || a.Subject == "" || a.ClientID == "" || redirect == "" || a.Audience == "" || len(a.Scopes) == 0 {
+	if loginID == "" || browser == "" || !validGrantInput(consentID, ref, a, redirect) {
 		return ErrDenied
 	}
 	return Update(c, l.Store, func(t Tx) error {
-		var st LoginState
-		ok, e := load(c, t.Get, "l/"+loginID, &st)
+		st, ok, e := loadLogin(c, t.Get, loginID, browser, l.now())
 		if e != nil {
 			return e
 		}
-		if !ok || st.Browser != browser || st.ClientID != a.ClientID || !l.now().Before(st.At.Add(10*time.Minute)) {
+		if !ok || st.ClientID != a.ClientID {
 			return ErrDenied
 		}
-		var sub subjectState
-		var v ClientView
-		if _, e := load(c, t.Get, "subject/"+a.Subject, &sub); e != nil {
-			return e
+		if err := t.Delete(c, "l/"+loginID); err != nil {
+			return err
 		}
-		if sub.Disabled {
-			return ErrDenied
-		}
-		found, e := load(c, t.Get, "client/"+a.ClientID, &v)
-		if e != nil {
-			return e
-		}
-		if found {
-			matchedRedirect := false
-			for _, reg := range v.RedirectURIs {
-				if MatchRedirectURI(reg, redirect, v.Public) {
-					matchedRedirect = true
-					break
-				}
-			}
-			if !v.Enabled || !matchedRedirect || !slices.Contains(v.Audiences, a.Audience) {
-				return ErrDenied
-			}
-			for _, scope := range a.Scopes {
-				if !slices.Contains(v.Scopes, scope) {
-					return ErrDenied
-				}
-			}
-		}
-		if e := t.Delete(c, "l/"+loginID); e != nil {
-			return e
-		}
-		b := binding{Subject: a.Subject, Client: a.ClientID, SubjectRevision: sub.Revision, ClientRevision: v.Revision}
-		if e := enqueue(c, t, "p", consentID, at.Add(10*time.Minute)); e != nil {
-			return e
-		}
-		return create(c, t, "p/"+consentID, pending{b, ref, proof, q, at})
+		p := pending{Ref: ref, Proof: proof, Query: q, At: st.At}
+		return l.beginAccess(c, t, consentID, p, a, redirect)
 	})
 }
 
@@ -132,7 +106,7 @@ func (l Ledger) BeginLogoutConfirm(c context.Context, id, ref, sub, browser, pro
 		return ErrDenied
 	}
 	return Update(c, l.Store, func(t Tx) error {
-		if e := enqueue(c, t, "lc", id, at.Add(10*time.Minute)); e != nil {
+		if e := enqueue(c, t, "lc", id, at.Add(interactionTTL)); e != nil {
 			return e
 		}
 		return create(c, t, "lc/"+id, LogoutState{
@@ -159,7 +133,7 @@ func (l Ledger) CancelLogout(c context.Context, id, ref, browser, proof string) 
 		if e != nil {
 			return e
 		}
-		if !ok || st.SessionRef != ref || st.Browser != browser || st.Proof != proof || !l.now().Before(st.At.Add(10*time.Minute)) {
+		if !ok || st.SessionRef != ref || st.Browser != browser || st.Proof != proof || !l.now().Before(st.At.Add(interactionTTL)) {
 			return ErrDenied
 		}
 		return t.Delete(c, "lc/"+id)
@@ -180,7 +154,7 @@ func (l Ledger) ConfirmLogout(c context.Context, id, ref, browser, proof string,
 		if e != nil {
 			return e
 		}
-		if !ok || st.SessionRef != ref || st.Browser != browser || st.Proof != proof || !l.now().Before(st.At.Add(10*time.Minute)) {
+		if !ok || st.SessionRef != ref || st.Browser != browser || st.Proof != proof || !l.now().Before(st.At.Add(interactionTTL)) {
 			return ErrDenied
 		}
 		if e := t.Delete(c, "lc/"+id); e != nil {

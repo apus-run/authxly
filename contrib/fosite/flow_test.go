@@ -11,6 +11,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	dbstore "github.com/apus-run/authxly/storage/db"
 	"github.com/apus-run/authxly/storage/memory"
 
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -43,8 +44,9 @@ type result struct {
 	Body        []byte
 }
 
+// Preserve View so the barrier and lost response apply only to write commits.
 type probe struct {
-	ax.Store
+	*dbstore.Store
 	in input
 }
 
@@ -97,12 +99,11 @@ func exchange(in input) result {
 	r := httptest.NewRequest("POST", c.Issuer+"/token", strings.NewReader(in.Form))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	r.Header.Set("Authorization", in.Auth)
-	v, e := url.ParseQuery(in.Form)
-	must(e)
 	w := httptest.NewRecorder()
 	st := probe{pgStore(db), in}
 	d := Dependencies{Store: st, Status: ax.StatusFunc(func(context.Context, string, string) (bool, error) { return true, nil }), Policy: ax.PolicyFunc(func(context.Context, ax.Access) (bool, error) { return true, nil })}
-	c.redeem(w, r, ax.Ledger{Store: st}, d, v.Get("code"))
+	_, token := c.tokenHandler(ax.Ledger{Store: st}, d)
+	token(w, r)
 	return result{w.Code, os.Getpid(), w.Body.Bytes()}
 }
 func TestChild(t *testing.T) {

@@ -1,11 +1,12 @@
 package providercheck_test
 
 import (
-	"github.com/apus-run/authxly"
 	"net/http"
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/apus-run/authxly"
 )
 
 type trace struct {
@@ -22,19 +23,6 @@ func (t *trace) want(tb *testing.T, expected string) {
 	if t.events != expected {
 		tb.Fatalf("events %q, want %q", t.events, expected)
 	}
-}
-
-// Each layer only overrides one method. The outer layer adds a host-only method.
-type tokenLayer struct {
-	authxly.Provider
-	trace *trace
-	label string
-}
-
-func (l tokenLayer) Token(w http.ResponseWriter, r *http.Request) {
-	l.trace.add(l.label)
-	defer l.trace.add("/" + l.label)
-	l.Provider.Token(w, r)
 }
 
 type gate struct {
@@ -55,21 +43,30 @@ func (g gate) Token(w http.ResponseWriter, r *http.Request) {
 	g.Provider.Token(w, r)
 }
 
-type profileLayer struct {
-	authxly.Provider
-	trace *trace
-}
-
-func (l profileLayer) UserInfo(w http.ResponseWriter, r *http.Request) {
-	l.trace.add("U")
-	l.Provider.UserInfo(w, r)
-}
 func (t *trace) layers() []authxly.Decorator {
+	token := func(label string) authxly.Middleware {
+		return func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				t.add(label)
+				defer t.add("/" + label)
+				next.ServeHTTP(w, r)
+			})
+		}
+	}
+	outer := authxly.EndpointMiddleware{
+		Token: token("A"),
+		UserInfo: func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				t.add("U")
+				next.ServeHTTP(w, r)
+			})
+		},
+	}
+	inner := authxly.EndpointMiddleware{Token: token("B")}
 	return []authxly.Decorator{
-		func(n authxly.Provider) authxly.Provider { return tokenLayer{n, t, "A"} },
-		func(n authxly.Provider) authxly.Provider { return profileLayer{n, t} },
+		outer.Decorate,
 		func(n authxly.Provider) authxly.Provider { g := gate{n, t}; g.Pause(); return g },
-		func(n authxly.Provider) authxly.Provider { return tokenLayer{n, t, "B"} },
+		inner.Decorate,
 	}
 }
 

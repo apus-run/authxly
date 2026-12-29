@@ -72,21 +72,16 @@ func runSSOM14(t *testing.T, engine string) {
 		endFailNext    atomic.Bool
 		endedRefs      sync.Map
 		reauthByRef    sync.Map
-		sessionToRef   sync.Map
 		tokenBySession sync.Map
 	)
 
-	issueSession := func(reauthFor string) (n.TokenValue, string) {
+	issueSession := func() (n.TokenValue, string) {
 		tok := h.issue()
 		info, err := h.manager.GetTokenState(t.Context(), tok)
 		check(t, err)
 		var md struct{ Ref string }
 		check(t, json.Unmarshal(info.Metadata, &md))
-		sessionToRef.Store(string(tok), md.Ref)
 		tokenBySession.Store(md.Ref, tok)
-		if reauthFor != "" {
-			reauthByRef.Store(md.Ref, reauthFor)
-		}
 		return tok, md.Ref
 	}
 
@@ -96,7 +91,8 @@ func runSSOM14(t *testing.T, engine string) {
 			return ax.Identity{}, err
 		}
 		if v, ok := reauthByRef.Load(id.SessionRef); ok {
-			id.ReauthenticatedFor = v.(string)
+			fresh := v.(ax.Identity)
+			id.ReauthenticatedFor, id.AuthTime = fresh.ReauthenticatedFor, fresh.AuthTime
 		}
 		return id, nil
 	})
@@ -210,11 +206,13 @@ func runSSOM14(t *testing.T, engine string) {
 	t.Cleanup(srv.Close)
 
 	newBrowser := func() *http.Client {
-		cl := srv.Client()
+		// Server.Client returns the same pointer. Share its TLS transport,
+		// but give each simulated browser its own cookie jar.
+		cl := *srv.Client()
 		cl.Jar, _ = cookiejar.New(nil)
 		cl.Timeout = 5 * time.Second
 		cl.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-		return cl
+		return &cl
 	}
 	originURL, _ := url.Parse(issuer)
 	setOPCookie := func(cl *http.Client, tok n.TokenValue) {
@@ -317,6 +315,7 @@ func runSSOM14(t *testing.T, engine string) {
 	}
 
 	approveAndExchange := func(cl *http.Client, cfg oauth2.Config, state, nonce, verifier, loginPath string, consent ax.Consent) (*oauth2.Token, string) {
+		t.Helper()
 		endpoint := issuer + "/approve"
 		if engine == "zitadel" {
 			endpoint = issuer + loginPath
@@ -329,7 +328,9 @@ func runSSOM14(t *testing.T, engine string) {
 		check(t, err)
 		res.Body.Close()
 		loc, err := res.Location()
-		check(t, err)
+		if err != nil {
+			t.Fatalf("approval returned %d: %v", res.StatusCode, err)
+		}
 		if engine == "zitadel" {
 			res2, err := cl.Get(loc.String())
 			check(t, err)
@@ -368,7 +369,7 @@ func runSSOM14(t *testing.T, engine string) {
 		t.Fatalf("bad LoginRequest: %+v", lrA)
 	}
 
-	sess1, ref1 := issueSession("")
+	sess1, ref1 := issueSession()
 	setOPCookie(b1, sess1)
 
 	resConsentA := resumeLogin(b1, lrA.InteractionID, lpA)
@@ -460,7 +461,7 @@ func runSSOM14(t *testing.T, engine string) {
 			t.Fatalf("A05 expected 401 when resuming without reauth, got %d", badResume.StatusCode)
 		}
 		// Mark session as freshly reauthenticated for this interaction.
-		reauthByRef.Store(ref1, lr.InteractionID)
+		reauthByRef.Store(ref1, ax.Identity{ReauthenticatedFor: lr.InteractionID, AuthTime: time.Now().UTC()})
 		okResume := resumeLogin(b1, lr.InteractionID, lpR)
 		var cR ax.Consent
 		check(t, json.NewDecoder(okResume.Body).Decode(&cR))
@@ -471,7 +472,7 @@ func runSSOM14(t *testing.T, engine string) {
 
 	// --- A17: Second device session stays alive when device 1 logs out ---
 	b2 := newBrowser()
-	sess2, ref2 := issueSession("")
+	sess2, ref2 := issueSession()
 	setOPCookie(b2, sess2)
 	cfgD2, sD2, nD2, vD2, rD2, lpD2 := startAuth(b2, "web")
 	var cD2 ax.Consent
@@ -563,7 +564,7 @@ func runSSOM14(t *testing.T, engine string) {
 
 	// User starts a brand-new session (ref3) and gets a token.
 	b3 := newBrowser()
-	sess3, ref3 := issueSession("")
+	sess3, ref3 := issueSession()
 	setOPCookie(b3, sess3)
 	cfgD3, sD3, nD3, vD3, rD3, lpD3 := startAuth(b3, "web")
 	var cD3 ax.Consent

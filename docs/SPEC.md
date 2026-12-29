@@ -1038,6 +1038,8 @@ M1 Grant 到期为批准时刻加 CodeTTL 与 AccessTTL 之和，提前撤销优
 
 ### 12.3 P1 与 P2 的设计边界
 
+已有 HTTP 中间件按端点复用时，使用 `EndpointMiddleware{Token: limit}.Decorate`。只有需要改变协议方法本身时才手写 `Decorator`。需要覆盖登录、同意、回调或可选端点时，在完整处理器外层使用 `Wrap`。三者均按实例装配。
+
 | 优先级 | 触发条件 | 预留入口 | 最小交付和克制点 |
 |---|---|---|---|
 | P1 M2.1 已实现 · 机器调用 | 第一对生产服务确定 | `ServiceIdentity` + `AllowService` + `Token`/`Introspect`/`Revoke` | `client_credentials` 只发服务主体不透明 Access Token，拒绝身份 scope（`openid`/`profile`/`email`），绑定 `ClientView` 版本与受众，不伪造用户、登录会话或 ID Token；未配置 `AllowService` 时发现文档不宣告该 grant |
@@ -1208,10 +1210,10 @@ Authxly 持续吸收成熟开源实现的设计精华，同时保持独立抽象
 
 | 参考项目 | 重点吸收内容 | 在 Authxly 中的落点 |
 |---|---|---|
-| `zitadel/oidc` | OP / RP / RS 协议角色划分、协议抽象与扩展能力 | 三角色架构蓝图、可选 `contrib/zitadel` 引擎适配 |
-| `zitadel/zitadel` | AuthRequest、会话绑定、登录编排与授权生命周期 | `Ledger` 状态机、浏览器绑定、SSO 与退出容错 |
-| `ory/fosite` | OAuth2 授权类型、Strategy 与 Storage 组合 | 可选 `contrib/fosite` 引擎适配、延迟提交与事务隔离 |
-| `smhanov/auth` 等轻量实现 | 简洁的公开接口与开箱即用的集成体验 | 冻结 2+3 `Provider` 接口、`Routes.Decorate` 与最小装配 |
+| [`zitadel/oidc`](https://github.com/zitadel/oidc/blob/main/pkg/op/storage.go) | OP / RP / RS 协议角色划分、协议抽象与扩展能力 | 三角色架构蓝图、可选 `contrib/zitadel` 引擎适配 |
+| [`zitadel/zitadel`](https://github.com/zitadel/zitadel/blob/main/proto/zitadel/oidc/v2/oidc_service.proto) | AuthRequest、会话绑定、登录编排与授权生命周期 | `Ledger` 状态机、浏览器绑定、SSO 与退出容错 |
+| [`ory/fosite`](https://github.com/ory/fosite/blob/master/compose/compose.go) | OAuth2 授权类型、Strategy 与 Storage 组合 | 可选 `contrib/fosite` 引擎适配、延迟提交与事务隔离 |
+| [`smhanov/auth`](https://github.com/smhanov/auth#adding-custom-oauth-providers) 等轻量实现 | 简洁的公开接口与开箱即用的集成体验 | 冻结 2+3 `Provider` 接口、`Routes.Decorate` 与最小装配 |
 
 **三类可独立组合的协议角色**
 
@@ -1264,6 +1266,11 @@ authxly/                       # 根模块（零外部依赖）：Core、冻结�
 - [OIDC Back-Channel Logout](https://openid.net/specs/openid-connect-backchannel-1_0-final.html) 是应用通知扩展，M1 不宣称支持。RP 本地退出、OP 退出、协议授权撤销分别验证。
 
 ## 14. 本轮变更
+
+- **按端点包装与授权生命周期**。根包增加 `EndpointMiddleware`，复用两个引擎已有的 `Decorate` 与路径分派。三个 Provider 接口及 `Store`、`Tx` 方法集不变。可执行示例见 `ExampleEndpointMiddleware`。
+- **交互一致性**。直接同意、登录恢复和静默授权共用 `bindAccess`。已终止会话无法开始或恢复绑定的同意交互，原待确认记录也无法再读取或完成。登录恢复按已保存的登录开始时间计算十分钟窗口，保留原有 `at` 形参以兼容调用方，忽略传入值。在事务内写入 `interaction.started`，引用为同意交互 ID。交互授权与静默授权共用 `createGrant`。宿主仍负责身份和策略，适配器负责验证请求、原生注册和长期同意。
+- **按实例启用授权类型**。`contrib/fosite/token.go` 从同一组已启用处理函数生成发现文档的授权类型列表并分派请求。未启用的类型返回 `unsupported_grant_type`。令牌、设备授权和 PAR 统一解析最多 16 KiB 的表单正文，拒绝 URL 查询参数。授权码兑换将已校验的表单传给 Fosite。默认配置见 `TestFositeDefaultGrants`，可选能力由现有 P1、P2 端到端测试覆盖。
+- **验证**。`./verify.sh --root-only` 和 `AUTHXLY_PG=1 ./verify.sh` 均通过，后者实际启动临时 PostgreSQL 主备，覆盖双引擎共享存储与双进程并发兑换。SSO 测试为每个浏览器分配独立 Cookie 容器，重新认证同时更新认证时间。PostgreSQL 故障测试保留只读 `View`，确保丢失响应发生在写提交阶段。另用临时 Go overlay 分别移除 Token 包装、移除交互开始事件、改错默认授权类型名称，三个对应测试均从通过变为失败。
 
 - **P2 协议扩展 · RFC 9101 JAR（JWT-Secured Authorization Request）已实现**：
   - **根包纯标准库 JAR 请求对象验签（`jar.go`、`jar_test.go`、`provider.go`）**：新增 `ClientKeyLookup`、`JARConfig`（`ClientKeys`、`RequireJAR`、`MaxLifetime` 默认 5m、`ClockSkew` 默认 5s）、`JARVerifyInput`、`VerifyRequestObject` 及 `Dependencies.JAR`。仅放行非对称算法（`ES256`/`EdDSA`/`RS256`，拒绝 `alg=none` 及对称签名），强制校验 `iss == client_id`、`aud == issuer`、A26 精确 `exp` 边界、`nbf`/`iat` 偏移与有效期上限，并禁止载荷内嵌套 `request`/`request_uri`。

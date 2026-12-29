@@ -258,74 +258,29 @@ func (l Ledger) ApproveSilentFromLogin(c context.Context, loginID, browser, k, r
 }
 
 func (l Ledger) approveSilent(c context.Context, loginID, browser, k, ref string, body []byte, a Access, redirect string) (bool, error) {
-	if k == "" || ref == "" || a.Subject == "" || a.ClientID == "" || a.Audience == "" || redirect == "" || len(a.Scopes) == 0 {
+	if !validGrantInput(k, ref, a, redirect) {
 		return false, ErrDenied
 	}
 	approved := false
 	e := Update(c, l.Store, func(t Tx) error {
 		now := l.now()
 		if loginID != "" {
-			var st LoginState
-			ok, e := load(c, t.Get, "l/"+loginID, &st)
-			if e != nil {
-				return e
-			}
-			if !ok || st.Browser != browser || st.ClientID != a.ClientID || !now.Before(st.At.Add(10*time.Minute)) {
-				return nil
+			st, ok, err := loadLogin(c, t.Get, loginID, browser, now)
+			if err != nil || !ok || st.ClientID != a.ClientID {
+				return err
 			}
 		}
-		var sub subjectState
-		if _, e := load(c, t.Get, "subject/"+a.Subject, &sub); e != nil {
-			return e
-		}
-		if sub.Disabled {
-			return nil
-		}
-		var v ClientView
-		found, e := load(c, t.Get, "client/"+a.ClientID, &v)
-		if e != nil {
-			return e
-		}
-		if found {
-			matchedRedirect := false
-			for _, reg := range v.RedirectURIs {
-				if MatchRedirectURI(reg, redirect, v.Public) {
-					matchedRedirect = true
-					break
-				}
-			}
-			if !v.Enabled || !matchedRedirect || !slices.Contains(v.Audiences, a.Audience) {
-				return nil
-			}
-			for _, scope := range a.Scopes {
-				if !slices.Contains(v.Scopes, scope) {
-					return nil
-				}
-			}
-		}
-		if b, e := blocked(c, t.Get, ref); e != nil || b {
-			return e
+		b, ok, err := bindAccess(c, t, ref, a, redirect)
+		if err != nil || !ok {
+			return err
 		}
 		if loginID != "" {
 			if e := t.Delete(c, "l/"+loginID); e != nil {
 				return e
 			}
 		}
-		b := binding{Subject: a.Subject, Client: a.ClientID, SubjectRevision: sub.Revision, ClientRevision: v.Revision}
-		if e := create(c, t, "g/"+k, grant{Binding: b, Ref: ref, Payload: body, Expires: now.Add(time.Minute)}); e != nil {
-			return e
-		}
-		if e := enqueue(c, t, "g", k, now.Add(661*time.Second)); e != nil {
-			return e
-		}
-		if e := recordSessionParticipant(c, t, ref, a.Subject, a.ClientID); e != nil {
-			return e
-		}
-		if e := create(c, t, "e/"+k+"/approved", true); e != nil {
-			return e
-		}
-		if e := l.emit(c, t, EventGrantApproved, k, now); e != nil {
-			return e
+		if err := l.createGrant(c, t, k, ref, body, b, now); err != nil {
+			return err
 		}
 		approved = true
 		return nil

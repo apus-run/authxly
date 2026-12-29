@@ -8,7 +8,8 @@
 // native OP storage. Keep their complete HTTP handlers for browser routes.
 // [OAuth2Provider] and [OIDCProvider] can be consumed separately. [Provider]
 // composes both. Embed it to override a single operation with a [Decorator].
-// [Wrap] applies middleware to the entire HTTP handler.
+// Use [EndpointMiddleware] to wrap selected methods with standard HTTP
+// middleware. [Wrap] applies middleware to the entire HTTP handler.
 //
 // # State, reliability, and recovery
 //
