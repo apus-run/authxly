@@ -2,6 +2,19 @@
 
 All notable changes to `authxly` are documented in this file.
 
+## [Unreleased]
+
+- Added `fosite.NewService` for client credentials without browser callbacks, redirects or signing keys.
+- Removed DPoP discovery advertising. Token endpoint proof checks and replay prevention remain available. Tokens remain Bearer without DPoP key binding.
+- Pinned dependencies for all seven public submodules and added an external consumer check.
+
+## [0.1.1] - 2026-12-29
+
+- Added `EndpointMiddleware` to wrap individual provider methods while preserving browser routes.
+- Preserved the original login deadline when resuming consent and rejected pending consent after logout.
+- Allowed confidential clients without browser or logout routes to register without a redirect URI.
+- Extended the frozen contract check to `Store` and `Tx`. The root module still uses only the standard library.
+
 ## [0.1.0] - 2026-12-28
 
 ### Added

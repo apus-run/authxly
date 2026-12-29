@@ -567,8 +567,13 @@ func (l Ledger) LookupClient(c context.Context, id string) (ClientView, bool, er
 
 // SaveClient creates with an empty revision or replaces the exact revision read.
 // Each successful write invalidates outstanding grants for this client.
+// A confidential client without browser or logout routes may omit RedirectURIs.
+// Such a client cannot start an authorization code flow.
 func (l Ledger) SaveClient(c context.Context, v ClientView) (ClientView, error) {
-	if v.ID == "" || len(v.RedirectURIs) == 0 || len(v.Scopes) == 0 || len(v.Audiences) == 0 {
+	if v.ID == "" || len(v.Scopes) == 0 || len(v.Audiences) == 0 {
+		return ClientView{}, ErrDenied
+	}
+	if len(v.RedirectURIs) == 0 && (v.Public || len(v.LogoutRedirectURIs) != 0 || v.BackChannelLogoutURI != "") {
 		return ClientView{}, ErrDenied
 	}
 	if v.BackChannelLogoutURI != "" && !ValidRedirectURI(v.BackChannelLogoutURI, false) {

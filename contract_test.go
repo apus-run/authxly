@@ -36,11 +36,28 @@ type fullContract interface {
 	oidcContract
 }
 
+type kvContract interface {
+	Get(context.Context, string) ([]byte, error)
+	Set(context.Context, string, []byte) error
+	Delete(context.Context, string) error
+}
+type storeContract interface {
+	kvContract
+	BeginTx(context.Context) (ax.Tx, error)
+}
+type txContract interface {
+	kvContract
+	Commit() error
+	Rollback() error
+}
+
 func TestFrozenProviderContracts(t *testing.T) {
 	for _, pair := range [][2]reflect.Type{
 		{reflect.TypeFor[ax.OAuth2Provider](), reflect.TypeFor[oauthContract]()},
 		{reflect.TypeFor[ax.OIDCProvider](), reflect.TypeFor[oidcContract]()},
 		{reflect.TypeFor[ax.Provider](), reflect.TypeFor[fullContract]()},
+		{reflect.TypeFor[ax.Store](), reflect.TypeFor[storeContract]()},
+		{reflect.TypeFor[ax.Tx](), reflect.TypeFor[txContract]()},
 	} {
 		got, want := pair[0], pair[1]
 		if got.Kind() != reflect.Interface || !got.Implements(want) || !want.Implements(got) {

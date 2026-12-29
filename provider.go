@@ -96,8 +96,8 @@ type Dependencies struct {
 	// PAR optionally enables RFC 9126 Pushed Authorization Requests.
 	// When nil, the /par endpoint is disabled and omitted from discovery metadata.
 	PAR *PARConfig
-	// DPoP optionally enables RFC 9449 Demonstrating Proof of Possession (DPoP).
-	// When nil, DPoP metadata is omitted from discovery.
+	// DPoP enables proof validation and replay checks at the Fosite token
+	// endpoint only. Tokens remain Bearer and are not bound to a DPoP key.
 	DPoP *DPoPConfig
 	// JAR optionally enables RFC 9101 JWT-Secured Authorization Requests.
 	// When nil, signed request objects are rejected and omitted from discovery.

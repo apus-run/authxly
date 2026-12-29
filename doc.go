@@ -4,7 +4,9 @@
 //
 // # Choosing a provider
 //
-// Import contrib/fosite for a configured server or contrib/zitadel to reuse
+// For client_credentials only, contrib/fosite.NewService serves OAuth
+// endpoints without a browser login or signing key. For browser flows,
+// use contrib/fosite.New or import contrib/zitadel to reuse
 // native OP storage. Keep their complete HTTP handlers for browser routes.
 // [OAuth2Provider] and [OIDCProvider] can be consumed separately. [Provider]
 // composes both. Embed it to override a single operation with a [Decorator].

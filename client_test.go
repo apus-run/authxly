@@ -183,16 +183,24 @@ func TestServiceTokenLifecycleAndClientRevocation(t *testing.T) {
 		Now:    func() time.Time { return now },
 	}
 
-	// Register client view.
-	view, err := l.SaveClient(ctx, ax.ClientView{
-		ID:           "svc-a",
-		Enabled:      true,
-		RedirectURIs: []string{"https://app.example.com/cb"},
-		Scopes:       []string{"case.read"},
-		Audiences:    []string{"case-api"},
-	})
+	// A machine client needs no synthetic browser callback.
+	client := ax.ClientView{ID: "svc-a", Enabled: true, Scopes: []string{"case.read"}, Audiences: []string{"case-api"}}
+	for _, invalid := range []ax.ClientView{
+		{ID: "public", Public: true, Scopes: client.Scopes, Audiences: client.Audiences},
+		{ID: "logout", LogoutRedirectURIs: []string{"https://rp.example/logout"}, Scopes: client.Scopes, Audiences: client.Audiences},
+		{ID: "backchannel", BackChannelLogoutURI: "https://rp.example/end", Scopes: client.Scopes, Audiences: client.Audiences},
+	} {
+		if _, err := l.SaveClient(ctx, invalid); !errors.Is(err, ax.ErrDenied) {
+			t.Errorf("%s without redirect: %v", invalid.ID, err)
+		}
+	}
+	view, err := l.SaveClient(ctx, client)
 	if err != nil {
 		t.Fatalf("SaveClient: %v", err)
+	}
+	access := ax.Access{Subject: "alice", ClientID: client.ID, Audience: "case-api", Scopes: client.Scopes}
+	if err := l.BeginAccess(ctx, "interaction", "session", "proof", "query", now, access, "https://rp.example/cb"); !errors.Is(err, ax.ErrDenied) {
+		t.Errorf("client without redirect entered browser flow: %v", err)
 	}
 
 	// Wrong audience rejected by ClientView.

@@ -24,8 +24,9 @@ const (
 	defaultDPoPSkew   = 5 * time.Second
 )
 
-// DPoPConfig enables RFC 9449 Demonstrating Proof of Possession (DPoP) when
-// non-nil on Dependencies. When nil, DPoP metadata is omitted from discovery.
+// DPoPConfig controls RFC 9449 proof validation at the Fosite token endpoint.
+// RequireDPoP requires a proof on the request. It does not bind access or
+// refresh tokens to the proof key. Discovery omits DPoP support.
 type DPoPConfig struct {
 	// MaxAge is the maximum age of a DPoP proof iat claim (default 60s).
 	MaxAge time.Duration
