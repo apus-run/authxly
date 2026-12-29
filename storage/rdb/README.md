@@ -1,15 +1,18 @@
-# storage/rdb
+# Redis 事务存储
 
-基于 Gala `components/rdb`（`Provider`）的通用 Redis `authxly.Store` 适配器，复用 Gala 的连接与生命周期管理，支持单机、哨兵及 Redis Cluster。
+`storage/rdb.New` 接收宿主管理的 Gala `rdb.Provider`。宿主负责初始化连接与关闭。默认前缀为 `authxly`，用 `WithPrefix` 为需要独立写锁的存储指定不同前缀。
 
-## 实现语义
+| 操作 | 行为 |
+|---|---|
+| `Get` / `View` | 逐键读取已提交值，不获取写锁。多次读取可能跨越一次提交，不提供跨键快照 |
+| `BeginTx` | 同一前缀的写入共享租约，默认 10 秒，可用 `WithLockTTL` 调整。事务内先读本地暂存的改动 |
+| `Commit` | Lua 脚本检查租约、应用写入并释放锁。`{prefix}:kv` 与 `{prefix}:lock` 使用相同的 Redis Cluster 哈希标签 |
+| `Rollback` | 放弃暂存写入，仅在租约仍属于本事务时释放锁 |
 
-- **同 slot 存储**：数据 Hash（`{prefix}:kv`）与写租约锁（`{prefix}:lock`）共享 `{prefix}` hash-tag，确保 Redis Cluster 下单脚本多键原子执行。
-- **写事务隔离**：`BeginTx` 获取带随机 token 的租约锁并缓冲写入，`Get` 支持读己之写，`Commit` 通过单条 Lua 脚本原子校验租约、执行所有 `HDEL`/`HSET` 并释放锁（租约超时丢失时拒绝提交并返回 `ErrLockLost`）。
-- **无锁读**：`Get` 与 `View` 直接读取已提交的 Hash 字段，不阻塞写事务（注意：`View` 为逐键无锁读，不提供跨键 MVCC 快照）。
+失去租约时，直接调用 `Commit` 会返回 `ErrLockLost`。通过 `authxly.Update` 执行时，提交错误还会带有 `ErrCommitUnknown`。按[提交结果处理规则](../../docs/SPEC.md#8-错误与提交结果)处理，避免重复签发。
 
-## 验证
+从仓库根目录运行 [miniredis 契约测试](rdb_test.go)。实际哨兵切换和集群故障恢复需要单独联调。
 
 ```sh
-cd storage/rdb && go mod tidy && go vet ./... && go test -race -count=1 ./...
+(cd storage/rdb && GOWORK=off go vet -mod=readonly ./... && GOWORK=off go test -mod=readonly -race -count=1 ./...)
 ```

@@ -1,106 +1,120 @@
 # Authxly 发布与验收记录
 
-> 根模块和子模块分别打标签。[正式版本表](#53-正式版本安装验收)记录各模块当前验收版本，供 `check_consumer.py --released` 读取。
+[正式版本表](#53-正式版本安装验收)是 `scripts/check_consumer.py --released` 的版本来源。根模块和每个公开子模块独立打标签。本文区分代码支持、自动化测试实际覆盖的场景和部署方仍需验证的条件。
 
-**基线版本**：v0.1.0 RC（覆盖 P0 M1.1–M1.7.1 + P1 M2.1–M2.5 + P2 M3–M7 + RFC 8628/8693/9126/9449/9101，基于 `docs/SPEC.md`） · **日期**：2026-12-28 · **目标运行时**：Go 1.27.5（根模块兼容 Go 1.25+ 且零外部依赖）
+## 1. 核心验收矩阵
 
-本报告汇总 Authxly 全部交付的自动化验收证据、能力与双引擎支持矩阵、多模块依赖评审、部署迁移与回退方案，以及多模块分阶段发版清单。凡未在真实多节点或外部认证环境执行过的项目均明确标注限制，不作超范围声明。
+下表保留 A01–A26 的编号。链接指向测试源码。双引擎指 Fosite 和接入 Authxly Ledger 的 ZITADEL OP，浏览器场景使用本地 TLS 服务与 Go HTTP 客户端模拟。标为「部分」的行列出证据缺口。
 
-## 1. §11 核心验收矩阵（A01–A26）
+| ID | 验收目标 | 测试入口与实际覆盖 |
+|---|---|---|
+| A01 | OIDC 授权码登录 | [TestCompare](../internal/providercheck/compare_test.go) 两个引擎均完成换码、ID Token 验签、nonce 与 UserInfo 主体核对 |
+| A02 | 纯 OAuth 授权 | [TestMemoryFlow](../contrib/fosite/flow_test.go) Fosite 的 `read` 范围取得访问令牌，无 ID Token，访问 UserInfo 失败 |
+| A03 | 两个 RP 共享登录 | [TestSSOM14](../internal/providercheck/sso_test.go) 访问第二个 RP 不重复登录，分别授权 |
+| A04 | 同浏览器多标签页 | [TestSSOM14](../internal/providercheck/sso_test.go) 两个交互按相反顺序批准，各自保留原请求 |
+| A05 | 强制重新认证 | [TestSSOM14](../internal/providercheck/sso_test.go) 验证 `prompt=login` 下旧会话被拒，更新 `AuthTime` 与 `ReauthenticatedFor` 后可恢复。[TestIdentitySatisfiesAuth](../sso_test.go) 单测覆盖 `max_age=0` |
+| A06 | 静默授权 | [TestSSOM14](../internal/providercheck/sso_test.go) 未登录或缺少同意时不展示 UI。[TestP1M2FositeEndToEnd](../internal/providercheck/p1_m2_test.go) 验证已记住同意时可静默换码 |
+| A07 | 拒绝同意 | [TestCompare](../internal/providercheck/compare_test.go) 的 `deny` 检查 `access_denied`、原 state、无 code 及重复拒绝失败 |
+| A08 | 未登记回调与重复参数 | [TestClientBoundary](../contrib/fosite/provider_test.go) 拒绝其他回调。[TestMemoryFlow](../contrib/fosite/flow_test.go) 检查重复回调返回 400 且无 Location |
+| A09 | 确认前变更客户端版本 | **部分**。[TestCompare](../internal/providercheck/compare_test.go) 的 `manage` 验证签发后禁用再启用，旧令牌持续失效。尚缺在展示同意页与提交之间切换版本的双引擎测试 |
+| A10 | 策略拒绝与部分范围 | [TestPolicyAllowAndDeny](../contrib/authzly/adapter_test.go) 覆盖范围、受众和依赖错误。[TestCompare](../internal/providercheck/compare_test.go) 的 `policy-before` 检查兑换前撤权 |
+| A11 | 依赖不可用 | **部分**。[TestCompare](../internal/providercheck/compare_test.go) 的[资源端点断言](../internal/providercheck/services_test.go) 检查资源认证故障返回 503。[刷新测试](../internal/providercheck/hardening_review_test.go) 检查策略或会话服务恢复后原刷新令牌仍可用。[TestResolveKeySetSpec7Invariants](../keys_test.go) 检查签名密钥一致性。未覆盖所有引擎和端点的故障映射 |
+| A12 | 同码并发和重用 | [TestCompare](../internal/providercheck/compare_test.go) 的 `concurrent` 只允许一次成功。[TestFlow](../contrib/fosite/flow_test.go) 用 PostgreSQL 双进程检查重用撤权 |
+| A13 | 事务回滚与提交结果未知 | [TestUpdateCommitUnknownAndUpdateOnce](../store_test.go) 检查回执。[TestServiceUnknownCommit](../contrib/fosite/service_test.go) 检查只提交一次、503 和无凭据 |
+| A14 | 签发期间撤权 | PostgreSQL [TestFlow](../contrib/fosite/flow_test.go) 在写提交前设置会话阻断。[TestRevokeAcrossPools](../contrib/fosite/revoke_pg_test.go) 检查跨连接池可见性 |
+| A15 | 内省受众隔离 | [TestCompare](../internal/providercheck/compare_test.go) 的[资源端点断言](../internal/providercheck/services_test.go) 检查错误受众只返回 `active=false` |
+| A16 | 撤销隔离 | [TestCompare](../internal/providercheck/compare_test.go) 的[资源端点断言](../internal/providercheck/services_test.go) 检查非持有客户端不能撤销、重复撤销幂等、另一令牌仍有效 |
+| A17 | 当前设备退出 | [TestSSOM14](../internal/providercheck/sso_test.go) 当前会话的两个 RP 令牌失效，另一台设备的会话仍有效 |
+| A18 | 结束宿主会话失败 | [TestSSOM14](../internal/providercheck/sso_test.go) 返回 503 后保留阻断与待办，重试不影响新会话 |
+| A19 | 主体禁用后恢复 | [TestCompare](../internal/providercheck/compare_test.go) 的 `manage` 检查旧授权不复活 |
+| A20 | 跨租户隔离 | [TestMultiIssuerRouterIsolation](../examples/multi_issuer_test.go) 检查 Host 白名单和同名键分区。[TestShared](../internal/providercheck/compare_test.go) 在第二个命名空间执行授权管理 |
+| A21 | 签名密钥轮换 | [TestRotatingKeySetZeroRestartLifecycle](../keys_test.go) 检查分阶段切换。[TestZitadelOverlap](../internal/providercheck/rotation_test.go) 检查新旧验证公钥共存 |
+| A22 | 发现文档与端点一致 | [TestFositeDefaultGrants](../internal/providercheck/p1_m2_test.go)、[TestServiceOnly](../contrib/fosite/service_test.go) 及 [TestP2RFCExtensionsFositeEndToEnd](../internal/providercheck/rfc_extensions_test.go) 检查默认授权、机器模式与扩展声明 |
+| A23 | 事件和错误脱敏 | [TestOutboxDeliveryAndRedaction](../recovery_test.go) 检查事件内容，[错误响应测试](../internal/providercheck/hardening_review_test.go) 检查依赖错误未透传。宿主日志另行审查 |
+| A24 | 消费失败与重启恢复 | **部分**。[TestOutboxDeliveryAndRedaction](../recovery_test.go) 在同一进程内验证失败重试保留原事件 ID。未验证进程重启后的重新投递 |
+| A25 | 浏览器绑定、CSRF、Origin | [TestLogoutServiceEndToEnd](../internal/ssohttp/ssohttp_test.go) 检查缺少 Origin、错误 CSRF 和缺少 Cookie。[TestSSOM14](../internal/providercheck/sso_test.go) 检查跨浏览器批准失败 |
+| A26 | 精确过期边界 | [TestClockBoundariesAndOrphanConfirmedCleanup](../recovery_test.go) 检查交互、授权码、令牌和登录到期时失效，[TestClientSecretHashAndOverlapRotation](../client_test.go) 检查凭据到期边界 |
 
-| ID | 验收场景 | 状态 | 自动化测试证据 | 已知限制 / 部署前置条件 |
-|---|---|---|---|---|
-| A01 | A 完成 OIDC `code` 流程（ID Token 验签 + UserInfo `sub` 一致） | 已覆盖 | `internal/providercheck/compare_test.go`（`TestCompare`）、`provider_test.go` | 需在 Go 1.27.5 宿主机执行 `./verify.sh` 复验 |
-| A02 | 纯 OAuth `case.read`（无 ID Token，拒绝身份声明） | 已覆盖 | `internal/providercheck/compare_test.go`（`TestCompare`）、`provider_test.go` | 已同时拒绝纯 OAuth 下的 `profile` 与 `email` |
-| A03 | A 后访问 B（单次登录、独立同意与 Grant） | 已覆盖 | `internal/providercheck/sso_test.go`（`TestSSOM14`）、`compare_test.go`（`TestShared`） | 测试使用本地 TLS 客户端，真实浏览器多域需部署联调 |
-| A04 | 同一浏览器双标签并发交互 | 已覆盖 | `sso_test.go`、`internal/providercheck/sso_test.go` | 依赖 `__Host-ax_bind` Cookie 在 HTTPS 顶层导航透传 |
-| A05 | 强制登录（`prompt=login`）或 `max_age=0` | 已覆盖 | `sso_test.go`、`internal/ssohttp/ssohttp_test.go`、`internal/providercheck/sso_test.go` | 宿主登录页须写入本次事务对应的 `AuthTime`/`AuthInteraction` |
-| A06 | `prompt=none` 静默判定 | 已覆盖 | `internal/ssohttp/ssohttp_test.go`、`internal/providercheck/sso_test.go` | 绝不渲染页面，按状态返回 `login_required`/`access_denied`/`consent_required` |
-| A07 | 用户拒绝同意 | 已覆盖 | `internal/providercheck/compare_test.go`、`examples/hostui_test.go` | 拒绝后消费待办并返回 `access_denied` 与原 `state`，无 Grant 生成 |
-| A08 | 未登记回调或重复参数 | 已覆盖 | `contrib/fosite/provider_test.go`、`internal/providercheck/compare_test.go` | 本地返回 400，禁止 `Location` 跳转与存储副作用 |
-| A09 | 客户端版本在确认前变更 | 已覆盖 | `internal/providercheck/compare_test.go` | 依赖 `BeginAccess` 写入并在 `Approve`/`Publish` 复核 `ClientRevision` |
-| A10 | 策略拒绝或仅允许部分范围 | 已覆盖 | `contrib/authzly/adapter_test.go`、`contrib/fosite/host_test.go`、`internal/providercheck/compare_test.go` | 区分策略拒绝 `(false, nil)` 与引擎故障 `(false, err)` |
-| A11 | 认证、策略或密钥依赖不可用 | 已覆盖 | `provider_test.go`、`recovery_test.go`、`internal/providercheck/services_test.go` | 不放行，后端端点返回脱敏 503，已验证回调返回 `temporarily_unavailable` |
-| A12 | 同一 `code` 并发兑换与重用撤权 | 已覆盖 | `storage/memory/memory_test.go`、`storage/db/db_test.go`、`storage/rdb/rdb_test.go`、`contrib/fosite/flow_test.go` | 生产多实例需共用同一关系型数据库或 Redis 实例 |
-| A13 | 事务提交失败或结果未知 | 已覆盖 | `recovery_test.go`（`TestCommittedReconciliation`）、`internal/providercheck/compare_test.go` | 调用方遇未知提交结果须先调 `Ledger.Committed` 查证再决策 |
-| A14 | 撤权与签发并发 | 已覆盖 | `contrib/fosite/flow_test.go`、`contrib/fosite/revoke_pg_test.go` | 依赖 `Store` 事务序列化；离线 JWT 无法追溯撤回 |
-| A15 | 错误资源服务内省查询 | 已覆盖 | `internal/providercheck/services_test.go`、`resource/resource_test.go` | 跨受众一律返回 `{"active":false}`，不披露主体 |
-| A16 | 撤销 A 不影响 B | 已覆盖 | `internal/providercheck/services_test.go`、`compare_test.go` | 单枚令牌与单份 Grant 撤销隔离 |
-| A17 | 退出当前会话 | 已覆盖 | `sso_test.go`、`internal/ssohttp/ssohttp_test.go`、`internal/providercheck/sso_test.go` | 仅终止当前 `SessionRef`，不影响其他设备，不保证同步清除全部 RP 本地 Cookie |
-| A18 | 宿主 `EndSession` 超时/失败 | 已覆盖 | `sso_test.go`、`internal/ssohttp/ssohttp_test.go`、`recovery_test.go` | 保留 `f/<ref>` 与 `logout_pending/<ref>`，由宿主调度 `RetryEndSession` / `RetryLogouts` 幂等重试 |
-| A19 | 禁用后恢复账号不复活旧 Grant | 已覆盖 | `internal/providercheck/compare_test.go` | 每次状态变更都会更新 `SubjectRevision` |
-| A20 | 跨租户同主体 ID 隔离 | 已覆盖 | `internal/providercheck/compare_test.go`、`examples/multi_issuer_test.go` | 宿主须为每个租户/issuer 分配独立 `Namespace` 与独立密钥 |
-| A21 | 分阶段密钥轮换与动态 `KeySet` | 已覆盖 | `keys_test.go`、`contrib/fosite/rotation_test.go`、`internal/providercheck/rotation_test.go` | 生产轮换须遵守预发布 → 切换 → 退役窗口 |
-| A22 | 元数据契约与可选端点门控 | 已覆盖 | `contrib/fosite/provider.go`、`contrib/zitadel/provider.go`、`internal/providercheck/p1_m2_test.go`、`rfc_extensions_test.go` | 未启用的可选能力不注册端点且不出现在 discovery |
-| A23 | 事件与错误输出脱敏 | 已覆盖 | `recovery_test.go`、`internal/providercheck/hardening_review_test.go` | 宿主日志/追踪仍须遵守 §8 脱敏基线，不记录完整查询串、Cookie、Authorization |
-| A24 | 事件消费者故障与重启恢复 | 已覆盖 | `recovery_test.go`（`DrainEvents` / `DeliverEvents`） | 消费者须按 `Event.ID` 去重，保证至少一次投递的幂等性 |
-| A25 | 浏览器绑定、CSRF 与同源 `Origin` | 已覆盖 | `internal/ssohttp/ssohttp_test.go`、`examples/hostui_test.go`、`internal/providercheck/sso_test.go` | 生产须启用 HTTPS 与严格 CSP/no-store/no-referrer |
-| A26 | 精确过期边界（`now == expires_at` 即失效） | 已覆盖 | `recovery_test.go`、`client_test.go`、`par_test.go`、`dpop_test.go`、`jar_test.go` | 生产多节点须保持 NTP 时钟同步 |
+## 2. 提供方能力矩阵
 
-## 2. 扩展能力与双引擎支持矩阵
+ZITADEL 一列仅指使用 [`*zitadel.Storage`](../contrib/zitadel/storage.go) 的适配路径。直接挂载其他原生 OP 存储的行为取决于原生配置。「未接入」只表示 Authxly 适配层未提供对应能力。
 
-| 能力 / 端点 | 根模块 / 公共子包 | `contrib/fosite` | `contrib/zitadel` |
+| 能力 | `fosite.New` | `fosite.NewService` | ZITADEL 适配路径 |
 |---|---|---|---|
-| `OAuth2Provider` / `OIDCProvider` / `Provider` 冻结契约 | `provider.go`、`providertest/` | 支持 | 支持 |
-| Authorization Code + PKCE S256 + `iss` + OIDC + UserInfo | `engine.go`、`sso.go` | 支持 | 支持 |
-| Introspect / Revoke（按 `ResourceAuth` 开关） | `internal/tokenhttp`、`resource/` | 支持 | 支持 |
-| RP-Initiated Logout（按 `EndSession` 开关） | `sso.go`、`internal/ssohttp` | 支持 | 支持 |
-| P1：`client_credentials`、`refresh_token` 轮换与重用族、RFC 8252 公共客户端、`ConsentStore`、Back-Channel Logout 1.0 | `client.go`、`refresh.go`、`consent.go`、`backchannel.go` | 支持（`p1_m2_test.go`） | 部分（基础 OIDC/管理/注销） |
-| P2 M3–M7：上游 OIDC RP、零依赖 RS 保护、动态 `KeySet`/`ClaimsSource`、动态 `LookupClient`/`ClientAuthenticator` | `keys.go`、`claims.go`、`client.go`、`resource/`、`providertest/`、`contrib/oidcclient` | 支持（`m3_upstream_test.go`） | 依赖 `LookupClient` 前以原生 Storage 为准 |
-| 独立机器授权入口 | `AllowService`、`Ledger.PublishService` | `NewService` 仅发布 OAuth 元数据和机器授权，可选内省与撤销 | 未接入 |
-| RFC 9449 证明校验（部分支持） | `dpop.go` | 仅 `POST /token` 校验和防重放。签发 Bearer，无密钥绑定，不发布 DPoP 元数据 | 未接入 |
-| RFC 8628 设备流 / RFC 8693 令牌交换 / RFC 9126 PAR / RFC 9101 JAR | `device.go`、`exchange.go`、`par.go`、`jar.go` | 支持（`rfc_extensions_test.go`） | 未接入（按需扩展） |
-| 安全防线消融验证（`scripts/ablation.py`） | 13/13 KILLED（0 survived, 0 errors） | 覆盖全部核心边界 | 共享根包防线 |
+| OIDC 授权码、S256、UserInfo | 支持 | 无浏览器路由 | 支持，要求 openid 和 nonce |
+| 纯 OAuth 授权码 | 支持 | 不支持 | 不支持，要求 openid |
+| 公共客户端 | 支持 | 不支持 | 适配与测试范围为机密客户端 |
+| `client_credentials` | 配置 `AllowService` | 唯一授权类型 | 未接入 |
+| 内省与撤销 | `ResourceAuth` | `ResourceAuth` | `ResourceAuth`。关闭时从发现文档移除，路径返回 404 |
+| RP 发起退出 | `EndSession` | 不支持 | `EndSession`。关闭时从发现文档移除，路径返回 404 |
+| 刷新轮换、长期同意、后通道退出 | 按配置启用 | 不支持 | 未接入 |
+| 动态客户端 | `LookupClient`、`AuthenticateClient` | 动态目录须配凭据验证器 | 原生存储提供登记信息，可委托 `AuthenticateClient` |
+| 动态密钥与扩展声明 | 活跃签名器须为 RSA 私钥，支持 ID Token 和 UserInfo 扩展声明 | 无 OIDC 签名与声明 | `WithKeySet` 提供动态 JWKS，保留原生签名器。扩展声明接入 UserInfo |
+| 设备授权、令牌交换、PAR、JAR | 按配置启用 | 不支持 | 未接入 |
+| DPoP | 仅令牌端点证明校验与防重放 | 同左 | 未接入 |
 
-**明确不在当前发布范围（见 `docs/SPEC.md` §12.3）**：独立 SAML 2.0 / CAS 子模块（按实际商业合同触发）、路径前缀型 issuer。
+DPoP 校验成功后仍签发 Bearer。完整的发送方约束不在上述能力范围内。上游 RP 和资源中间件是独立模块或包，可分别运行[联合登录测试](../internal/providercheck/m3_upstream_test.go)与[资源服务测试](../resource/resource_test.go)。
 
-## 3. 模块与依赖评审
+## 3. 模块与依赖
 
-| 模块路径 | Go 版本 | 直接外部依赖 | 评审结论 |
-|---|---|---|---|
-| `github.com/apus-run/authxly`（根模块，含 `resource/`、`providertest/`、`storage/memory/`） | `1.25.0` | **无（仅标准库）** | 通过 `go list -m all` 零依赖门禁；冻结接口无破坏性变更 |
-| `storage/db` | `1.27` | `gala/components/db`、`gorm`、`gorm/sqlite` | 复用 Gala DB 基础设施，覆盖 Postgres/MySQL/SQLite |
-| `storage/rdb` | `1.27` | `gala/components/rdb`、`miniredis`（测试） | 复用 Gala Redis 基础设施，Lua 原子租约提交 |
-| `contrib/authnly` | `1.27.5` | `authnly` | 宿主会话适配，不污染根包 |
-| `contrib/authzly` | `1.27.5` | `authzly` | 宿主策略适配，区分拒绝与故障，不污染根包 |
-| `contrib/oidcclient` | `1.27.5` | `go-oidc/v3`、`oauth2` | 上游 OIDC RP 适配器与 `(Issuer, Subject)` 显式绑定 |
-| `contrib/fosite` | `1.27.5` | `ory/fosite`、`go-jose/v4` 等 | OAuth2/OIDC 与独立机器授权，具体扩展见 §2 |
-| `contrib/zitadel` | `1.26.0` | `zitadel/oidc/v3`、`go-jose/v4` | 双引擎对照与 ZITADEL OP 适配 |
-| `examples` | `1.27.5` | 本地 `replace` 消费模块 | 仅作示例，不对外发布 tag |
-| `internal/providercheck` | `1.27.5` | 本地 `replace` 跨引擎测试模块 | 仅用于仓库内跨引擎回归验证，不对外导出 |
+下列版本取自各模块的 `go.mod`，表示 Go 工具链要求。模块自身的发布版本见 §5.3。
 
-## 4. 部署、迁移与回退要点
+| 模块 | Go | 主要依赖或限制 |
+|---|---|---|
+| [根模块](../go.mod) | 1.25.0 | 仅标准库，包含 `resource`、`providertest`、`storage/memory` |
+| [storage/db](../storage/db/go.mod) | 1.27 | Gala DB 与 GORM。自动化使用 SQLite 和可选 PostgreSQL |
+| [storage/rdb](../storage/rdb/go.mod) | 1.27 | Gala Redis，测试使用 miniredis |
+| [contrib/authnly](../contrib/authnly/go.mod)、[contrib/authzly](../contrib/authzly/go.mod) | 1.27.5 | 分别对接宿主会话与授权策略 |
+| [contrib/oidcclient](../contrib/oidcclient/go.mod) | 1.27.5 | go-oidc 和 oauth2 |
+| [contrib/fosite](../contrib/fosite/go.mod) | 1.27.5 | Ory Fosite 与 go-jose，测试还使用存储和宿主适配相关依赖 |
+| [contrib/zitadel](../contrib/zitadel/go.mod) | 1.26.0 | ZITADEL OIDC 与 go-jose |
+| [examples](../examples/go.mod)、[internal/providercheck](../internal/providercheck/go.mod) | 1.27.5 | 仓库内示例和跨引擎测试，使用本地替换，不单独发布 |
 
-1. **存储后端**：生产环境严禁使用 `storage/memory`，使用 `storage/db` 或 `storage/rdb`，按 `authxly.Namespace(authxly.Namespace(rawStore, issuer), tenantID)` 做不可变分区，并在最底层包裹 `authxly.ProtectStore(rawStore, key32)`。
-2. **探针与后台任务**：就绪探针挂载 `authxly.ReadyHandler`；后台以受控并发调度 `ledger.Cleanup`、`ledger.DrainEvents` / `ledger.DeliverEvents`、`ledger.RetryLogouts` 与 `ledger.DeliverLogoutJobs`。
-3. **三阶段密钥轮换**：预发布新公钥 → 切换签名私钥 → 等待最长 Token TTL + 时钟偏差 + JWKS 缓存期后退役旧公钥。
-4. **安全回退**：回退时必须保留撤销屏障（`f/<ref>`、`g/<k>` 的 `Revoked` 标记）与仍在验证窗口内的公钥，严禁通过恢复旧数据库快照复活已撤销授权或已消费授权码。
+## 4. 部署与回退检查
 
-## 5. 发版前复跑与多模块打 Tag 清单
+- 在目标环境验证实际数据库、隔离级别、Redis 拓扑和故障切换。仓库测试未覆盖真实 MySQL、Redis 哨兵或集群切换。
+- 上线前检查存储迁移、命名空间、签名密钥与宿主会话引用的可用性。切换引擎或恢复备份时保留撤权状态和验证旧令牌所需的公钥。详见[存储契约](SPEC.md#6-事务与存储)与[事件和恢复](SPEC.md#10-事件与恢复)。
+- 真实浏览器跨域行为、代理配置、RP 本地退出和外部协议认证需单独验收。表中的测试通过不代表已取得认证。
+
+## 5. 复跑与发布
 
 ### 5.1 自动化验收复跑
+
+从仓库根目录执行。普通 `go test ./...` 只遍历当前 Go 模块。[verify.sh](../verify.sh) 关闭工作区，检查根模块依赖并逐模块运行只读 `go vet` 和竞态测试。全量运行需备齐对应 Go 工具链和依赖，SQLite 测试需要 CGO 与 C 编译器。
+
 ```sh
-# 1. 全量 10 个模块静态检查与竞态测试（宿主机 Go 1.27.5）
+./verify.sh --root-only
 ./verify.sh
-
-# 2. 若本机已安装 PostgreSQL，补充运行 PG 事务与连接池测试
 AUTHXLY_PG=1 ./verify.sh
+(cd contrib/fosite && GOWORK=off go test -mod=readonly -tags standalone -race -count=1 ./...)
+```
 
-# 3. 安全防线消融验证（须为 13 killed, 0 survived, 0 errors）
-python3 scripts/ablation.py
+带 `AUTHXLY_PG=1` 的命令包含全量检查。[临时主备脚本](../contrib/fosite/run.sh)要求以普通用户运行，PATH 中有 `initdb`、`pg_ctl`、`psql`、`pg_basebackup` 和 `openssl`，本地端口 55439、55440 空闲。默认运行跳过需要临时 PostgreSQL 的用例。
+
+[消融脚本](../scripts/ablation.py)独立于上述流程。`python3 scripts/ablation.py --list` 列出当前用例，`python3 scripts/ablation.py` 在临时副本逐项复跑。它只针对根包和 `resource` 的指定断言，不覆盖完整引擎或外部部署。检查失败时需区分断言失败与构建错误。
+
+核对根模块的[公开 API 快照](../PUBLIC-API.txt)时，在仓库根目录运行以下命令。只比较输出，不覆盖已提交文件。
+
+```sh
+{
+  GOWORK=off go doc -all .
+  for pkg in ./resource ./providertest ./storage/memory; do
+    printf '\n=== %s ===\n' "$pkg"
+    GOWORK=off go doc -all "$pkg"
+  done
+} | diff -u PUBLIC-API.txt -
 ```
 
 ### 5.2 子模块发布与验证
 
-1. `storage/db`、`storage/rdb` 和 `contrib/` 下五个模块对外发布。它们的 `go.mod` 引用根模块的正式版本，Fosite 测试另依赖 `storage/db`。发布模块禁止本地 `replace` 和占位依赖。仅 `examples` 与 `internal/providercheck` 保留本地替换，验证当前工作树内的组合。
-2. 在已运行 `./verify.sh` 的机器上执行 `python3 scripts/check_consumer.py`。脚本用临时文件代理打包每个子模块，在仓库外独立加载并编译，执行 Fosite 机器授权示例。消费项目不使用 `replace`，依赖来自本机 Go 下载缓存。临时预览版本不会上传，也不代表远端已发布。
-3. 对外发版先发布根模块，再发布存储模块，最后发布依赖它们的适配器。子模块标签使用完整目录前缀，例如 `contrib/fosite/vX.Y.Z`。更新依赖时在对应模块目录用 `GOWORK=off go get 模块路径@已发布版本或提交` 并执行 `go mod tidy`，由 Go 生成版本和校验和。
-4. 发布后更新 §5.3 中对应模块的版本、提交和验收结果，同步 [README 安装示例](../README.md#安装与能力范围)与使用该模块的仓库内项目。脚本直接读取表中前两列。每个子模块保留一行，缺失或重复时检查失败。
-5. 运行 `GOPROXY=direct python3 scripts/check_consumer.py --released` 验证全部子模块。只验证 Fosite 时追加 `contrib/fosite`。需要复查特定历史版本时，改用 `--version vX.Y.Z contrib/fosite`。不传版本选项时仅预演本地源码。
+1. 对外模块只能依赖可解析的版本，不能依赖本地 `replace` 或占位版本。若多个模块同时变更，按根模块、存储模块、适配器的依赖顺序逐个执行验证和发布。
+2. 运行全量验证以准备依赖缓存。执行 `python3 scripts/check_consumer.py`，在临时文件代理中预演本地子模块。临时版本不会上传。
+3. 验证通过后发布对应模块的标签。子模块标签带完整目录前缀，例如 `contrib/fosite/vX.Y.Z`。同步 §5.3、[README 安装命令](../README.md#安装与能力范围)和本地示例、测试的依赖声明。[`check_consumer.py`](../scripts/check_consumer.py) 从表格前两列读取目录和版本，每个子模块只保留一行。缺少或重复版本时检查失败。
+4. 执行 `GOPROXY=direct python3 scripts/check_consumer.py --released`。只验收单个模块时追加目录名，例如 `contrib/fosite`。复查历史版本时用 `--version vX.Y.Z contrib/fosite` 替代 `--released`。
 
 ### 5.3 正式版本安装验收
 
-2026-12-29 在 macOS arm64 完成。每个模块使用单独的空 Go 项目，关闭工作区，不复制仓库的 `go.mod`、`go.sum` 或本地替换。使用 `GOPROXY=direct` 从 Git 源解析版本，允许 Go 复用已下载的依赖。下表不保证第三方模块代理的同步时间。
+2026-12-29，macOS arm64。每个模块使用单独的空 Go 项目，关闭工作区，不复制仓库的 `go.mod`、`go.sum` 或本地替换。使用 `GOPROXY=direct`，允许 Go 复用下载缓存。结果不代表第三方模块代理已同步。
 
 | 模块 | 正式版本 | 标签对应提交 | 外部项目结果 |
 |---|---|---|---|
@@ -118,5 +132,3 @@ python3 scripts/ablation.py
 **Fosite 补丁验收**　与此前的 `contrib/fosite/v0.1.0` 相比，独立项目选中的 378 个模块中，只有 Fosite 自身和 `gorm.io/driver/mysql` 的版本变化。该驱动从 `v1.6.0` 升到 `v1.6.1`，`go mod verify` 通过。根模块和其他六个子模块未重新发布。
 
 **已知警告**　Go 在安装 Fosite 时提示 `github.com/dgraph-io/ristretto v1.0.0` 已撤回。`go mod why -m github.com/dgraph-io/ristretto` 显示该依赖由 `github.com/ory/fosite v0.49.0` 引入。[上游撤回说明](https://github.com/dgraph-io/ristretto/blob/v1.0.1/go.mod)指出版本兼容性问题，`v1.0.1` 也已撤回。本次保留上游依赖选择，未给消费方添加 `replace`。升级时需复验 Fosite 的兼容性。
-
-**其他验证**　根模块验证和全量 `AUTHXLY_PG=1 ./verify.sh` 通过，包括静态检查、竞态检测、双引擎流程和 PostgreSQL 主备测试。Fosite 的 `standalone` 模式也通过。四项定向消融在隔离的 Go overlay 中复现了错误的 DPoP 声明、漏注册机器授权、提交结果未知时误报 400，以及撤销时重复访问目录，对应测试均失败，原实现通过。
