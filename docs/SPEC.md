@@ -159,7 +159,7 @@ Fosite 的令牌、设备授权和 PAR 入口只读取不超过 16 KiB 的 `appl
 | 强制要求的证明缺失、证明非法或重放 | 400 `invalid_dpop_proof` |
 | 机器授权依赖故障或令牌提交结果未知 | 503 `temporarily_unavailable`，不返回凭据 |
 
-**浏览器流程的依赖故障**　授权入口的登录、会话或策略服务故障时，向已验证的 HTTPS 回调地址返回原 `state` 和协议错误，不签发授权码。Fosite 使用 `temporarily_unavailable`，包括静默授权签发前的策略复查。ZITADEL 使用 `server_error`。登录服务故障时，登录恢复、退出页和退出确认返回 503。ZITADEL 的登录和同意页面由宿主处理，宿主须区分拒绝与服务故障，避免向客户端输出原始错误。
+**浏览器流程的依赖故障**　授权入口的登录、会话或策略服务故障时，向已验证的 HTTPS 回调地址返回原 `state` 和协议错误，不签发授权码。Fosite 使用 `temporarily_unavailable`，包括静默授权签发前的策略复查。ZITADEL 使用 `server_error`。登录查询失败时，登录恢复返回 503。退出流程见 §9。ZITADEL 的登录和同意页面由宿主处理，宿主须区分拒绝与服务故障，避免向客户端输出原始错误。
 
 授权码兑换时，宿主提供的 `AuthenticateClient`、会话检查、策略或签名密钥读取发生服务故障均返回 503，不交付令牌。ZITADEL 适配器在 `Publish` 前读取签名密钥，仅在本次请求复用。上述提交前故障恢复后，仍有效的原授权码可继续兑换。ZITADEL 在提交后清理确认记录失败会返回 500，不交付令牌，授权码已经消费。原生签名和网络交付也可能在提交后失败，不能仅凭 HTTP 状态判断授权码是否已消费。
 
@@ -176,7 +176,9 @@ Fosite 在发布授权码兑换结果前构建响应，事务成功后才写给�
 | `RevokeSubject`、`SetSubjectEnabled` | 更新主体版本，使旧绑定失效。重新启用不会恢复旧凭据 |
 | `RevokeSession` | 阻断指定会话并登记退出工作。宿主负责实际结束会话，离线刷新例外见 §5.2 |
 
-[RP 发起的退出](../internal/ssohttp/ssohttp.go)先展示确认页。提交确认或取消时核对 Origin、浏览器、会话、交互 ID 和 CSRF。只允许登记过的 HTTPS 退出回调。取消只消费确认记录。确认先在事务内阻断会话，再调用宿主 `EndSession`。宿主失败时返回 503，阻断状态和待办保留。重试必须幂等，且只作用于原 `SessionRef`。
+[RP 发起的退出](../internal/ssohttp/ssohttp.go)先查询宿主会话。未登录时，GET 返回 200，提交确认返回 403。若 `Login.Current` 报告服务故障，GET 和 POST 都返回 503，不重定向、不调用 `EndSession`，也不消费已有确认。服务恢复后仍可提交有效的原确认。
+
+已登录时展示确认页。提交确认或取消时核对 Origin、浏览器、会话、交互 ID 和 CSRF。只允许登记过的 HTTPS 退出回调。取消只消费确认记录。确认先在事务内阻断会话，再调用宿主 `EndSession`。若 `EndSession` 失败，返回 503，阻断状态和待办保留。此时确认已消费，宿主用 `RetryLogout` 或 `RetryLogouts` 重试，不能重复提交表单。结束会话操作必须幂等，且只作用于原 `SessionRef`。
 
 Fosite 的[后通道退出](../contrib/fosite/logout.go)由宿主驱动投递。发现文档仅在启用 `EndSession` 且存在静态登记的后通道地址时公布支持。投递时先查 Ledger 中的地址，再回退静态配置。RP 负责验签、校验声明、去重和清除本地会话。`ValidateLogoutTokenClaims` 只检查声明。中央退出不能保证立即清除所有 RP 的本地 Cookie。
 

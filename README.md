@@ -8,7 +8,7 @@ Authxly 是可嵌入 Go 应用的 OAuth 2.0、OpenID Connect 和 SSO 协议库�
 
 ```sh
 # 保护业务 API，或只使用协议核心
-go get github.com/apus-run/authxly@v0.1.1
+go get github.com/apus-run/authxly@v0.1.2
 
 # 按需安装提供方或上游 OIDC 客户端
 go get github.com/apus-run/authxly/contrib/fosite@v0.1.1

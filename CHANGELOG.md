@@ -2,6 +2,10 @@
 
 All notable changes to `authxly` are documented in this file.
 
+## [0.1.2] - 2026-12-29
+
+- Return HTTP 503 on logout when the host login lookup fails. Preserve pending confirmations and skip session termination until the lookup succeeds.
+
 ## Public submodules v0.1.0 - 2026-12-29
 
 - Added `fosite.NewService` for client credentials without browser callbacks, redirects or signing keys.
