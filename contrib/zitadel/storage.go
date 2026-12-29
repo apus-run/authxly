@@ -322,7 +322,7 @@ func (s *Storage) SaveAuthCode(c context.Context, id, code string) error {
 	}
 	ok, e := s.db.Approve(c, hash(code), a.(*request).Identity.SessionRef, b, hash(id))
 	if e != nil {
-		return e
+		return dependencyError(c, e)
 	}
 	if !ok {
 		return ax.ErrDenied
@@ -331,7 +331,11 @@ func (s *Storage) SaveAuthCode(c context.Context, id, code string) error {
 	return nil
 }
 func (s *Storage) DeleteAuthRequest(c context.Context, id string) error {
-	return s.db.Store.Delete(c, "confirmed/"+hash(id))
+	// The OP calls this after Publish. A failed cleanup cannot undo issuance.
+	if err := s.db.Store.Delete(c, "confirmed/"+hash(id)); err != nil {
+		return oidc.ErrServerError()
+	}
+	return nil
 }
 func (s *Storage) decode(c context.Context, ref string, b []byte, e error) (*request, error) {
 	if e != nil {

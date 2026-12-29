@@ -17,6 +17,15 @@ func loginUnavailable(err error) bool {
 	return err != nil && !errors.Is(err, ax.ErrDenied) && !errors.Is(err, http.ErrNoCookie)
 }
 
+// Only redirect errors for previously validated authorization requests.
+func (c Config) redirectAccessError(w http.ResponseWriter, r *http.Request, q url.Values, err error) {
+	code := "temporarily_unavailable"
+	if errors.Is(err, ax.ErrDenied) {
+		code = "access_denied"
+	}
+	ssohttp.RedirectError(w, r, q.Get("redirect_uri"), code, q.Get("state"), c.Issuer)
+}
+
 func interaction(mux *http.ServeMux, db ax.Ledger, h Dependencies, c Config) {
 	mux.HandleFunc("GET "+authorizePath, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -119,33 +128,11 @@ func interaction(mux *http.ServeMux, db ax.Ledger, h Dependencies, c Config) {
 		}
 		authenticated := err == nil && id.SatisfiesAuth("", force, maxAge, time.Now())
 
-		if none {
-			if !authenticated {
+		if !authenticated {
+			if none {
 				ssohttp.RedirectError(w, r, q.Get("redirect_uri"), "login_required", q.Get("state"), c.Issuer)
 				return
 			}
-			if err := h.Bound(r.Context(), id.SessionRef, ax.Access{Subject: id.Subject, ClientID: ar.GetClient().GetID(), Audience: c.Audience, Scopes: ar.GetRequestedScopes()}); err != nil {
-				if errors.Is(err, ax.ErrDenied) {
-					ssohttp.RedirectError(w, r, q.Get("redirect_uri"), "access_denied", q.Get("state"), c.Issuer)
-					return
-				}
-				ssohttp.RedirectError(w, r, q.Get("redirect_uri"), "temporarily_unavailable", q.Get("state"), c.Issuer)
-				return
-			}
-			remembered, err := c.hasRememberedConsent(r.Context(), db, h, id.Subject, ar.GetClient().GetID(), ar.GetRequestedScopes())
-			if err != nil {
-				ssohttp.RedirectError(w, r, q.Get("redirect_uri"), "temporarily_unavailable", q.Get("state"), c.Issuer)
-				return
-			}
-			if remembered {
-				c.authorize(db, h, w, r, "", "", "", false, ar.GetRequestedAt(), id)
-				return
-			}
-			ssohttp.RedirectError(w, r, q.Get("redirect_uri"), "consent_required", q.Get("state"), c.Issuer)
-			return
-		}
-
-		if !authenticated {
 			if h.BeginLogin == nil {
 				w.WriteHeader(401)
 				return
@@ -161,11 +148,7 @@ func interaction(mux *http.ServeMux, db ax.Ledger, h Dependencies, c Config) {
 		}
 
 		if err := h.Bound(r.Context(), id.SessionRef, ax.Access{Subject: id.Subject, ClientID: ar.GetClient().GetID(), Audience: c.Audience, Scopes: ar.GetRequestedScopes()}); err != nil {
-			if errors.Is(err, ax.ErrDenied) {
-				ssohttp.RedirectError(w, r, q.Get("redirect_uri"), "access_denied", q.Get("state"), c.Issuer)
-				return
-			}
-			ssohttp.RedirectError(w, r, q.Get("redirect_uri"), "temporarily_unavailable", q.Get("state"), c.Issuer)
+			c.redirectAccessError(w, r, q, err)
 			return
 		}
 		if !promptConsent && h.Consents != nil {
@@ -178,6 +161,10 @@ func interaction(mux *http.ServeMux, db ax.Ledger, h Dependencies, c Config) {
 				c.authorize(db, h, w, r, "", "", "", false, ar.GetRequestedAt(), id)
 				return
 			}
+		}
+		if none {
+			ssohttp.RedirectError(w, r, q.Get("redirect_uri"), "consent_required", q.Get("state"), c.Issuer)
+			return
 		}
 		handle, csrf := random(), random()
 		err = db.BeginAccess(r.Context(), digest(handle), id.SessionRef, browserProof(c, id, csrf, browserHash), q.Encode(), ar.GetRequestedAt(), ax.Access{Subject: id.Subject, ClientID: q.Get("client_id"), Audience: c.Audience, Scopes: ar.GetRequestedScopes()}, q.Get("redirect_uri"))
@@ -240,11 +227,7 @@ func interaction(mux *http.ServeMux, db ax.Ledger, h Dependencies, c Config) {
 		}
 		access := ax.Access{Subject: id.Subject, ClientID: ar.GetClient().GetID(), Audience: c.Audience, Scopes: ar.GetRequestedScopes()}
 		if err := h.Bound(r.Context(), id.SessionRef, access); err != nil {
-			if errors.Is(err, ax.ErrDenied) {
-				ssohttp.RedirectError(w, r, origQ.Get("redirect_uri"), "access_denied", origQ.Get("state"), c.Issuer)
-				return
-			}
-			ssohttp.RedirectError(w, r, origQ.Get("redirect_uri"), "temporarily_unavailable", origQ.Get("state"), c.Issuer)
+			c.redirectAccessError(w, r, origQ, err)
 			return
 		}
 		_, promptConsent, _, _ := ssohttp.ParsePrompt(origQ.Get("prompt"))

@@ -47,10 +47,16 @@ func build(t *testing.T, name, issuer, secret string, deps ax.Dependencies, ds .
 		base := s.NewStorageWithClients(s.NewUserStore(issuer), map[string]*s.Client{"web": s.WebClient("web", secret, callback), "sign": s.WebClient("sign", "b-"+secret, callback)})
 		return buildZitadel(t, issuer, base, deps, ds...)
 	}
-	k, e := rsa.GenerateKey(rand.Reader, 2048)
-	check(t, e)
-
-	h, e := f.New(f.Config{Issuer: issuer, Audience: "api", Key: x509.MarshalPKCS1PrivateKey(k), Secret: oauth2.GenerateVerifier(), Clients: []f.Client{{ID: "sign", Redirect: callback, Secret: "b-" + secret, Scopes: []string{"openid", "profile"}}, {ID: "web", Redirect: callback, Secret: secret, Scopes: []string{"openid", "profile"}}}}, deps)
+	cfg := f.Config{Issuer: issuer, Audience: "api", Secret: oauth2.GenerateVerifier(), Clients: []f.Client{
+		{ID: "sign", Redirect: callback, Secret: "b-" + secret, Scopes: []string{"openid", "profile"}},
+		{ID: "web", Redirect: callback, Secret: secret, Scopes: []string{"openid", "profile"}},
+	}}
+	if deps.KeySet == nil {
+		key, err := rsa.GenerateKey(rand.Reader, 2048)
+		check(t, err)
+		cfg.Key = x509.MarshalPKCS1PrivateKey(key)
+	}
+	h, e := f.New(cfg, deps)
 	check(t, e)
 	if len(ds) > 0 {
 		wrapped, e := h.Decorate(ds...)
@@ -66,43 +72,73 @@ func buildZitadel(t *testing.T, issuer string, base op.Storage, deps ax.Dependen
 	rand.Read(cfg.CryptoKey[:])
 	var opts []op.Option
 	if len(ds) > 0 {
-		opts = append(opts, op.WithCustomKeysEndpoint(op.NewEndpoint("tenant/keys")), op.WithCustomTokenEndpoint(op.NewEndpoint("tenant/exchange")))
+		opts = append(opts,
+			op.WithCustomAuthEndpoint(op.NewEndpoint("login2")),
+			op.WithCustomKeysEndpoint(op.NewEndpoint("tenant/keys")),
+			op.WithCustomTokenEndpoint(op.NewEndpoint("tenant/exchange")),
+		)
 	}
 	p, e := op.NewProvider(cfg, store, op.StaticIssuer(issuer), opts...)
 	check(t, e)
 	l := op.NewIssuerInterceptor(p.IssuerFromRequest).HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == "GET" {
-			v, e := store.Inspect(r.Context(), r.URL.Query().Get("authRequestID"))
-			if e != nil {
-				http.Error(w, "login", 401)
-				return
+		w.Header().Set("Cache-Control", "no-store")
+		reject := func(err error, status int) {
+			if !errors.Is(err, ax.ErrDenied) {
+				status = http.StatusServiceUnavailable
 			}
-			w.Header().Set("Cache-Control", "no-store")
-			deps.Consent(w, r, v)
-			return
+			w.WriteHeader(status)
 		}
-		if r.Method == "POST" && r.Header.Get("Origin") == issuer && r.PostFormValue("decision") == "deny" {
-			dest, err := store.Deny(r.Context(), r.PostFormValue("id"), r.PostFormValue("csrf"))
+		showConsent := func(id string) {
+			v, err := store.Inspect(r.Context(), id)
 			if err != nil {
-				w.WriteHeader(403)
+				reject(err, 401)
 				return
 			}
-			http.Redirect(w, r, dest, 303)
+			deps.Consent(w, r, v)
+		}
+		if r.Method == "GET" {
+			id := r.URL.Query().Get("authRequestID")
+			if deps.BeginLogin != nil {
+				login, pending, err := store.InspectLogin(r.Context(), id)
+				if err != nil {
+					reject(err, 401)
+					return
+				}
+				if pending {
+					deps.BeginLogin(w, r, login)
+					return
+				}
+			}
+			showConsent(id)
 			return
 		}
 		if r.Method != "POST" || r.Header.Get("Origin") != issuer {
 			w.WriteHeader(403)
 			return
 		}
-		if err := store.Confirm(r.Context(), r.PostFormValue("id"), r.PostFormValue("csrf")); err != nil {
-			if errors.Is(err, ax.ErrDenied) {
-				w.WriteHeader(401)
-			} else {
-				w.WriteHeader(503)
+		id, csrf := r.PostFormValue("id"), r.PostFormValue("csrf")
+		if deps.BeginLogin != nil && r.PostFormValue("action") == "resume" {
+			if err := store.CompleteLogin(r.Context(), id); err != nil {
+				reject(err, 401)
+				return
 			}
+			showConsent(id)
 			return
 		}
-		http.Redirect(w, r, op.AuthCallbackURL(p)(r.Context(), r.PostFormValue("id")), 302)
+		if r.PostFormValue("decision") == "deny" {
+			dest, err := store.Deny(r.Context(), id, csrf)
+			if err != nil {
+				reject(err, 403)
+				return
+			}
+			http.Redirect(w, r, dest, 303)
+			return
+		}
+		if err := store.Confirm(r.Context(), id, csrf); err != nil {
+			reject(err, 401)
+			return
+		}
+		http.Redirect(w, r, op.AuthCallbackURL(p)(r.Context(), id), 302)
 	})
 	login := http.StripPrefix("/login", l)
 	var h http.Handler
@@ -191,9 +227,12 @@ func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue,
 		view, err = admin.SaveClient(t.Context(), ax.ClientView{ID: "web", Enabled: true, RedirectURIs: []string{callback}, Scopes: []string{"openid", "profile"}, Audiences: []string{"api"}})
 		check(t, err)
 	}
-	fault := &faultStore{Store: deps.Store}
+	var armed atomic.Bool
 	if mode == "rollback" {
-		deps.Store = fault
+		// Fail the final issuance event after the token and grant writes.
+		deps.Store = faultStore{deps.Store, func(key string) bool {
+			return strings.HasSuffix(key, "/issued") && armed.CompareAndSwap(true, false)
+		}}
 	}
 	srv := httptest.NewUnstartedServer(nil)
 	issuer := "https://" + srv.Listener.Addr().String()
@@ -353,8 +392,8 @@ func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue,
 			return
 		}
 		if mode == "rollback" {
-			fault.armed.Store(true)
-			if token, err := cfg.Exchange(ctx, q.Get("code"), oauth2.VerifierOption(v)); err == nil || token != nil || fault.armed.Load() || strings.Contains(err.Error(), "test write failure") {
+			armed.Store(true)
+			if token, err := cfg.Exchange(ctx, q.Get("code"), oauth2.VerifierOption(v)); err == nil || token != nil || armed.Load() || strings.Contains(err.Error(), string(unavailable)) {
 				t.Fatal("transaction failure not observed")
 			}
 		}
@@ -533,28 +572,4 @@ func (b bridge) Token(ctx context.Context, g grant) (*oauth2.Token, error) {
 		return nil, io.ErrUnexpectedEOF
 	}
 	return (&oauth2.Token{AccessToken: data.Access, TokenType: data.Kind}).WithExtra(map[string]any{"id_token": data.ID}), nil
-}
-
-// Fail the final issuance event, after the token and grant writes.
-type faultStore struct {
-	ax.Store
-	armed atomic.Bool
-}
-type faultTx struct {
-	ax.Tx
-	parent *faultStore
-}
-
-func (f *faultStore) BeginTx(c context.Context) (ax.Tx, error) {
-	tx, e := f.Store.BeginTx(c)
-	if e != nil {
-		return nil, e
-	}
-	return faultTx{tx, f}, nil
-}
-func (f faultTx) Set(c context.Context, k string, b []byte) error {
-	if strings.HasSuffix(k, "/issued") && f.parent.armed.CompareAndSwap(true, false) {
-		return errors.New("test write failure")
-	}
-	return f.Tx.Set(c, k, b)
 }

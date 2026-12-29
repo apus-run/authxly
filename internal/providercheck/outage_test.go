@@ -46,6 +46,38 @@ func (k failingKeys) SigningKey(ctx context.Context) (ax.SigningKey, error) {
 	return k.KeySet.SigningKey(ctx)
 }
 
+type faultStore struct {
+	ax.Store
+	fail func(key string) bool
+}
+
+func (s faultStore) Delete(ctx context.Context, key string) error {
+	if s.fail(key) {
+		return unavailable
+	}
+	return s.Store.Delete(ctx, key)
+}
+
+func (s faultStore) BeginTx(ctx context.Context) (ax.Tx, error) {
+	tx, err := s.Store.BeginTx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return faultTx{tx, s.fail}, nil
+}
+
+type faultTx struct {
+	ax.Tx
+	fail func(key string) bool
+}
+
+func (tx faultTx) Set(ctx context.Context, key string, value []byte) error {
+	if tx.fail(key) {
+		return unavailable
+	}
+	return tx.Tx.Set(ctx, key, value)
+}
+
 type failingOP struct {
 	op.Storage
 	fail func(string) bool
@@ -55,14 +87,25 @@ func (s failingOP) KeySet(ctx context.Context) ([]op.Key, error) {
 	if s.fail("jwks") {
 		return nil, unavailable
 	}
+	if s.fail("missing-public-key") {
+		return []op.Key{nil}, nil
+	}
 	return s.Storage.KeySet(ctx)
 }
+
+type emptySigningKey struct{ op.SigningKey }
+
+func (emptySigningKey) Key() any { return (*rsa.PrivateKey)(nil) }
 
 func (s failingOP) SigningKey(ctx context.Context) (op.SigningKey, error) {
 	if s.fail("sign") {
 		return nil, unavailable
 	}
-	return s.Storage.SigningKey(ctx)
+	key, err := s.Storage.SigningKey(ctx)
+	if s.fail("missing-signing-key") {
+		return emptySigningKey{key}, nil
+	}
+	return key, err
 }
 
 func TestDependencyOutages(t *testing.T) {
@@ -121,9 +164,14 @@ func outageProvider(t *testing.T, engine, issuer, secret string, fail func(strin
 		EndSession: func(context.Context, string) error { t.Fatal("unexpected logout"); return nil },
 	}
 	if engine == "zitadel" {
+		deps.Store = faultStore{deps.Store, func(key string) bool {
+			return strings.HasPrefix(key, "confirmed/") && fail("cleanup") ||
+				strings.HasSuffix(key, "/approved") && fail("grant")
+		}}
 		base := s.NewStorageWithClients(s.NewUserStore(issuer), map[string]*s.Client{"web": s.WebClient("web", secret, callback)})
 		return buildZitadel(t, issuer, failingOP{base, fail}, deps)
 	}
+	deps.Consents = ax.Ledger{Store: deps.Store}.ConsentStore()
 	priv, err := rsa.GenerateKey(rand.Reader, 2048)
 	check(t, err)
 	ks, err := ax.NewRotatingKeySet(ax.SigningKey{ID: "key", Algorithm: ax.AlgRS256, Signer: priv})
@@ -138,6 +186,10 @@ func testOutages(t *testing.T, engine string) {
 	var down string
 	var hit bool
 	fail := func(name string) bool {
+		if down == "policy-recheck" && name == "policy" {
+			down = "policy"
+			return false
+		}
 		if down != name {
 			return false
 		}
@@ -201,7 +253,7 @@ func testOutages(t *testing.T, engine string) {
 		t.Helper()
 		w := call(fault, r)
 		want := 503
-		if engine == "zitadel" && fault == "jwks" {
+		if engine == "zitadel" && (r.URL.String() == meta.JWKS || fault == "cleanup") {
 			want = 500
 		}
 		if target := r.URL.String(); target == meta.Token || target == meta.Inspect || target == meta.Revoke {
@@ -223,6 +275,8 @@ func testOutages(t *testing.T, engine string) {
 	serverError("jwks", get(meta.JWKS))
 	if engine == "fosite" {
 		serverError("jwks", get(discovery))
+	} else {
+		serverError("missing-public-key", get(meta.JWKS))
 	}
 	serverError("login", get(meta.Logout))
 	var logout ax.LogoutConfirmation
@@ -240,47 +294,77 @@ func testOutages(t *testing.T, engine string) {
 	state, verifier := oauth2.GenerateVerifier(), oauth2.GenerateVerifier()
 	authURL := cfg.AuthCodeURL(state, oauth2.SetAuthURLParam("nonce", oauth2.GenerateVerifier()), oauth2.S256ChallengeOption(verifier))
 	interactionFaults := []string{"login", "status", "policy"}
-	for _, fault := range interactionFaults {
-		w := call(fault, get(authURL))
+	checkCallback := func(fault, target string) {
+		t.Helper()
+		w := call(fault, get(target))
 		loc, err := w.Result().Location()
 		if err != nil || w.Code < 300 || w.Code >= 400 || loc.Scheme+"://"+loc.Host+loc.Path != callback || loc.Query().Get("state") != state ||
 			loc.Query().Has("code") || loc.Query().Get("error") != protocolError {
 			t.Errorf("authorize: %s returned HTTP %d without safe error callback", fault, w.Code)
 		}
 	}
-	w := call("", get(authURL))
-	approve := issuer + "/approve"
-	if engine == "zitadel" {
+	for _, fault := range interactionFaults {
+		checkCallback(fault, authURL)
+	}
+	issue := func(faults []string) string {
+		t.Helper()
+		w := call("", get(authURL))
+		approve := issuer + "/approve"
+		if engine == "zitadel" {
+			loc, err := w.Result().Location()
+			check(t, err)
+			approve = issuer + loc.Path
+			for _, fault := range faults {
+				serverError(fault, get(loc.String()))
+			}
+			w = call("", get(loc.String()))
+		}
+		var consent ax.Consent
+		check(t, json.Unmarshal(w.Body.Bytes(), &consent))
+		approval := url.Values{"id": {consent.ID}, "csrf": {consent.CSRF}}
+		for _, fault := range faults {
+			serverError(fault, post(approve, approval))
+			if engine == "zitadel" {
+				approval.Set("decision", "deny")
+				serverError(fault, post(approve, approval))
+				approval.Del("decision")
+			}
+		}
+		w = call("", post(approve, approval))
 		loc, err := w.Result().Location()
 		check(t, err)
-		approve = issuer + loc.Path
-		w = call("", get(loc.String()))
-	}
-	var consent ax.Consent
-	check(t, json.Unmarshal(w.Body.Bytes(), &consent))
-	approval := url.Values{"id": {consent.ID}, "csrf": {consent.CSRF}}
-	for _, fault := range interactionFaults {
-		serverError(fault, post(approve, approval))
-	}
-	w = call("", post(approve, approval))
-	loc, err := w.Result().Location()
-	check(t, err)
-	if engine == "zitadel" {
-		for _, fault := range interactionFaults {
-			serverError(fault, get(loc.String()))
+		if engine == "zitadel" {
+			for _, fault := range faults {
+				serverError(fault, get(loc.String()))
+			}
+			if len(faults) > 0 {
+				serverError("grant", get(loc.String()))
+			}
+			w = call("", get(loc.String()))
+			loc, err = w.Result().Location()
+			check(t, err)
 		}
-		w = call("", get(loc.String()))
-		loc, err = w.Result().Location()
-		check(t, err)
+		if loc.Query().Get("code") == "" || loc.Query().Get("state") != state {
+			t.Fatal("missing valid callback")
+		}
+		return loc.Query().Get("code")
 	}
-	if loc.Query().Get("code") == "" || loc.Query().Get("state") != state {
-		t.Fatal("missing valid callback")
-	}
-	code := loc.Query().Get("code")
+	code := issue(interactionFaults)
 	exchange := func() *http.Request {
 		r := post(meta.Token, url.Values{"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {callback}, "code_verifier": {verifier}})
 		r.SetBasicAuth("web", secret)
 		return r
+	}
+	if engine == "zitadel" {
+		// Cleanup runs after Publish, so use a fresh grant after this error.
+		serverError("cleanup", exchange())
+		if w := call("", exchange()); w.Code != 400 || !strings.Contains(w.Body.String(), "invalid_grant") {
+			t.Fatalf("code reused after cleanup failure: %d", w.Code)
+		}
+		code = issue(nil)
+		serverError("missing-signing-key", exchange())
+	} else {
+		checkCallback("policy-recheck", authURL+"&prompt=none")
 	}
 	denied := exchange()
 	denied.SetBasicAuth("web", "wrong")
@@ -290,7 +374,7 @@ func testOutages(t *testing.T, engine string) {
 	for _, fault := range []string{"client", "status", "policy", "sign"} {
 		serverError(fault, exchange())
 	}
-	w = call("", exchange())
+	w := call("", exchange())
 	var token struct {
 		Access string `json:"access_token"`
 	}

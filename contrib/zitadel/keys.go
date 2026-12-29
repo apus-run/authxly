@@ -114,6 +114,11 @@ func (s *Storage) KeySet(ctx context.Context) ([]op.Key, error) {
 	if err != nil {
 		return nil, oidc.ErrServerError()
 	}
+	for _, key := range keys {
+		if check.Nil(key) || check.Nil(key.Key()) {
+			return nil, oidc.ErrServerError()
+		}
+	}
 	return keys, nil
 }
 
@@ -122,7 +127,7 @@ func (s *Storage) SigningKey(ctx context.Context) (op.SigningKey, error) {
 		return state.signingKey, nil
 	}
 	key, err := s.Storage.SigningKey(ctx)
-	if err != nil || check.Nil(key) {
+	if err != nil || check.Nil(key) || check.Nil(key.Key()) {
 		return nil, oidc.ErrServerError()
 	}
 	return key, nil

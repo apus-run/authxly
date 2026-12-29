@@ -135,11 +135,13 @@ func (c Config) authorize(db ax.Ledger, h Dependencies, w http.ResponseWriter, r
 	}
 	access := ax.Access{Subject: id.Subject, ClientID: ar.GetClient().GetID(), Audience: c.Audience, Scopes: slices.Clone(ar.GetRequestedScopes())}
 	if err := h.Bound(ctx, id.SessionRef, access); err != nil {
-		if errors.Is(err, ax.ErrDenied) {
+		if pending == "" {
+			c.redirectAccessError(w, r, q, err)
+		} else if errors.Is(err, ax.ErrDenied) {
 			w.WriteHeader(403)
-			return
+		} else {
+			w.WriteHeader(503)
 		}
-		w.WriteHeader(503)
 		return
 	}
 	// The approve endpoint binds a single consent to this server-side request.

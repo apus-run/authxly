@@ -2,9 +2,6 @@ package providercheck_test
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -19,12 +16,8 @@ import (
 
 	n "github.com/apus-run/authnly/core"
 	ax "github.com/apus-run/authxly"
-	f "github.com/apus-run/authxly/contrib/fosite"
-	z "github.com/apus-run/authxly/contrib/zitadel"
 	"github.com/apus-run/authxly/storage/memory"
 	"github.com/coreos/go-oidc/v3/oidc"
-	s "github.com/zitadel/oidc/v3/example/server/storage"
-	"github.com/zitadel/oidc/v3/pkg/op"
 	"golang.org/x/oauth2"
 )
 
@@ -68,6 +61,7 @@ func runSSOM14(t *testing.T, engine string) {
 
 	var (
 		loginCalls     atomic.Int64
+		loginDown      atomic.Bool
 		consentCalls   atomic.Int64
 		endFailNext    atomic.Bool
 		endedRefs      sync.Map
@@ -86,6 +80,9 @@ func runSSOM14(t *testing.T, engine string) {
 	}
 
 	loginWrapper := ax.CurrentFunc(func(r *http.Request) (ax.Identity, error) {
+		if loginDown.Load() {
+			return ax.Identity{}, unavailable
+		}
 		id, err := h.login.Current(r)
 		if err != nil {
 			return ax.Identity{}, err
@@ -132,76 +129,7 @@ func runSSOM14(t *testing.T, engine string) {
 	issuer := "https://" + srv.Listener.Addr().String()
 	secret := oauth2.GenerateVerifier()
 
-	var handler http.Handler
-	if engine == "zitadel" {
-		base := s.NewStorageWithClients(s.NewUserStore(issuer), map[string]*s.Client{
-			"web":  s.WebClient("web", secret, callback),
-			"sign": s.WebClient("sign", "b-"+secret, callback),
-		})
-		zStore, err := z.NewStorage(base, deps, "api")
-		check(t, err)
-		cfg := &op.Config{CodeMethodS256: true, CryptoKeyId: "test"}
-		_, _ = rand.Read(cfg.CryptoKey[:])
-		p, err := op.NewProvider(cfg, zStore, op.StaticIssuer(issuer))
-		check(t, err)
-		l := op.NewIssuerInterceptor(p.IssuerFromRequest).HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method == http.MethodGet {
-				id := r.URL.Query().Get("authRequestID")
-				if lr, needLogin, err := zStore.InspectLogin(r.Context(), id); err == nil && needLogin {
-					deps.BeginLogin(w, r, lr)
-					return
-				}
-				v, err := zStore.Inspect(r.Context(), id)
-				if err != nil {
-					http.Error(w, "login", http.StatusUnauthorized)
-					return
-				}
-				w.Header().Set("Cache-Control", "no-store")
-				deps.Consent(w, r, v)
-				return
-			}
-			if r.Method == http.MethodPost && r.Header.Get("Origin") == issuer && r.PostFormValue("action") == "resume" {
-				id := r.PostFormValue("id")
-				if err := zStore.CompleteLogin(r.Context(), id); err != nil {
-					w.WriteHeader(http.StatusUnauthorized)
-					return
-				}
-				v, err := zStore.Inspect(r.Context(), id)
-				if err != nil {
-					w.WriteHeader(http.StatusUnauthorized)
-					return
-				}
-				w.Header().Set("Cache-Control", "no-store")
-				deps.Consent(w, r, v)
-				return
-			}
-			if r.Method != http.MethodPost || r.Header.Get("Origin") != issuer || zStore.Confirm(r.Context(), r.PostFormValue("id"), r.PostFormValue("csrf")) != nil {
-				http.Error(w, "login", http.StatusForbidden)
-				return
-			}
-			http.Redirect(w, r, op.AuthCallbackURL(p)(r.Context(), r.PostFormValue("id")), http.StatusFound)
-		})
-		zh, err := z.New(p, http.StripPrefix("/login", l))
-		check(t, err)
-		handler = zStore.Browser(zh)
-	} else {
-		k, err := rsa.GenerateKey(rand.Reader, 2048)
-		check(t, err)
-		fh, err := f.New(f.Config{
-			Issuer:   issuer,
-			Audience: "api",
-			Key:      x509.MarshalPKCS1PrivateKey(k),
-			Secret:   oauth2.GenerateVerifier(),
-			Clients: []f.Client{
-				{ID: "web", Redirect: callback, Secret: secret, Scopes: []string{"openid", "profile"}},
-				{ID: "sign", Redirect: callback, Secret: "b-" + secret, Scopes: []string{"openid", "profile"}},
-			},
-		}, deps)
-		check(t, err)
-		handler = fh
-	}
-
-	srv.Config.Handler = handler
+	srv.Config.Handler = build(t, engine, issuer, secret, deps)
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
 
@@ -372,6 +300,14 @@ func runSSOM14(t *testing.T, engine string) {
 	sess1, ref1 := issueSession()
 	setOPCookie(b1, sess1)
 
+	// A login lookup outage must not consume the pending interaction.
+	loginDown.Store(true)
+	failed := resumeLogin(b1, lrA.InteractionID, lpA)
+	failed.Body.Close()
+	if failed.StatusCode != 503 || failed.Header.Get("Location") != "" {
+		t.Fatalf("login outage on resume: %d", failed.StatusCode)
+	}
+	loginDown.Store(false)
 	resConsentA := resumeLogin(b1, lrA.InteractionID, lpA)
 	var consentA ax.Consent
 	check(t, json.NewDecoder(resConsentA.Body).Decode(&consentA))

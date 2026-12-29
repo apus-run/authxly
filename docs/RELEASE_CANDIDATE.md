@@ -18,7 +18,7 @@
 | A08 | 未登记回调与重复参数 | [TestClientBoundary](../contrib/fosite/provider_test.go) 拒绝其他回调。[TestMemoryFlow](../contrib/fosite/flow_test.go) 检查重复回调返回 400 且无 Location |
 | A09 | 确认前变更客户端版本 | [TestCompare](../internal/providercheck/compare_test.go) 的 `revision` 在双引擎展示同意页后仅更新客户端版本。旧请求被拒绝，无重定向、无授权通知。新请求只签发一次授权并完成换码、验签和 UserInfo 校验 |
 | A10 | 策略拒绝与部分范围 | [TestPolicyAllowAndDeny](../contrib/authzly/adapter_test.go) 覆盖范围、受众和依赖错误。[TestCompare](../internal/providercheck/compare_test.go) 的 `policy-before` 检查兑换前撤权 |
-| A11 | 依赖不可用 | [TestDependencyOutages](../internal/providercheck/outage_test.go) 在双引擎的授权、确认、换码、UserInfo、内省、撤销、退出及 JWKS 路径注入故障，检查错误响应脱敏、无凭据交付、恢复后原授权码可兑换且失败的撤销不影响令牌。[刷新测试](../internal/providercheck/hardening_review_test.go) 另验 Fosite 原刷新令牌可用 |
+| A11 | 依赖不可用 | [TestDependencyOutages](../internal/providercheck/outage_test.go) 在双引擎的授权、确认、换码、UserInfo、内省、撤销、退出及 JWKS 路径注入故障，验证脱敏和不交付凭据，区分提交前取钥失败与提交后清理失败。[TestSSOM14](../internal/providercheck/sso_test.go) 验证登录服务恢复后可继续原交互。[刷新测试](../internal/providercheck/hardening_review_test.go) 另验 Fosite 原刷新令牌可用 |
 | A12 | 同码并发和重用 | [TestCompare](../internal/providercheck/compare_test.go) 的 `concurrent` 只允许一次成功。[TestFlow](../contrib/fosite/flow_test.go) 用 PostgreSQL 双进程检查重用撤权 |
 | A13 | 事务回滚与提交结果未知 | [TestUpdateCommitUnknownAndUpdateOnce](../store_test.go) 检查回执。[TestServiceUnknownCommit](../contrib/fosite/service_test.go) 检查只提交一次、503 和无凭据 |
 | A14 | 签发期间撤权 | PostgreSQL [TestFlow](../contrib/fosite/flow_test.go) 在写提交前设置会话阻断。[TestRevokeAcrossPools](../contrib/fosite/revoke_pg_test.go) 检查跨连接池可见性 |
@@ -88,6 +88,8 @@ DPoP 校验成功后仍签发 Bearer。完整的发送方约束不在上述能�
 AUTHXLY_PG=1 ./verify.sh
 (cd contrib/fosite && GOWORK=off go test -mod=readonly -tags standalone -race -count=1 ./...)
 ```
+
+[双引擎测试](../internal/providercheck/go.mod)通过本地替换组合当前源码。A11 的退出故障处理依赖根模块中的 [LogoutService](../internal/ssohttp/ssohttp.go)。§5.3 的正式根模块在登录查询失败时，退出页仍返回 200，退出确认返回 403。下次发布需先更新根模块，再更新两个适配器的依赖并在独立项目中复验 503。
 
 带 `AUTHXLY_PG=1` 的命令包含全量检查。[临时主备脚本](../contrib/fosite/run.sh)要求以普通用户运行，PATH 中有 `initdb`、`pg_ctl`、`psql`、`pg_basebackup` 和 `openssl`，本地端口 55439、55440 空闲。默认运行跳过需要临时 PostgreSQL 的用例。
 

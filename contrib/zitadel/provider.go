@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-
 	"net/http"
 	"strings"
 
@@ -36,8 +35,9 @@ func New(p op.OpenIDProvider, login http.Handler) (*Provider, error) {
 		return nil, errors.New("zitadel: provider and login required")
 	}
 	routes := ax.Routes{Authorize: p.AuthorizationEndpoint().Relative(), Token: p.TokenEndpoint().Relative(), UserInfo: p.UserinfoEndpoint().Relative(), Discovery: oidc.DiscoveryEndpoint, JWKS: p.KeysEndpoint().Relative()}
+	loginPath := func(path string) bool { return path == "/login" || strings.HasPrefix(path, "/login/") }
 	for _, v := range []string{routes.Authorize, routes.Token, routes.UserInfo, routes.JWKS} {
-		if v == "" || v == "/login" || strings.HasPrefix(v, "/login/") {
+		if v == "" || loginPath(v) {
 			return nil, errors.New("zitadel: missing endpoint or login route conflict")
 		}
 	}
@@ -52,7 +52,7 @@ func New(p op.OpenIDProvider, login http.Handler) (*Provider, error) {
 		callback := routes.Authorize + "/callback"
 		seen := map[string]bool{routes.Authorize: true, routes.Token: true, routes.Discovery: true, routes.JWKS: true, routes.UserInfo: true}
 		for _, v := range []string{callback, ip, rp, ep} {
-			if v == "" || v == "/" || seen[v] || strings.HasPrefix(v, "/login") || strings.ContainsAny(v, "{} ?#%") || strings.HasSuffix(v, "/") {
+			if v == "" || v == "/" || seen[v] || loginPath(v) || strings.ContainsAny(v, "{} ?#%") || strings.HasSuffix(v, "/") {
 				return nil, errors.New("zitadel: invalid optional service route")
 			}
 			seen[v] = true
@@ -113,13 +113,11 @@ func New(p op.OpenIDProvider, login http.Handler) (*Provider, error) {
 					if err != nil || client == nil || client.AuthMethod() != oidc.AuthMethodBasic {
 						return ax.ErrDenied
 					}
-					if e := st.AuthorizeClientIDSecret(c, id, secret); e != nil {
-						if errors.Is(e, oidc.ErrServerError()) {
-							return e
-						}
+					err = st.AuthorizeClientIDSecret(c, id, secret)
+					if err != nil && !errors.Is(err, oidc.ErrServerError()) {
 						return ax.ErrDenied
 					}
-					return nil
+					return err
 				},
 				Resolve: func(raw string) (string, string) {
 					plain, e := p.Crypto().Decrypt(raw)
@@ -160,46 +158,48 @@ func NewDecorated(p op.OpenIDProvider, login http.Handler, ds ...ax.Decorator) (
 
 type dependencyKey struct{}
 
-type endpointState struct {
-	unavailable bool
-	signingKey  op.SigningKey
-}
-
-func endpoint(ctx context.Context) *endpointState {
-	state, _ := ctx.Value(dependencyKey{}).(*endpointState)
-	return state
-}
-
 type endpointResponse struct {
 	http.ResponseWriter
-	endpointState
+	failure    int
+	signingKey op.SigningKey
+}
+
+func endpoint(ctx context.Context) *endpointResponse {
+	out, _ := ctx.Value(dependencyKey{}).(*endpointResponse)
+	return out
 }
 
 func (w *endpointResponse) WriteHeader(status int) {
-	if !w.unavailable {
-		w.ResponseWriter.WriteHeader(status)
+	if w.failure != 0 {
+		return
 	}
+	// Native errors after Publish may include signer or storage details.
+	if status >= 500 {
+		w.failure = status
+		return
+	}
+	w.ResponseWriter.WriteHeader(status)
 }
 
 func (w *endpointResponse) Write(b []byte) (int, error) {
-	if w.unavailable {
+	if w.failure != 0 {
 		return len(b), nil
 	}
 	return w.ResponseWriter.Write(b)
 }
 
-// Only suppress the native response when our storage explicitly reported a
-// dependency failure. Ordinary protocol errors pass through without buffering.
+// Preserve ordinary protocol responses without buffering. Only explicit
+// dependency failures override the native status with 503.
 func withDependencyErrors(next http.Handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		out := &endpointResponse{ResponseWriter: w}
-		next.ServeHTTP(out, r.WithContext(context.WithValue(r.Context(), dependencyKey{}, &out.endpointState)))
-		if out.unavailable {
+		next.ServeHTTP(out, r.WithContext(context.WithValue(r.Context(), dependencyKey{}, out)))
+		if out.failure != 0 {
 			w.Header().Del("Location")
 			w.Header().Del("Content-Length")
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("Cache-Control", "no-store")
-			w.WriteHeader(http.StatusServiceUnavailable)
+			w.WriteHeader(out.failure)
 			_ = json.NewEncoder(w).Encode(oidc.ErrServerError())
 		}
 	}
@@ -210,7 +210,7 @@ func dependencyError(ctx context.Context, err error) error {
 		return ax.ErrDenied
 	}
 	if state := endpoint(ctx); state != nil {
-		state.unavailable = true
+		state.failure = http.StatusServiceUnavailable
 	}
 	return oidc.ErrServerError()
 }
