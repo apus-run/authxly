@@ -60,6 +60,7 @@ const (
 	EventGrantRevoked            = "grant.revoked"
 	EventSessionLogoutPending    = "session.logout_pending"
 	EventSessionEnded            = "session.ended"
+	EventClientGrantsRevoked     = "client.grants_revoked"
 	EventClientDisabled          = "client.disabled"
 	EventServiceTokenIssued      = "service_token.issued"
 	EventRefreshIssued           = "refresh_token.issued"
@@ -263,6 +264,7 @@ type AccessToken struct {
 	Grant
 	Scopes  []string
 	Expires time.Time
+	Act     *Actor
 }
     AccessToken preserves the grant ceiling separately from effective scopes.
 
@@ -276,6 +278,13 @@ type Activation struct {
 	Offline, OfflineSurvivesLogout bool
 }
     Activation fixes the grant lifetime once, when a code is first redeemed.
+
+type Actor struct {
+	Subject  SubjectID `json:"sub"`
+	ClientID ClientID  `json:"client_id,omitempty"`
+	Act      *Actor    `json:"act,omitempty"`
+}
+    Actor describes delegation for introspection. Older entries are audit data.
 
 type Admin struct {
 	// Has unexported fields.
@@ -316,6 +325,10 @@ func (a *Admin) Requeue(ctx context.Context, id string) error
 
 func (a *Admin) RetryLogout(ctx context.Context, ref SessionRef, end EndSession) error
 
+func (a *Admin) RevokeClientGrants(ctx context.Context, id ClientID) error
+    RevokeClientGrants permanently invalidates a local client's credentials and
+    pending authorizations without scanning the grant index.
+
 func (a *Admin) RevokeFamily(ctx context.Context, id FamilyID) error
 
 func (a *Admin) RevokeGrant(ctx context.Context, id GrantID) error
@@ -334,6 +347,10 @@ func (a *Admin) SaveClient(ctx context.Context, c Client) (Client, error)
     SaveClient creates a registration or replaces its exact revision.
 
 func (a *Admin) SaveClientSecrets(ctx context.Context, id ClientID, secrets []ClientSecret) error
+
+func (a *Admin) SetEventRecording(ctx context.Context, enabled bool) error
+    SetEventRecording controls new outbox entries for this entire store
+    partition. Existing events and required logout work are unaffected.
 
 func (a *Admin) SetSubjectEnabled(ctx context.Context, id SubjectID, enabled bool) error
 
@@ -422,7 +439,10 @@ const (
 	ClaimsTargetUserInfo ClaimsTarget = "userinfo"
 )
 type Client struct {
-	ID, Revision                     string
+	ID, Revision string
+	// SecurityEpoch changes on revocation, disable or client type change.
+	// SaveClient manages it locally. External registries may omit it to use Revision.
+	SecurityEpoch                    string
 	Enabled, Public                  bool
 	GrantTypes                       []GrantType
 	RedirectURIs, LogoutRedirectURIs []string
@@ -711,26 +731,40 @@ type ExchangeConfig struct {
 	AccessTTL time.Duration
 	// AllowDelegation permits actor_token delegation exchanges when true.
 	AllowDelegation bool
+	// MaxChainDepth defaults to 3. Values above 32 are rejected.
+	MaxChainDepth int
 }
     ExchangeConfig enables the RFC 8693 OAuth 2.0 Token Exchange grant when
     non-nil on Dependencies. When nil, token exchange is disabled and omitted
     from discovery metadata.
 
+func (c ExchangeConfig) AllowsDepth(depth int) bool
+    AllowsDepth checks a proposed delegation or exchange depth.
+
 func (c *ExchangeConfig) TokenTTL() time.Duration
     TokenTTL returns the effective lifetime for an exchanged access token.
 
 type ExchangeIssue struct {
-	ClientRevision string // Registration used for authentication, if supplied.
-	GrantID        GrantID
-	AccessHash     string
-	SessionRef     SessionRef
-	ClientID       ClientID
-	Subject        SubjectID
-	Audience       string
-	Scopes         []string
-	TTL            time.Duration
+	ClientRevision                   string
+	GrantID                          GrantID
+	AccessHash                       string
+	SubjectTokenHash, ActorTokenHash string
+	SessionRef                       SessionRef
+	ClientID                         ClientID
+	Subject                          SubjectID
+	Audience                         string
+	Scopes                           []string
+	TTL                              time.Duration
+	MaxChainDepth                    int
 }
-    ExchangeIssue is the authorized target of a token exchange.
+    ExchangeIssue binds the policy result to the credential digests that were
+    inspected before calling the policy. No actor claims are supplied by the
+    host.
+
+type ExchangeResult struct {
+	Issued              bool
+	IssuedAt, ExpiresAt time.Time
+}
 
 type Extensions struct {
 	Device   *DeviceConfig
@@ -753,6 +787,8 @@ type Grant struct {
 	Issuer, Audience, RedirectURI   string
 	Scopes                          []string
 	ClientRevision, SubjectRevision string
+	SecurityEpoch                   string
+	Parent                          ParentRef `json:",omitzero"`
 	CreatedAt                       time.Time
 	// RedeemBy is the deadline of the approval, independent of the grant lifetime.
 	RedeemBy time.Time
@@ -780,6 +816,10 @@ func (g Grant) Allows(audience string, scopes []string) bool
 
 func (g Grant) Deadline() time.Time
     Deadline returns the expiry of the current phase.
+
+func (g Grant) MatchesClient(v Client) bool
+    MatchesClient rechecks the current registration against the original
+    authorization. Unfinished flows also pin the displayed configuration.
 
 func (g Grant) ValidateCreation() error
     ValidateCreation checks the two valid starting states of a grant. A code
@@ -1077,7 +1117,9 @@ func (l Ledger) PollDeviceChecked(c context.Context, deviceHash, clientID, acces
 func (l Ledger) Publish(ctx context.Context, k, ref, hash string) (bool, error)
     Publish redeems a code without creating a refresh chain.
 
-func (l Ledger) PublishExchange(c context.Context, in ExchangeIssue) (bool, error)
+func (l Ledger) PublishExchange(ctx context.Context, in ExchangeIssue) (ExchangeResult, error)
+    PublishExchange rechecks both credentials in the issuing transaction.
+    External directory calls must complete before taking the write lock.
 
 func (l Ledger) PublishService(c context.Context, in ServiceIssue) (bool, error)
     PublishService commits a machine token without a synthetic user grant.
@@ -1128,8 +1170,8 @@ func (l Ledger) RotateRefresh(c context.Context, in Rotation) (RefreshGrant, boo
 
 func (l Ledger) SaveClient(c context.Context, v ClientView) (ClientView, error)
     SaveClient creates with an empty revision or replaces the exact revision
-    read. Each successful write invalidates outstanding grants for this
-    client. A confidential client without browser or logout routes may omit
+    read. Compatible edits preserve grants. The caller cannot choose the
+    epoch. A confidential client without browser or logout routes may omit
     RedirectURIs. Such a client cannot start an authorization code flow.
 
 func (l Ledger) SaveClientSecrets(c context.Context, clientID string, creds []ClientSecret) error
@@ -1240,6 +1282,17 @@ type PARConfig struct {
 func (c *PARConfig) Lifetime() time.Duration
     Lifetime returns the effective PAR request_uri lifetime, defaulting to 60s
     and capped at 10m.
+
+type ParentRef struct {
+	GrantID       GrantID
+	FamilyID      FamilyID
+	TokenHash     Digest
+	Depth         int
+	ActorSubject  SubjectID
+	ActorClientID ClientID
+}
+    ParentRef links an exchange to the exact source credential. Only the
+    immediate actor is stored. Earlier actors come from the verified lineage.
 
 type Policy interface {
 	Decide(context.Context, Access) (Decision, error)
@@ -1545,9 +1598,9 @@ type Token struct {
 	UsedAt, RevokedAt                time.Time
 	Payload                          []byte
 	// Service credentials are bound to a registered machine identity.
-	ClientID               ClientID
-	ClientRevision, Issuer string
-	External               bool
+	ClientID                              ClientID
+	ClientRevision, SecurityEpoch, Issuer string
+	External                              bool
 }
     Token stores the exact audience and permissions of this credential. Service
     tokens have no user grant. Only codes carry opaque protocol data.
@@ -1560,16 +1613,18 @@ type TokenExchangeDecision struct {
 	Audience string
 	Scopes   []string
 	TTL      time.Duration
-	Act      map[string]any
 }
     TokenExchangeDecision is the host policy outcome for one token exchange.
 
 type TokenExchangeRequest struct {
-	ClientID           string
-	Subject            string
-	SourceClientID     string
-	SourceAudience     string
-	SourceScopes       []string
+	ClientID        string
+	Subject         string
+	SourceClientID  string
+	SourceAudience  string
+	SourceScopes    []string
+	SourceExpiresAt time.Time
+	// ChainDepth is the depth of the proposed child. The first exchange is 1.
+	ChainDepth         int
 	TargetAudience     string
 	RequestedScopes    []string
 	ActorSubject       string

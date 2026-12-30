@@ -2,6 +2,22 @@
 
 [v0.6.1](#53-正式版本安装验收) 改进 Worker 重试和同库注册表判定。从 v0.6.0 升级前请检查[队列并发与回退限制](../tasks/spec-authxly-api-migration.md#v061-升级与回退)。上一版记录见 [v0.6.0 验收报告](https://github.com/apus-run/authxly/blob/8218996af3dc2aa6782d030223a05988eca61e8d/docs/RELEASE_CANDIDATE.md)。
 
+## v0.7.0 开发验收
+
+本节记录开发分支。最新正式标签仍为 v0.6.1。新接口与回退要求见[升级指南](../tasks/spec-authxly-api-migration.md#v070-升级与回退)。
+
+| 范围 | 验收用例 |
+|---|---|
+| TXC-1 至 TXC-4 | [授权链](../lineage_test.go)覆盖来源剩余 60 秒、策略给 1 小时、第三跳与超限、范围收窄、撤销来源凭据或父授权、刷新族撤销与重用、并发撤销、在存储重试间撤销来源或 actor |
+| TXC-5 和 TXC-6 | [Fosite HTTP](../internal/providercheck/rfc_extensions_test.go)核对实际 expires_in、策略请求、直接换发无 act、两次委托嵌套 act、第四跳 invalid_grant 以及祖先失效后内省只返回 inactive |
+| GC-1 至 GC-3 | [清理清单](../storage/memory/retention_test.go)在队列排空后推进时钟并检查底层剩余键。[长期与短期记录](../retention_test.go)验证 30 天期限不挡住 24 小时记录、旧参与方回填和会话屏障保留。沿用已有最小堆 |
+| GC-4 至 GC-6 | [上游状态](../contrib/oidcclient/client_test.go)覆盖到期前与精确边界清理，默认 HTTP 客户端超时 10 秒。[事件开关](../retention_test.go)验证共享分区切换、保留积压和继续生成退出任务 |
+| CLI-1 至 CLI-4 | [安全纪元](../epoch_test.go)覆盖配置扩展、收窄与恢复、停用和类型切换、显式撤权与陈旧写入。[旧目录](../registry_test.go)覆盖不提供纪元的兼容路径。[双引擎](../internal/providercheck/compare_test.go)与 [Fosite 刷新](../internal/providercheck/p1_m2_test.go)验证兼容编辑后内省、刷新和授权码重用 |
+
+**工作区复验**　Go 1.25.8 根模块零外部依赖检查、Go 1.27.5 全工作区 vet 与竞态测试通过。覆盖 SQLite、miniredis、PostgreSQL 同步主备和 Fosite standalone。重点用例另用竞态模式重复 8 轮。[链深基准](STORAGE_BENCHMARKS.md)只衡量内存读取。
+
+**独立预演**　使用本地文件代理 `v0.7.0-dev.0`，8 个模块和双引擎宿主关闭工作区且无 replace，全部通过。七套基线核对 112 组混装结果。旧 Fosite 与新根模块的 PublishExchange 返回值不兼容。v0.6.0 与 v0.6.1 在同一测试分区分别完成旧版写入、新版升级、[父链和纪元检查](../scripts/testdata/migration/lineage_test.go)与旧版恢复。旧版恢复前显式撤销新版派生授权。其余五条路径通过 30 个切换回退步骤和 10 次队列降级保护检查。只使用临时 SQLite 分区，未发布远端标签。
+
 ## v0.6.1 功能验收
 
 | 需求 | 回归证据 |

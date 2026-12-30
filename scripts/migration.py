@@ -9,8 +9,8 @@ from pathlib import Path
 
 
 def run(go, env, core, stable, current):
-    patch = stable[core] == "v0.6.0"
-    grouped = patch or stable[core] in ("v0.4.0", "v0.5.0")
+    same_layout = stable[core] in ("v0.6.0", "v0.6.1")
+    grouped = same_layout or stable[core] in ("v0.4.0", "v0.5.0")
     shared_ui = grouped or stable[core] == "v0.3.0"
     maintenance = stable[core].startswith("v0.1.")
     fixtures = Path(__file__).parent / "testdata/migration"
@@ -65,8 +65,11 @@ def run(go, env, core, stable, current):
             removed = (r"undefined: ax\.(Provider|Routes|Decorator)|"
                        r"has no field or method (UI|Login|Policy|Status|EndSession|Refresh|Device|PAR)\b")
             errors[adapter] = f"{errors[adapter]}|{removed}" if adapter in errors else removed
+        if grouped:
+            # PublishExchange returns ExchangeResult instead of bool in v0.7.
+            errors["contrib/fosite"] = r"operator ! not defined on issued|invalid operation: !issued"
         # The domain port replaced raw Reader/Tx operations in v0.6.
-        for adapter in (() if patch else ("storage/db", "storage/rdb", "contrib/oidcclient", "contrib/zitadel")):
+        for adapter in (() if same_layout else ("storage/db", "storage/rdb", "contrib/oidcclient", "contrib/zitadel")):
             changes = (r"has no field or method (Get|Set|Delete)\b|"
                        r"does not implement (authxly|ax)\.(Reader|Tx|Store)\b|"
                        r"missing method (Grant|ActivateGrant|DeleteExpired)\b")
@@ -95,20 +98,26 @@ def run(go, env, core, stable, current):
             selected(work, {core: current, db: current, fosite: versions[fosite]})
             print("fosite", versions[fosite], "requested db", versions[db], "selected db and core", current)
 
-        if patch:
-            # No export, reauthorization or schema migration for a patch.
+        if same_layout:
+            # Keep the authoritative partition. Explicitly retire new exchanges before downgrade.
             for name, version in (("old", stable[core]), ("new", current)):
                 versions = {core: version, db: version}
                 work = project(name + "-patch", versions)
                 (work / "patch_test.go").write_bytes((fixtures / "patch_test.go").read_bytes())
+                if name == "new":
+                    (work / "lineage_test.go").write_bytes((fixtures / "lineage_test.go").read_bytes())
                 build(work, ["list", "-mod=mod", "-test", "-deps", "."])
                 selected(work, versions)
                 build(work, ["test", "-race", "-mod=readonly", "-c", "-o", str(root / name), "."])
                 build(work, ["mod", "verify"])
-            for binary, phase in (("old", "seed"), ("new", "upgrade"), ("old", "rollback")):
-                subprocess.run([root / binary, "-test.timeout=45s"], cwd=root,
-                               env=dict(env, AX_PHASE=phase), check=True)
-                print("PASS patch", binary, phase, flush=True)
+            for binary, phase in (("old", "seed"), ("new", "upgrade"), ("new", "lineage"), ("old", "rollback")):
+                test = "TestLineage" if phase == "lineage" else "TestPatch"
+                result = subprocess.run([root / binary, "-test.timeout=45s", "-test.v", f"-test.run=^{test}$"],
+                                        cwd=root, env=dict(env, AX_PHASE=phase, AX_BASELINE=stable[core]),
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                if result.returncode or f"--- PASS: {test} " not in result.stdout:
+                    raise SystemExit(f"{binary} {phase} failed\n{result.stdout}")
+                print("PASS in-place", binary, phase, flush=True)
             return
 
         # Only hosts older than v0.4 need source edits for grouped dependencies.

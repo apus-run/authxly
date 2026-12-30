@@ -1,5 +1,22 @@
 # 存储事务基准
 
+## v0.7.0 换发链检查
+
+在 Apple M4、macOS arm64、Go 1.27.5 上测量 [BenchmarkAccessLineage](../benchmark_test.go)。每组 3,000 次读取，五轮取中位数。所有凭据处于有效期内。每增加一跳，都要在同一快照读取来源令牌与授权，复核登记、主体与会话。撤销只需更新来源，读取成本随深度增长。
+
+| 换发跳数 | μs/op | B/op | 分配/op |
+|---|---:|---:|---:|
+| 0 | 7.761 | 3,688 | 32 |
+| 1 | 13.844 | 6,520 | 60 |
+| 2 | 20.131 | 9,368 | 90 |
+| 3 | 26.859 | 12,136 | 114 |
+
+```sh
+go test -mod=readonly -run '^$' -bench '^BenchmarkAccessLineage$' -benchtime=3000x -count=5 -benchmem -cpu=1 .
+```
+
+这里只计量内存后端 InspectAccessToken，未计入 HTTP、外部目录、策略和数据库往返。不要用本表估计生产端点的 P99。
+
 ## v0.6.0 发布前基准
 
 2026-12-30 在 Apple M4、macOS arm64、Go 1.27.5 上复测。以下两组基准分别回答一次签发的成本和底层事务的吞吐量。

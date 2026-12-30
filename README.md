@@ -2,7 +2,7 @@
 
 Authxly 是可嵌入 Go 应用的 OAuth 2.0、OpenID Connect 和 SSO 协议库。宿主提供账号、会话、授权策略和页面。根模块只使用 Go 标准库，协议引擎和持久存储按需引入。
 
-> **v0.6.1 已发布。** 本次更新调整了 [Worker 调度和本地目录判定](tasks/spec-authxly-api-migration.md#v061-升级与回退)。从 v0.6.0 升级可沿用原分区。更早版本请先阅读[领域存储迁移说明](tasks/spec-authxly-api-migration.md#v060-接入与回退)。
+> **v0.7.0 开发中**　当前分支增加换发链校验、数据回收和客户端 SecurityEpoch。下列安装命令仍指向正式版 v0.6.1。自定义策略、存储和客户端目录请先阅读[升级与回退说明](tasks/spec-authxly-api-migration.md#v070-升级与回退)。
 
 Fosite 和 ZITADEL 账本适配器共用 [Interactions](interaction.go) 和[同一套宿主页](examples/hostui.go)。策略先裁剪可选范围，用户再选择批准范围。记忆同意和离线授权均需显式选择。
 
@@ -104,6 +104,12 @@ for {
 
 示例中的 `showGrant` 由宿主管理页提供。按 `page.Next` 翻页，空筛选不返回任何授权。批量撤销使用 `admin.RevokeGrants`。接入自定义存储可直接实现 [Store](store.go)，或通过 [storage/kv](storage/kv/kv.go) 复用内置索引与过期清理。详见[事务契约](docs/SPEC.md#6-事务与存储)。
 
+## v0.7.0 授权生命周期
+
+- **令牌交换**　换发令牌的期限受直接来源限制，默认最多三跳。撤销来源令牌、授权或刷新族后，后续内省会沿父链判定派生令牌失效。委托身份由账本记录，见[交换约定](docs/SPEC.md#52-fosite-可选能力)。
+- **客户端管理**　扩展客户端权限会更新 Revision，保留既有授权的原范围。要永久吊销一个本地客户端的全部授权，使用 `admin.RevokeClientGrants(ctx, id)`。见[登记与授权](docs/SPEC.md#31-每个实例选择一个客户端目录)。
+- **数据回收**　Worker 清理已到期的授权和会话参与方。上游登录客户端在独立分区调用 `client.Cleanup(ctx, limit)`。事件默认记录，调用 `admin.SetEventRecording(ctx, false)` 可关闭该分区后续事件写入，已入队任务仍需处理。
+
 ## 运行与集成
 
 - **事件投递**　`admin.Worker` 自动退避，多次失败后转入死信队列。`admin.Outbox(ctx)` 查看积压，`admin.DeadLetter(ctx)` 查看队首，修复消费端后调用 `admin.Requeue(ctx, letter.Event.ID)`。重投保留原事件 ID。确认无需再投递时用 `admin.Discard(ctx, letter.Event.ID)` 永久删除队首死信。需要严格先进先出时使用 `Ledger.DeliverEvents`。[调度与迁移](docs/SPEC.md#10-事件与恢复)
@@ -117,8 +123,7 @@ for {
 ```sh
 ./verify.sh --root-only
 ./verify.sh --workspace
-GOPROXY=direct python3 scripts/check_consumer.py --released
-GOPROXY=direct python3 scripts/check_consumer.py --migration
+python3 scripts/check_consumer.py --preview
 ```
 
 - [协议规格](docs/SPEC.md)说明路由、交互、存储和恢复契约。[轻量接入决策](tasks/spec-authxly-kiss.md)记录参考项目与取舍。

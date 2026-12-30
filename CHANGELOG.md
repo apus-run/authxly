@@ -2,6 +2,13 @@
 
 All notable changes to `authxly` are documented in this file.
 
+## Unreleased — v0.7.0
+
+- **Breaking**. Remove TokenExchangeDecision.Act. PublishExchange requires source digests and returns ExchangeResult. Upgrade Fosite and core together. See the [migration guide](tasks/spec-authxly-api-migration.md#v070-升级与回退).
+- Cap exchanged credentials at source expiry, recheck the source and actor during issuance, and follow the source lineage during validation. Delegated introspection includes the verified actor chain. The default depth limit is three.
+- Separate optimistic registration revisions from SecurityEpoch. Compatible client edits preserve active grants. Disabling a client, changing its type or calling Admin.RevokeClientGrants rotates the epoch.
+- Reclaim session participants and expired upstream login state. Add Admin.SetEventRecording and oidcclient.Client.Cleanup. The default upstream HTTP client has a ten-second timeout.
+
 ## [0.6.1] - 2026-12-30
 
 - **Behavior change (WRK-2)**. Worker.Run now continues after failures by default and returns the cancellation cause on shutdown. Set StopOnError for the previous exit policy. Callbacks for different queues can run concurrently. RunOnce retains its ordered, single-pass behavior.
