@@ -45,7 +45,7 @@ func TestRegistryLogoutRecheck(t *testing.T) {
 					}),
 					Status:     ax.StatusFunc(func(context.Context, string, string) (bool, error) { return true, nil }),
 					Policy:     ax.PolicyFunc(func(context.Context, ax.Access) (bool, error) { return true, nil }),
-					Consent:    func(http.ResponseWriter, *http.Request, ax.Consent) { t.Fatal("unexpected consent") },
+					UI:         testUI(func(http.ResponseWriter, *http.Request, ax.Prompt) { t.Fatal("unexpected consent") }),
 					EndSession: func(context.Context, string) error { ended++; return nil },
 					Logout:     func(_ http.ResponseWriter, _ *http.Request, v ax.LogoutConfirmation) { confirm = v },
 				}

@@ -36,11 +36,7 @@ type Provider interface {
 type Dependencies struct {
 	// GrantIssued receives an internal grant reference after commit. Never expose it to the RP.
 	GrantIssued func(context.Context, string, Access)
-	Consent     func(http.ResponseWriter, *http.Request, Consent)
-	// BeginLogin is invoked when authorization requires authentication or reauthentication
-	// (unauthenticated, prompt=login, or max_age exceeded). If nil, unauthenticated
-	// requests return 401.
-	BeginLogin func(http.ResponseWriter, *http.Request, LoginRequest)
+	UI          UI
 	// EndSession terminates the exact host session identified by sessionRef.
 	// Setting EndSession enables the RP-Initiated logout endpoint and advertises
 	// end_session_endpoint in discovery.
@@ -298,73 +294,80 @@ func validScope(scope string) bool {
 	return true
 }
 
-func Check(c context.Context, p Policy, a Access) error {
-	if err := c.Err(); err != nil {
-		return err
-	}
-	if p == nil || a.Subject == "" || a.ClientID == "" || a.Audience == "" || len(a.Scopes) == 0 {
-		return ErrDenied
-	}
-	for _, scope := range a.Scopes {
-		if !validScope(scope) {
-			return ErrDenied
-		}
-	}
-	a.Scopes = slices.Clone(a.Scopes)
-	ok, err := p.Allow(c, a)
+// Check requires every scope, including at redemption and token use.
+func Check(ctx context.Context, p Policy, a Access) error {
+	d, err := Decide(ctx, p, a)
 	if err != nil {
 		return err
 	}
-	if !ok {
+	if len(d.Scopes) != len(a.Scopes) {
 		return ErrDenied
 	}
-	return c.Err()
+	return nil
 }
 
-// WithSession narrows a decision by querying SessionStatus at the point of use.
-// A missing or expired login cannot be overridden by a policy result.
-// The returned object belongs to one request.
+// Decide validates the requested scopes and accepts only a nonempty subset.
+func Decide(ctx context.Context, p Policy, a Access) (Decision, error) {
+	if err := ctx.Err(); err != nil {
+		return Decision{}, err
+	}
+	if check.Nil(p) || a.Subject == "" || a.ClientID == "" || a.Audience == "" || !scopeSubset(a.Scopes, a.Scopes) {
+		return Decision{}, ErrDenied
+	}
+	requested := a.Scopes
+	a.Scopes = slices.Clone(requested)
+	d, err := p.Decide(ctx, a)
+	if err != nil {
+		return Decision{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return Decision{}, err
+	}
+	if !scopeSubset(d.Scopes, requested) {
+		return Decision{Reason: d.Reason}, ErrDenied
+	}
+	d.Scopes = slices.Clone(d.Scopes)
+	return d, nil
+}
+
+// WithSession checks the active session before evaluating the policy.
 func WithSession(next Policy, status SessionStatus, ref string) Policy {
-	return PolicyFunc(func(ctx context.Context, a Access) (bool, error) {
-		if next == nil || status == nil || ref == "" || a.Subject == "" {
-			return false, ErrDenied
+	return DecisionFunc(func(ctx context.Context, a Access) (Decision, error) {
+		if check.Nil(next) || check.Nil(status) || ref == "" || a.Subject == "" {
+			return Decision{}, ErrDenied
 		}
 		if err := ctx.Err(); err != nil {
-			return false, err
+			return Decision{}, err
 		}
 		ok, err := status.Active(ctx, ref, a.Subject)
 		if err != nil || !ok {
-			return false, err
+			return Decision{}, err
 		}
 		if err := ctx.Err(); err != nil {
-			return false, err
+			return Decision{}, err
 		}
-		return next.Allow(ctx, a)
+		return next.Decide(ctx, a)
 	})
 }
 
-// AllOf composes multiple policies by intersection (logical AND).
-// Every policy must allow the access; an empty list, nil policy, or error fails closed.
+// AllOf intersects decisions about the same original request.
 func AllOf(policies ...Policy) Policy {
 	ps := slices.Clone(policies)
-	return PolicyFunc(func(ctx context.Context, a Access) (bool, error) {
+	return DecisionFunc(func(ctx context.Context, a Access) (Decision, error) {
 		if len(ps) == 0 {
-			return false, ErrDenied
+			return Decision{}, ErrDenied
 		}
+		scopes := slices.Clone(a.Scopes)
 		for _, p := range ps {
-			if p == nil {
-				return false, ErrDenied
+			d, err := Decide(ctx, p, a)
+			if err != nil {
+				return d, err
 			}
-			if err := ctx.Err(); err != nil {
-				return false, err
-			}
-			request := a
-			request.Scopes = slices.Clone(a.Scopes)
-			ok, err := p.Allow(ctx, request)
-			if err != nil || !ok {
-				return false, err
+			scopes = slices.DeleteFunc(scopes, func(s string) bool { return !slices.Contains(d.Scopes, s) })
+			if len(scopes) == 0 {
+				return Decision{Reason: d.Reason}, ErrDenied
 			}
 		}
-		return true, ctx.Err()
+		return Decision{Scopes: scopes}, nil
 	})
 }

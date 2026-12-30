@@ -23,7 +23,7 @@ func TestDiscoveryCapabilities(t *testing.T) {
 	deps := ax.Dependencies{
 		Store: memory.New(), Login: host.login, Status: host, Policy: host.policy,
 		ClientRegistry: testClients(t, rand.Text()+rand.Text()),
-		Consent:        func(http.ResponseWriter, *http.Request, ax.Consent) { t.Fatal("unexpected consent") },
+		UI:             testUI(func(http.ResponseWriter, *http.Request, ax.Prompt) { t.Fatal("unexpected consent") }),
 	}
 	read := func(t *testing.T, handler http.Handler) oidc.DiscoveryConfiguration {
 		t.Helper()
@@ -63,14 +63,18 @@ func TestDiscoveryCapabilities(t *testing.T) {
 		wrap := func(base op.Storage) http.Handler {
 			p, err := op.NewProvider(cfg, base, op.StaticIssuer(issuer), op.WithCustomTokenEndpoint(op.NewEndpoint("tenant/token")))
 			check(t, err)
-			h, err := z.New(p, http.NotFoundHandler())
+			var login http.Handler
+			if _, ok := base.(*z.Storage); !ok {
+				login = http.NotFoundHandler()
+			}
+			h, err := z.New(p, login)
 			check(t, err)
 			return h
 		}
 		base := s.NewStorage(s.NewUserStore(issuer))
 		store, err := z.NewStorage(base, deps, "api")
 		check(t, err)
-		m := read(t, store.Browser(wrap(store)))
+		m := read(t, wrap(store))
 		codeOnly(t, m)
 		if !slices.Equal(m.ScopesSupported, []string{"openid", "orders.read"}) || m.TokenEndpoint != issuer+"/tenant/token" {
 			t.Errorf("unexpected scopes or route: %v %s", m.ScopesSupported, m.TokenEndpoint)

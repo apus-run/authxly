@@ -22,6 +22,8 @@ type SessionMetadata struct {
 	Ref       string    `json:"ref"`
 	At        time.Time `json:"at"`
 	ReauthFor string    `json:"reauth_for,omitempty"`
+	ACR       string    `json:"acr,omitempty"`
+	AMR       []string  `json:"amr,omitempty"`
 }
 
 // RefIndex maps an Authxly session reference to an Authnly access token value.
@@ -145,6 +147,7 @@ func (a *Adapter) Current(r *http.Request) (ax.Identity, error) {
 		SessionRef:         meta.Ref,
 		ReauthenticatedFor: meta.ReauthFor,
 		AuthTime:           meta.At,
+		ACR:                meta.ACR, AMR: meta.AMR,
 	}, nil
 }
 

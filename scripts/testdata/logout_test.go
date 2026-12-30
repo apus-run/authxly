@@ -30,10 +30,10 @@ func TestLogoutFailure(t *testing.T) {
 			}
 			return ax.Identity{Subject: "alice", SessionRef: "session", AuthTime: time.Now()}, nil
 		}),
-		Status:  ax.StatusFunc(func(context.Context, string, string) (bool, error) { return true, nil }),
-		Policy:  ax.PolicyFunc(func(context.Context, ax.Access) (bool, error) { return true, nil }),
-		Consent: func(http.ResponseWriter, *http.Request, ax.Consent) { t.Fatal("unexpected consent") },
-		Logout:  func(_ http.ResponseWriter, _ *http.Request, c ax.LogoutConfirmation) { confirmation = c },
+		Status: ax.StatusFunc(func(context.Context, string, string) (bool, error) { return true, nil }),
+		Policy: ax.PolicyFunc(func(context.Context, ax.Access) (bool, error) { return true, nil }),
+		UI:     func(ax.Interactions) (string, http.Handler) { return "/interaction", http.NotFoundHandler() },
+		Logout: func(_ http.ResponseWriter, _ *http.Request, c ax.LogoutConfirmation) { confirmation = c },
 		EndSession: func(_ context.Context, ref string) error {
 			if ref != "session" {
 				t.Fatal("wrong session")

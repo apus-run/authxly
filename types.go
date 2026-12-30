@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"time"
 )
 
@@ -73,6 +74,8 @@ type Middleware func(http.Handler) http.Handler
 // Identity represents the authenticated host user and session binding.
 type Identity struct {
 	Subject, SessionRef string
+	ACR                 string
+	AMR                 []string
 	ReauthenticatedFor  string
 	AuthTime            time.Time
 }
@@ -143,17 +146,39 @@ type Access struct {
 	Scopes                      []string
 }
 
-type Policy interface {
-	Allow(context.Context, Access) (bool, error)
+// Decision limits the request to Scopes. An empty result denies access.
+// Reason is for host diagnostics only and is never sent to the client.
+type Decision struct {
+	Scopes []string
+	Reason string
 }
 
-type PolicyFunc func(context.Context, Access) (bool, error)
+type Policy interface {
+	Decide(context.Context, Access) (Decision, error)
+}
 
-func (f PolicyFunc) Allow(c context.Context, a Access) (bool, error) {
+type DecisionFunc func(context.Context, Access) (Decision, error)
+
+func (f DecisionFunc) Decide(c context.Context, a Access) (Decision, error) {
 	if f == nil {
-		return false, ErrDenied
+		return Decision{}, ErrDenied
 	}
 	return f(c, a)
+}
+
+// PolicyFunc adapts an all-or-nothing policy.
+type PolicyFunc func(context.Context, Access) (bool, error)
+
+func (f PolicyFunc) Decide(c context.Context, a Access) (Decision, error) {
+	if f == nil {
+		return Decision{}, ErrDenied
+	}
+	scopes := slices.Clone(a.Scopes)
+	ok, err := f(c, a)
+	if err != nil || !ok {
+		return Decision{}, err
+	}
+	return Decision{Scopes: scopes}, nil
 }
 
 // ProfileFunc returns the name permitted by the profile scope.
@@ -169,20 +194,6 @@ type Profile struct {
 
 // ReadProfile returns optional identity claims for the subject, client, and granted scopes.
 type ReadProfile func(ctx context.Context, subject, clientID string, grantedScopes []string) (Profile, error)
-
-// Consent contains display fields and two one-use form values for POST /approve.
-type Consent struct {
-	ID, CSRF, ClientID, Subject string
-	Scopes                      []string
-}
-
-// LoginRequest carries an opaque interaction handle for host login or reauthentication.
-// Never accept an arbitrary return URL from the client.
-type LoginRequest struct {
-	InteractionID, ClientID string
-	Force                   bool
-	MaxAge                  *time.Duration // nil unspecified, 0 requires fresh authentication
-}
 
 // LogoutConfirmation contains display fields and one-use form values for POST /logout.
 type LogoutConfirmation struct {

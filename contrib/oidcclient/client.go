@@ -104,7 +104,7 @@ type Config struct {
 
 // StartOptions customizes an upstream OIDC login redirect.
 type StartOptions struct {
-	// InteractionID optionally carries an opaque authxly.LoginRequest.InteractionID
+	// InteractionID optionally carries an opaque authxly.Prompt.ID
 	// so the host can resume an OP authorization flow after upstream login.
 	InteractionID string
 	// Force sends prompt=login and verifies that id_token auth_time is fresh.
@@ -356,13 +356,11 @@ func (c *Client) StartLogin(w http.ResponseWriter, r *http.Request, opts StartOp
 	return nil
 }
 
-// BeginLogin returns a handler function compatible with authxly.Dependencies.BeginLogin
-// that delegates unauthenticated or re-authentication OP requests directly to this
-// upstream OIDC provider.
-func (c *Client) BeginLogin() func(http.ResponseWriter, *http.Request, ax.LoginRequest) {
-	return func(w http.ResponseWriter, r *http.Request, req ax.LoginRequest) {
+// BeginLogin delegates a login or reauthentication prompt to this upstream OP.
+func (c *Client) BeginLogin() func(http.ResponseWriter, *http.Request, ax.Prompt) {
+	return func(w http.ResponseWriter, r *http.Request, req ax.Prompt) {
 		err := c.StartLogin(w, r, StartOptions{
-			InteractionID: req.InteractionID,
+			InteractionID: req.ID,
 			Force:         req.Force,
 			MaxAge:        req.MaxAge,
 		})

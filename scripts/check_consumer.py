@@ -166,5 +166,5 @@ if coordinated and not args.modules:
         # Populate sums for packages used only by the host's tests.
         subprocess.run([go, "list", "-mod=mod", "-deps", "-test", "."], cwd=work, env=base,
                        stdout=subprocess.DEVNULL, check=True)
-        verify(work, base, "-mod=readonly", expected, ["TestCompare", "TestDiscoveryCapabilities", "TestDependencyOutages",
+        verify(work, base, "-mod=readonly", expected, ["TestCompare", "TestPartialConsent", "TestSSOM14", "TestDiscoveryCapabilities", "TestDependencyOutages",
                "TestRegistryLogoutRecheck", "TestP1M2FositeEndToEnd", "TestP2RFCExtensionsFositeEndToEnd"])

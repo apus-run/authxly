@@ -23,7 +23,7 @@ func TestAssembly(t *testing.T) {
 	var status *structStatus
 	base := s.NewStorageWithClients(s.NewUserStore(issuer), map[string]*s.Client{})
 	for _, field := range []string{"Store", "Login", "Status", "Policy"} {
-		d := ax.Dependencies{Store: memory.New(), Login: host.login, Policy: host.policy, Status: host, Consent: func(http.ResponseWriter, *http.Request, ax.Consent) {}}
+		d := ax.Dependencies{Store: memory.New(), Login: host.login, Policy: host.policy, Status: host, UI: testUI(nil)}
 		switch field {
 		case "Store":
 			d.Store = st

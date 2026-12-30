@@ -101,75 +101,9 @@ func buildZitadel(t *testing.T, issuer string, base op.Storage, deps ax.Dependen
 	}
 	p, e := op.NewProvider(cfg, store, op.StaticIssuer(issuer), opts...)
 	check(t, e)
-	l := op.NewIssuerInterceptor(p.IssuerFromRequest).HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		reject := func(err error, status int) {
-			if !ax.IsDenied(err) {
-				status = http.StatusServiceUnavailable
-			}
-			w.WriteHeader(status)
-		}
-		showConsent := func(id string) {
-			v, err := store.Inspect(r.Context(), id)
-			if err != nil {
-				reject(err, 401)
-				return
-			}
-			deps.Consent(w, r, v)
-		}
-		if r.Method == "GET" {
-			id := r.URL.Query().Get("authRequestID")
-			if deps.BeginLogin != nil {
-				login, pending, err := store.InspectLogin(r.Context(), id)
-				if err != nil {
-					reject(err, 401)
-					return
-				}
-				if pending {
-					deps.BeginLogin(w, r, login)
-					return
-				}
-			}
-			showConsent(id)
-			return
-		}
-		if r.Method != "POST" || r.Header.Get("Origin") != issuer {
-			w.WriteHeader(403)
-			return
-		}
-		id, csrf := r.PostFormValue("id"), r.PostFormValue("csrf")
-		if deps.BeginLogin != nil && r.PostFormValue("action") == "resume" {
-			if err := store.CompleteLogin(r.Context(), id); err != nil {
-				reject(err, 401)
-				return
-			}
-			showConsent(id)
-			return
-		}
-		if r.PostFormValue("decision") == "deny" {
-			dest, err := store.Deny(r.Context(), id, csrf)
-			if err != nil {
-				reject(err, 403)
-				return
-			}
-			http.Redirect(w, r, dest, 303)
-			return
-		}
-		if err := store.Confirm(r.Context(), id, csrf); err != nil {
-			reject(err, 401)
-			return
-		}
-		http.Redirect(w, r, op.AuthCallbackURL(p)(r.Context(), id), 302)
-	})
-	login := http.StripPrefix("/login", l)
-	var h http.Handler
-	if len(ds) == 0 {
-		h, e = z.New(p, login)
-	} else {
-		h, e = z.NewDecorated(p, login, ds...)
-	}
-	check(t, e)
-	return store.Browser(h)
+	h, err := z.NewDecorated(p, nil, ds...)
+	check(t, err)
+	return h
 }
 
 // Simulate a lost commit acknowledgement after the in-memory write.
@@ -190,7 +124,7 @@ func (s *ackStore) Update(ctx context.Context, fn func(ax.Tx) error) error {
 
 func TestCompare(t *testing.T) {
 	for _, name := range []string{"fosite", "zitadel"} {
-		modes := []string{"handler", "typed", "handler-invalid", "typed-invalid", "logout", "policy", "concurrent", "before-exchange", "rollback", "retry", "lost-ack", "policy-before", "layers", "compose", "deny", "services", "manage", "revision", "external-revision"}
+		modes := []string{"handler", "typed", "handler-invalid", "typed-invalid", "logout", "policy", "concurrent", "before-exchange", "rollback", "retry", "lost-ack-consent", "lost-ack", "policy-before", "layers", "compose", "deny", "services", "manage", "revision", "external-revision"}
 		if name == "zitadel" {
 			modes = append(modes, "lost-ack-cleanup")
 		}
@@ -254,7 +188,7 @@ func shared(t *testing.T, db ax.Store) {
 	}
 }
 func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue, db ax.Store, probes *[]func() error) {
-	deps := ax.Dependencies{Store: ax.Namespace(db, name), Login: host.login, Status: host, Policy: host.policy, Consent: func(w http.ResponseWriter, _ *http.Request, v ax.Consent) { json.NewEncoder(w).Encode(v) }}
+	deps := ax.Dependencies{Store: ax.Namespace(db, name), Login: host.login, Status: host, Policy: host.policy, UI: testUI(nil)}
 	if mode == "services" || mode == "manage" {
 		deps.ResourceAuth = resource
 	}
@@ -274,7 +208,7 @@ func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue,
 	if mode == "retry" {
 		deps.Store = storetest.RetryOnce(deps.Store, func() error { retries.Add(1); return nil })
 	}
-	if mode == "retry" || mode == "manage" || mode == "revision" {
+	if mode == "retry" || mode == "manage" || mode == "revision" || mode == "lost-ack-consent" {
 		deps.GrantIssued = func(_ context.Context, k string, _ ax.Access) { refs <- k }
 	}
 	if mode == "manage" || mode == "revision" {
@@ -347,7 +281,7 @@ func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue,
 		state, nonce, v := oauth2.GenerateVerifier(), oauth2.GenerateVerifier(), oauth2.GenerateVerifier()
 		r, e := cl.Get(cfg.AuthCodeURL(state, oidc.Nonce(nonce), oauth2.S256ChallengeOption(v)))
 		check(t, e)
-		deny := func(endpoint string, v ax.Consent) {
+		deny := func(endpoint string, v ax.Prompt) {
 			for i := 0; i < 2; i++ {
 				req, e := http.NewRequest("POST", endpoint, strings.NewReader(url.Values{"id": {v.ID}, "csrf": {v.CSRF}, "decision": {"deny"}}.Encode()))
 				check(t, e)
@@ -369,23 +303,19 @@ func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue,
 				}
 			}
 		}
-		endpoint := issuer + "/approve"
-		var requestID string
-		if name == "zitadel" {
-			u, err := r.Location()
-			check(t, err)
-			if u.Path != "/login/username" || "https://"+u.Host != issuer {
-				t.Fatal("unexpected login route")
-			}
-			r.Body.Close()
-			requestID, endpoint = u.Query().Get("authRequestID"), issuer+u.Path
-			r, e = cl.Get(u.String())
-			check(t, e)
+		u, err := r.Location()
+		check(t, err)
+		if u.Path != "/choose" || "https://"+u.Host != issuer {
+			t.Fatal("unexpected interaction route")
 		}
-		var consent ax.Consent
+		r.Body.Close()
+		requestID, endpoint := u.Query().Get("id"), issuer+u.Path
+		r, e = cl.Get(u.String())
+		check(t, e)
+		var consent ax.Prompt
 		check(t, json.NewDecoder(r.Body).Decode(&consent))
 		r.Body.Close()
-		if consent.ID == "" || consent.CSRF == "" || consent.Subject != "alice" || consent.ClientID != clientID || (name == "zitadel" && consent.ID != requestID) {
+		if consent.ID == "" || consent.CSRF == "" || consent.Subject != "alice" || consent.ClientID != clientID || consent.ID != requestID {
 			t.Fatal("bad consent")
 		}
 		if mode == "deny" {
@@ -393,7 +323,7 @@ func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue,
 			return
 		}
 		approve := func(csrf string) *http.Response {
-			post, err := http.NewRequest("POST", endpoint, strings.NewReader(url.Values{"id": {consent.ID}, "csrf": {csrf}}.Encode()))
+			post, err := http.NewRequest("POST", endpoint, strings.NewReader(url.Values{"id": {consent.ID}, "csrf": {csrf}, "scope": consent.Scopes}.Encode()))
 			check(t, err)
 			post.Header.Set("Origin", issuer)
 			post.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -402,8 +332,18 @@ func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue,
 			res.Body.Close()
 			return res
 		}
-		if name == "zitadel" && approve("wrong").StatusCode != 401 {
+		if approve("wrong").StatusCode != 403 {
 			t.Fatal("csrf")
+		}
+		if mode == "lost-ack-consent" {
+			lost.failAt.Store(1)
+			for _, want := range []int{503, 403} {
+				r := approve(consent.CSRF)
+				if r.StatusCode != want || r.Header.Get("Location") != "" || len(refs) != 0 {
+					t.Fatalf("consent after lost acknowledgement: status=%d, want %d, notifications=%d", r.StatusCode, want, len(refs))
+				}
+			}
+			return
 		}
 		if mode == "revision" && i == 0 {
 			// A09: change only the revision after rendering. All client
@@ -430,7 +370,7 @@ func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue,
 			check(t, e)
 			r.Body.Close()
 		}
-		u, e := r.Location()
+		u, e = r.Location()
 		check(t, e)
 		q := u.Query()
 		if "https://"+u.Host+u.Path != callback || q.Get("state") != state || q.Get("code") == "" {

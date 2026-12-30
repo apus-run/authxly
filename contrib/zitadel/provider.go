@@ -29,11 +29,11 @@ type Provider struct {
 var _ ax.Provider = (*Provider)(nil)
 var _ http.Handler = (*Provider)(nil)
 
-// New preserves the OP's endpoint configuration and the host's /login/ handler.
-// When using the Ledger adapter apply Storage.Browser to the final handler.
+// New uses Dependencies.UI with the ledger adapter. Pass nil for login in that
+// case. A native OP with other storage requires its own /login/ handler.
 func New(p op.OpenIDProvider, login http.Handler) (*Provider, error) {
-	if check.Nil(p) || check.Nil(login) {
-		return nil, errors.New("zitadel: provider and login required")
+	if check.Nil(p) {
+		return nil, errors.New("zitadel: provider required")
 	}
 	routes := ax.Routes{Authorize: p.AuthorizationEndpoint().Relative(), Token: p.TokenEndpoint().Relative(), UserInfo: p.UserinfoEndpoint().Relative(), Discovery: oidc.DiscoveryEndpoint, JWKS: p.KeysEndpoint().Relative()}
 	loginPath := func(path string) bool { return path == "/login" || strings.HasPrefix(path, "/login/") }
@@ -47,8 +47,13 @@ func New(p op.OpenIDProvider, login http.Handler) (*Provider, error) {
 	if e != nil {
 		return nil, e
 	}
-	mux.Handle("/login/", login)
 	if st, ok := p.Storage().(*Storage); ok {
+		if login != nil {
+			return nil, errors.New("zitadel: use Dependencies.UI with ledger storage")
+		}
+		flow := &ssohttp.Flow{Host: st.deps, Audience: st.audience, Issuer: op.IssuerFromContext, Callback: op.AuthCallbackURL(p)}
+		mux.Handle(routes.Authorize, browser(flow, p))
+
 		ip, rp, ep := p.IntrospectionEndpoint().Relative(), p.RevocationEndpoint().Relative(), p.EndSessionEndpoint().Relative()
 		callback := routes.Authorize + "/callback"
 		seen := map[string]bool{routes.Authorize: true, routes.Token: true, routes.Discovery: true, routes.JWKS: true, routes.UserInfo: true}
@@ -61,7 +66,7 @@ func New(p op.OpenIDProvider, login http.Handler) (*Provider, error) {
 		// The native OP otherwise reports storage outages as 400 or 403
 		// and can expose the underlying error on the callback.
 		checked := withDependencyErrors(p)
-		mux.Handle(callback, checked)
+		mux.Handle(callback, browser(flow, checked))
 		mux.Handle(routes.Token, checked)
 		mux.Handle(routes.UserInfo, checked)
 		intercept := op.NewIssuerInterceptor(p.IssuerFromRequest)
@@ -137,6 +142,14 @@ func New(p op.OpenIDProvider, login http.Handler) (*Provider, error) {
 			mux.Handle(ip, intercept.Handler(svc.Handler(false)))
 			mux.Handle(rp, intercept.Handler(svc.Handler(true)))
 		}
+		if err := flow.Mount(mux, intercept.Handler); err != nil {
+			return nil, err
+		}
+	} else {
+		if check.Nil(login) {
+			return nil, errors.New("zitadel: native login required")
+		}
+		mux.Handle("/login/", login)
 	}
 	mux.Handle("/", p)
 	return &Provider{ops, mux, routes}, nil

@@ -17,7 +17,6 @@ import (
 	"github.com/coreos/go-oidc/v3/oidc"
 
 	"golang.org/x/oauth2"
-	"io"
 
 	"net/http"
 	"net/http/cookiejar"
@@ -139,7 +138,7 @@ func runFlow(t *testing.T, db *sql.DB, backend ax.Store) {
 		http.SetCookie(w, &http.Cookie{Name: "op", Value: string(token), Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
 		w.WriteHeader(204)
 	})
-	deps := Dependencies{Consent: func(w http.ResponseWriter, _ *http.Request, v Consent) { io.WriteString(w, v.ID+" "+v.CSRF) }, Store: backend, Login: h.login, Status: h, Policy: h.policy, Profile: func(ctx context.Context, sub string) (string, error) { return "Display " + sub, ctx.Err() }}
+	deps := Dependencies{UI: flowUI, Store: backend, Login: h.login, Status: h, Policy: h.policy, Profile: func(ctx context.Context, sub string) (string, error) { return "Display " + sub, ctx.Err() }}
 	invalid := c
 	invalid.Clients = []Client{c.Clients[0], c.Clients[0]}
 	if _, e := New(invalid, deps); e == nil {
@@ -185,12 +184,17 @@ func runFlow(t *testing.T, db *sql.DB, backend ax.Store) {
 			}
 			return input{}, "", "", ""
 		}
+		target, e := res.Location()
+		must(e)
+		res, e = cl.Get(target.String())
+		must(e)
+		defer res.Body.Close()
 		if res.StatusCode != 200 {
 			t.Fatalf("interaction %d", res.StatusCode)
 		}
-		payload, e := io.ReadAll(res.Body)
-		must(e)
-		res = approve(t, cl, c, strings.Fields(string(payload)))
+		var prompt ax.Prompt
+		must(json.NewDecoder(res.Body).Decode(&prompt))
+		res = approve(t, cl, c, prompt)
 		defer res.Body.Close()
 		if res.StatusCode != 303 {
 			t.Fatalf("authorize status %d", res.StatusCode)

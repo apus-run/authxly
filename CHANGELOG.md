@@ -2,6 +2,11 @@
 
 All notable changes to `authxly` are documented in this file.
 
+## Unreleased
+
+- Fosite and the ZITADEL ledger adapter share a host-provided UI and the [Interactions API](interaction.go). Login recovery uses a same-origin POST. Approval requires selected scopes, with explicit opt-in for remembered and offline consent.
+- Policies can narrow the offer. Existing boolean functions work through `PolicyFunc`. Both engines use the approved scopes and forward trusted authentication facts to ID tokens. See the [migration guide](tasks/spec-authxly-api-migration.md#第三阶段必改项).
+
 ## [0.2.0] - 2026-12-30
 
 - Upgrade the root and all imported Authxly modules together. Typed grants, explicit client grant types, a single client registry and callback-based storage transactions are breaking changes. Follow the [migration guide](tasks/spec-authxly-api-migration.md) and reauthorize in a fresh namespace.

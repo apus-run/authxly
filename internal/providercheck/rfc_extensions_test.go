@@ -123,10 +123,7 @@ func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 		Policy: ax.PolicyFunc(func(_ context.Context, a ax.Access) (bool, error) {
 			return a.Subject == "alice" && !(a.ClientID == "tv" && denyDevice.Load()), nil
 		}),
-		Consent: func(w http.ResponseWriter, _ *http.Request, v ax.Consent) {
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(v)
-		},
+		UI:           testUI(nil),
 		Refresh:      &ax.RefreshConfig{},
 		AllowService: func(_ context.Context, svc ax.ServiceIdentity) (bool, error) { return svc.ClientID == "fapi", nil },
 		ResourceAuth: func(_ context.Context, id, secret string) (string, error) {
@@ -382,7 +379,8 @@ func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 		authURL := issuer + "/authorize?" + url.Values{"client_id": {"fapi"}, "request_uri": {parResp.RequestURI}}.Encode()
 		res, err := browser.Get(authURL)
 		check(t, err)
-		var consent ax.Consent
+		res = follow(t, browser, res)
+		var consent ax.Prompt
 		check(t, json.NewDecoder(res.Body).Decode(&consent))
 		res.Body.Close()
 		if res.StatusCode != http.StatusOK || consent.ID == "" {
@@ -398,8 +396,8 @@ func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 		}
 
 		// 2f. User approves consent -> 303 with authorization code.
-		appReq, err := http.NewRequest(http.MethodPost, issuer+"/approve", strings.NewReader(url.Values{
-			"id": {consent.ID}, "csrf": {consent.CSRF},
+		appReq, err := http.NewRequest(http.MethodPost, issuer+"/choose", strings.NewReader(url.Values{
+			"id": {consent.ID}, "csrf": {consent.CSRF}, "scope": consent.Scopes,
 		}.Encode()))
 		check(t, err)
 		appReq.Header.Set("Origin", issuer)

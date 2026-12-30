@@ -17,7 +17,7 @@ const (
 )
 
 // Policy evaluates each requested OAuth2/OIDC scope against an Authzly Engine via BatchCheck.
-// Explicit policy denials return (false, nil); engine or configuration faults return (false, err).
+// Only allowed scopes are offered. Configuration and engine failures propagate.
 type Policy struct {
 	Engine *z.Engine
 	// Tenant is the fixed Authzly tenant ID used when TenantFunc is nil.
@@ -36,18 +36,18 @@ type Policy struct {
 
 var _ ax.Policy = (*Policy)(nil)
 
-func (p *Policy) Allow(ctx context.Context, a ax.Access) (bool, error) {
+func (p *Policy) Decide(ctx context.Context, a ax.Access) (ax.Decision, error) {
 	if err := ctx.Err(); err != nil {
-		return false, err
+		return ax.Decision{}, err
 	}
 	if p == nil || p.Engine == nil {
-		return false, errors.New("authzly policy: engine unavailable")
+		return ax.Decision{}, errors.New("authzly policy: engine unavailable")
 	}
 	if a.Subject == "" || a.ClientID == "" || a.Audience == "" || len(a.Scopes) == 0 {
-		return false, nil
+		return ax.Decision{}, nil
 	}
 	if len(p.AllowedAudiences) > 0 && !slices.Contains(p.AllowedAudiences, a.Audience) {
-		return false, nil
+		return ax.Decision{}, nil
 	}
 
 	tenant := p.Tenant
@@ -55,11 +55,11 @@ func (p *Policy) Allow(ctx context.Context, a ax.Access) (bool, error) {
 		var err error
 		tenant, err = p.TenantFunc(ctx, a)
 		if err != nil {
-			return false, err
+			return ax.Decision{}, err
 		}
 	}
 	if tenant == "" {
-		return false, errors.New("authzly policy: missing tenant")
+		return ax.Decision{}, errors.New("authzly policy: missing tenant")
 	}
 
 	subKind := p.SubjectKind
@@ -78,7 +78,7 @@ func (p *Policy) Allow(ctx context.Context, a ax.Access) (bool, error) {
 	reqs := make([]z.Request, 0, len(a.Scopes))
 	for _, sc := range a.Scopes {
 		if sc == "" {
-			return false, nil
+			return ax.Decision{}, nil
 		}
 		resID := a.ClientID + "-" + sc
 		if p.ResourceID != nil {
@@ -94,15 +94,16 @@ func (p *Policy) Allow(ctx context.Context, a ax.Access) (bool, error) {
 
 	decisions, err := p.Engine.BatchCheck(ctx, reqs)
 	if err != nil {
-		return false, err
+		return ax.Decision{}, err
 	}
 	if len(decisions) != len(reqs) {
-		return false, errors.New("authzly policy: decision count mismatch")
+		return ax.Decision{}, errors.New("authzly policy: decision count mismatch")
 	}
-	for _, d := range decisions {
-		if !d.Allowed {
-			return false, nil
+	var out ax.Decision
+	for i, d := range decisions {
+		if d.Allowed {
+			out.Scopes = append(out.Scopes, a.Scopes[i])
 		}
 	}
-	return true, nil
+	return out, nil
 }

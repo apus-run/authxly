@@ -120,7 +120,9 @@ var ErrNoLogoutTarget = errors.New("authxly: no logout target")
 
 FUNCTIONS
 
-func Check(c context.Context, p Policy, a Access) error
+func Check(ctx context.Context, p Policy, a Access) error
+    Check requires every scope, including at redemption and token use.
+
 func Checkpoint(c context.Context, s Store, previous, next string) error
     Checkpoint advances a quiesced namespace. Pin next independently of backups.
     Never auto-initialize on startup. Use a fresh random identifier per cut.
@@ -278,6 +280,14 @@ type BackChannelLogoutClaims struct {
     BackChannelLogoutClaims represents the standard JWT claim set of an OIDC
     Back-Channel Logout 1.0 logout_token.
 
+type Binding = browser.Binding
+    Binding is opaque and valid only for the incoming interaction request.
+
+func Bind(r *http.Request) (Binding, error)
+    Bind parses the original request before the host reads its form. A GET
+    carries only id. A POST carries id, csrf and the host's decision in the form
+    body.
+
 type ClaimsRequest struct {
 	Subject       string
 	ClientID      string
@@ -354,13 +364,6 @@ type ClientSecret struct {
 type ClientView = Client
     ClientView is the previous name of Client.
 
-type Consent struct {
-	ID, CSRF, ClientID, Subject string
-	Scopes                      []string
-}
-    Consent contains display fields and two one-use form values for POST
-    /approve.
-
 type ConsentKey struct {
 	External                                    bool
 	Subject, ClientID, ClientRevision, Audience string
@@ -430,6 +433,20 @@ type DPoPVerifyInput struct {
     DPoPVerifyInput contains the HTTP request context and options required to
     verify an RFC 9449 DPoP proof JWT.
 
+type Decision struct {
+	Scopes []string
+	Reason string
+}
+    Decision limits the request to Scopes. An empty result denies access.
+    Reason is for host diagnostics only and is never sent to the client.
+
+func Decide(ctx context.Context, p Policy, a Access) (Decision, error)
+    Decide validates the requested scopes and accepts only a nonempty subset.
+
+type DecisionFunc func(context.Context, Access) (Decision, error)
+
+func (f DecisionFunc) Decide(c context.Context, a Access) (Decision, error)
+
 type Decorator func(Provider) Provider
     Decorator wraps one provider at assembly time. Its result must be
     concurrency safe.
@@ -440,11 +457,7 @@ type Deliver func(context.Context, Event) error
 type Dependencies struct {
 	// GrantIssued receives an internal grant reference after commit. Never expose it to the RP.
 	GrantIssued func(context.Context, string, Access)
-	Consent     func(http.ResponseWriter, *http.Request, Consent)
-	// BeginLogin is invoked when authorization requires authentication or reauthentication
-	// (unauthenticated, prompt=login, or max_age exceeded). If nil, unauthenticated
-	// requests return 401.
-	BeginLogin func(http.ResponseWriter, *http.Request, LoginRequest)
+	UI          UI
 	// EndSession terminates the exact host session identified by sessionRef.
 	// Setting EndSession enables the RP-Initiated logout endpoint and advertises
 	// end_session_endpoint in discovery.
@@ -661,12 +674,24 @@ type Grant struct {
 
 func (g Grant) Access() Access
 
+type GrantDecision struct {
+	Scopes            []string
+	Remember, Offline bool
+}
+    GrantDecision requires an explicit, nonempty selection.
+
+func (d GrantDecision) ValidFor(offered []string) bool
+    ValidFor checks the selected scopes and separate offline consent against the
+    offer.
+
 type GrantID string
 
 type GrantType string
 
 type Identity struct {
 	Subject, SessionRef string
+	ACR                 string
+	AMR                 []string
 	ReauthenticatedFor  string
 	AuthTime            time.Time
 }
@@ -676,6 +701,15 @@ func (i Identity) SatisfiesAuth(interactionID string, force bool, maxAge *time.D
     SatisfiesAuth reports whether the identity is authenticated and satisfies
     any force-reauthentication (prompt=login) or max_age constraint for
     interactionID.
+
+type InteractionID string
+
+type Interactions interface {
+	Get(context.Context, InteractionID, Binding) (Prompt, error)
+	Resume(context.Context, InteractionID, Binding) (Redirect, error)
+	Approve(context.Context, InteractionID, Binding, GrantDecision) (Redirect, error)
+	Deny(context.Context, InteractionID, Binding) (Redirect, error)
+}
 
 type JARConfig struct {
 	// ClientKeys resolves registered public keys for the requesting client.
@@ -734,6 +768,10 @@ func (l Ledger) Approve(c context.Context, k, ref string, body []byte, id string
 func (l Ledger) ApproveDevice(c context.Context, userCode, subject, sessionRef string) (bool, error)
     ApproveDevice atomically approves a pending device authorization request on
     behalf of an authenticated host user and consumes the user_code.
+
+func (l Ledger) ApproveScopes(c context.Context, k, ref string, body []byte, id string, scopes []string) (bool, error)
+    ApproveScopes issues a grant for an explicit subset of the pending consent.
+    An OpenID request must remain an OpenID request.
 
 func (l Ledger) ApproveSilent(c context.Context, k, ref string, body []byte, a Access, redirect string) (bool, error)
     ApproveSilent atomically issues an authorization code grant without a
@@ -978,14 +1016,6 @@ func (l Ledger) VerifyClientSecret(c context.Context, clientID, secret string) e
 
 func (l Ledger) VerifySecret(ctx context.Context, id ClientID, secret string) error
 
-type LoginRequest struct {
-	InteractionID, ClientID string
-	Force                   bool
-	MaxAge                  *time.Duration // nil unspecified, 0 requires fresh authentication
-}
-    LoginRequest carries an opaque interaction handle for host login or
-    reauthentication. Never accept an arbitrary return URL from the client.
-
 type LoginState struct {
 	ClientID, ClientRevision, Query, Browser string
 	Force                                    bool
@@ -1065,21 +1095,19 @@ func (c *PARConfig) Lifetime() time.Duration
     and capped at 10m.
 
 type Policy interface {
-	Allow(context.Context, Access) (bool, error)
+	Decide(context.Context, Access) (Decision, error)
 }
 
 func AllOf(policies ...Policy) Policy
-    AllOf composes multiple policies by intersection (logical AND). Every policy
-    must allow the access; an empty list, nil policy, or error fails closed.
+    AllOf intersects decisions about the same original request.
 
 func WithSession(next Policy, status SessionStatus, ref string) Policy
-    WithSession narrows a decision by querying SessionStatus at the point of
-    use. A missing or expired login cannot be overridden by a policy result.
-    The returned object belongs to one request.
+    WithSession checks the active session before evaluating the policy.
 
 type PolicyFunc func(context.Context, Access) (bool, error)
+    PolicyFunc adapts an all-or-nothing policy.
 
-func (f PolicyFunc) Allow(c context.Context, a Access) (bool, error)
+func (f PolicyFunc) Decide(c context.Context, a Access) (Decision, error)
 
 type Profile struct {
 	Name          string
@@ -1093,6 +1121,22 @@ type Profile struct {
 type ProfileFunc func(context.Context, string) (string, error)
     ProfileFunc returns the name permitted by the profile scope.
 
+type Prompt struct {
+	Kind                        PromptKind
+	ID, CSRF, ClientID, Subject string
+	Scopes                      []string
+	Force                       bool
+	MaxAge                      *time.Duration
+}
+    Prompt contains only display data and one-use form values.
+
+type PromptKind string
+
+const (
+	PromptLogin          PromptKind = "login"
+	PromptReauthenticate PromptKind = "reauthenticate"
+	PromptConsent        PromptKind = "consent"
+)
 type Provider interface {
 	OAuth2Provider
 	OIDCProvider
@@ -1124,6 +1168,10 @@ type Reader interface {
 }
     Reader is valid only within the callback. Get returns an independent copy or
     ErrNotFound. Reads in a successful View share one logical snapshot.
+
+type Redirect = browser.Redirect
+    Redirect is a provider-created HTTP handler. A zero value refuses to
+    redirect.
 
 type RefreshConfig struct {
 	// OnlineTTL is the maximum lifetime for session-bound refresh tokens (default 24h).
@@ -1361,6 +1409,9 @@ type Tx interface {
 	Delete(context.Context, string) error
 }
     Tx reads its own writes. Set copies its input and Delete is idempotent.
+
+type UI func(Interactions) (string, http.Handler)
+    UI is called once at assembly. Return a local path and its GET/POST handler.
 
 
 === ./resource ===

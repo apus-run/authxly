@@ -4,6 +4,8 @@ Authxly 是可嵌入 Go 应用的 OAuth 2.0、OpenID Connect 和 SSO 协议库�
 
 > **v0.2.0 是破坏性升级。** 根模块和所用子模块请同步升级。从维护版迁移时须[切换存储分区并重新授权](docs/SPEC.md#62-第一阶段迁移边界)。ZITADEL 接入 Authxly 账本时，发现文档只声明授权码、Basic 客户端认证和实际启用的可选端点。
 
+**开发分支**　Fosite 和 ZITADEL 账本适配器共用 [Interactions](interaction.go) 和[同一套宿主页](examples/hostui.go)，支持策略裁剪和用户部分授权。见[迁移说明](tasks/spec-authxly-api-migration.md#第三阶段必改项)。这些接口尚未发布，下方安装命令对应 [v0.2.0 的代码和示例](https://github.com/apus-run/authxly/tree/v0.2.0)。
+
 ## 安装与能力范围
 
 在已有 Go 模块中选择需要的包。根模块要求 Go 1.25.0，子模块的最低版本见[模块清单](docs/RELEASE_CANDIDATE.md#3-模块与依赖)。
@@ -37,7 +39,7 @@ go get github.com/apus-run/authxly/contrib/oidcclient@v0.2.0
 在仓库根目录执行下列命令，无需数据库或上游身份服务。
 
 ```sh
-(cd examples && GOWORK=off go test -mod=readonly -count=1 -run '^Example_service$' -v .)
+(cd examples && go test -mod=readonly -count=1 -run '^Example_service$' -v .)
 ```
 
 [完整示例](examples/service_test.go)用临时凭据发起一次 HTTP Basic 请求，断言返回 `200 no-store`。实际接入时换成持久化 `Store`、自己的机密客户端和 `AllowService` 策略。无需登录页面、回调地址或签名密钥。只有配置 `ResourceAuth` 才同时提供内省和撤销。
@@ -62,8 +64,6 @@ mux.Handle("/", ax.Wrap(h, accessLog))
 ```sh
 ./verify.sh --root-only
 ./verify.sh --workspace
-python3 scripts/check_consumer.py --released
-python3 scripts/check_consumer.py --migration
 ```
 
 - [协议规格](docs/SPEC.md)说明路由、交互、存储和恢复契约。[轻量接入决策](tasks/spec-authxly-kiss.md)记录参考项目与取舍。

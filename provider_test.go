@@ -368,3 +368,26 @@ func TestEndpointMiddleware(t *testing.T) {
 		t.Fatal("accepted a typed nil middleware result")
 	}
 }
+
+func TestPolicyScopeIntersection(t *testing.T) {
+	a := ax.Access{Subject: "alice", ClientID: "app", Audience: "api", Scopes: []string{"openid", "profile", "read"}}
+	only := func(scope string) ax.Policy {
+		return ax.DecisionFunc(func(_ context.Context, in ax.Access) (ax.Decision, error) {
+			return ax.Decision{Scopes: []string{"openid", scope}}, nil
+		})
+	}
+	p := ax.AllOf(only("profile"), only("read"))
+	d, err := p.Decide(t.Context(), a)
+	if err != nil || strings.Join(d.Scopes, " ") != "openid" {
+		t.Fatalf("intersection: %v %v", d, err)
+	}
+	if !errors.Is(ax.Check(t.Context(), p, a), ax.ErrDenied) {
+		t.Fatal("partial policy accepted for existing grant")
+	}
+	for _, s := range []string{"admin", "openid", ""} {
+		d, err := ax.AllOf(only(s)).Decide(t.Context(), a)
+		if !errors.Is(err, ax.ErrDenied) || len(d.Scopes) != 0 {
+			t.Errorf("invalid decision: %v %v", d, err)
+		}
+	}
+}

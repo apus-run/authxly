@@ -3,26 +3,16 @@ package fosite
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
-	"time"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/ssohttp"
 	"github.com/ory/fosite/handler/openid"
 )
-
-func (c Config) registration(ctx context.Context, q url.Values, refresh *ax.RefreshConfig) (ax.Client, error) {
-	client, found, err := c.resolveClient(ctx, q.Get("client_id"))
-	if err != nil {
-		return ax.Client{}, err
-	}
-	if !found {
-		return ax.Client{}, ax.ErrDenied
-	}
-	return client, c.validateRegistration(client, q, refresh)
-}
 
 func (c Config) validateRegistration(client ax.Client, q url.Values, refresh *ax.RefreshConfig) error {
 	if q.Get("response_type") != "code" {
@@ -68,77 +58,28 @@ func (c Config) validateRegistration(client ax.Client, q url.Values, refresh *ax
 	return nil
 }
 
-func registrationError(w http.ResponseWriter, err error, denied int) {
-	if !ax.IsDenied(err) {
-		denied = http.StatusServiceUnavailable
+func (c Config) authorize(ctx context.Context, flow *ssohttp.Flow, approval ssohttp.Approval) (string, error) {
+	db := flow.Ledger(ctx)
+	q, id, access := approval.Query, approval.Identity, approval.Access
+	r, err := http.NewRequestWithContext(ctx, "GET", c.Issuer+authorizePath+"?"+q.Encode(), nil)
+	if err != nil {
+		return "", err
 	}
-	w.WriteHeader(denied)
-}
-
-// Native public clients always require interactive consent. Both lookup and
-// saving must refer to the same registration that was shown to the user.
-func (c Config) rememberedConsent(ctx context.Context, db ax.Ledger, h Dependencies, subject string, client ax.Client) (ax.ConsentKey, ax.RememberedConsent, error) {
-	if client.Public && slices.ContainsFunc(client.RedirectURIs, func(u string) bool { return !strings.HasPrefix(u, "https://") }) {
-		return ax.ConsentKey{}, ax.RememberedConsent{}, nil
-	}
-	key, ok, err := db.ConsentKeyFor(ctx, subject, client.ID, c.Audience)
-	if err != nil || !ok || key.ClientRevision != client.Revision {
-		return ax.ConsentKey{}, ax.RememberedConsent{}, err
-	}
-	rc, found, err := h.Consents.Find(ctx, key)
-	if !found {
-		rc = ax.RememberedConsent{}
-	}
-	return key, rc, err
-}
-
-func (c Config) saveRememberedConsent(ctx context.Context, db ax.Ledger, h Dependencies, subject string, client ax.Client, approved []string) {
-	key, prev, err := c.rememberedConsent(ctx, db, h, subject, client)
-	if err != nil || key.ClientID == "" {
-		return
-	}
-	now := time.Now()
-	merged := slices.Clone(approved)
-	if prev.ExpiresAt.IsZero() || now.Before(prev.ExpiresAt) {
-		for _, sc := range prev.Scopes {
-			if !slices.Contains(merged, sc) {
-				merged = append(merged, sc)
-			}
-		}
-	}
-	_ = h.Consents.Save(ctx, key, ax.RememberedConsent{
-		Scopes:    merged,
-		ExpiresAt: now.Add(h.ConsentDuration()),
-	})
-}
-
-func (c Config) authorize(db ax.Ledger, h Dependencies, w http.ResponseWriter, r *http.Request, client ax.Client, pending, loginID, browser string, remember bool, at time.Time, id ax.Identity) {
-	ctx := r.Context()
-	q := r.URL.Query()
-	p, m := c.protocol(client, q.Get("redirect_uri"), c.priv)
+	p, m := c.protocol(approval.Client, q.Get("redirect_uri"), c.priv)
 	ar, err := p.NewAuthorizeRequest(ctx, r)
 	if err != nil {
-		http.Error(w, "request rejected", 400)
-		return
+		return "", ax.ErrDenied
 	}
-	access := ax.Access{ClientRevision: client.Revision, Subject: id.Subject, ClientID: ar.GetClient().GetID(), Audience: c.Audience, Scopes: slices.Clone(ar.GetRequestedScopes())}
-	if err := h.Bound(ctx, id.SessionRef, access); err != nil {
-		if pending == "" {
-			c.redirectAccessError(w, r, q, err)
-		} else {
-			registrationError(w, err, 403)
-		}
-		return
-	}
-	// The approve endpoint binds a single consent to this server-side request.
-	for _, s := range ar.GetRequestedScopes() {
-		ar.GrantScope(s)
+	for _, scope := range access.Scopes {
+		ar.GrantScope(scope)
 	}
 	session := openid.NewDefaultSession()
 	session.Subject = id.Subject
 	session.Claims.Subject = id.Subject
 	session.Claims.AuthTime = id.AuthTime
-	session.Claims.RequestedAt = at
+	session.Claims.RequestedAt = approval.At
+	session.Claims.AuthenticationContextClassReference = id.ACR
+	session.Claims.AuthenticationMethodsReferences = slices.Clone(id.AMR)
 	if ar.GetGrantedScopes().Has("openid") {
 		if sid := ax.SessionID(c.Issuer, ar.GetClient().GetID(), id.SessionRef); sid != "" {
 			session.Claims.Add("sid", sid)
@@ -146,13 +87,11 @@ func (c Config) authorize(db ax.Ledger, h Dependencies, w http.ResponseWriter, r
 	}
 	resp, err := p.NewAuthorizeResponse(ctx, ar, session)
 	if err != nil {
-		w.WriteHeader(503)
-		return
+		return "", err
 	}
 	code := resp.GetCode()
 	if len(m.AuthorizeCodes) != 1 || len(m.PKCES) != 1 {
-		w.WriteHeader(500)
-		return
+		return "", errors.New("fosite: incomplete authorization response")
 	}
 	var rec record
 	for _, a := range m.AuthorizeCodes {
@@ -165,40 +104,34 @@ func (c Config) authorize(db ax.Ledger, h Dependencies, w http.ResponseWriter, r
 		rec.OIDC = pack(a)
 	}
 	if rec.Code.ID == "" || rec.PKCE.ID != rec.Code.ID || ar.GetGrantedScopes().Has("openid") && rec.OIDC.ID != rec.Code.ID {
-		w.WriteHeader(500)
-		return
+		return "", errors.New("fosite: incomplete authorization response")
 	}
 	b, err := json.Marshal(rec)
 	if err != nil {
-		w.WriteHeader(503)
-		return
+		return "", err
 	}
 	var ok bool
-	var e error
 	switch {
-	case pending != "":
-		ok, e = db.Approve(ctx, digest(code), id.SessionRef, b, pending)
-	case loginID != "":
-		ok, e = db.ApproveSilentFromLogin(ctx, loginID, browser, digest(code), id.SessionRef, b, access, q.Get("redirect_uri"))
+	case approval.ID != "":
+		ok, err = db.ApproveScopes(ctx, digest(code), id.SessionRef, b, digest(approval.ID), access.Scopes)
+	case approval.LoginID != "":
+		ok, err = db.ApproveSilentFromLogin(ctx, approval.LoginID, approval.Browser, digest(code), id.SessionRef, b, access, q.Get("redirect_uri"))
 	default:
-		ok, e = db.ApproveSilent(ctx, digest(code), id.SessionRef, b, access, q.Get("redirect_uri"))
+		ok, err = db.ApproveSilent(ctx, digest(code), id.SessionRef, b, access, q.Get("redirect_uri"))
 	}
-	if e != nil {
-		registrationError(w, e, 403)
-		return
+	if err != nil {
+		return "", err
 	}
 	if !ok {
-		w.WriteHeader(403)
-		return
+		return "", ax.ErrDenied
 	}
-	if pending != "" && remember && h.Consents != nil {
-		c.saveRememberedConsent(ctx, db, h, id.Subject, client, access.Scopes)
-	}
-	h.NotifyGrantIssued(ctx, digest(code), access)
+	flow.Issued(ctx, digest(code), approval)
 	resp.AddParameter("iss", c.Issuer)
-	p.WriteAuthorizeResponse(ctx, w, ar, resp)
-}
-func browserProof(c Config, id ax.Identity, csrf, browserHash string) string {
-	raw, _ := json.Marshal([]string{c.Issuer, c.Audience, id.Subject, id.SessionRef, csrf, browserHash})
-	return digest(string(raw))
+	dest := ar.GetRedirectURI()
+	params := dest.Query()
+	for key, values := range resp.GetParameters() {
+		params[key] = values
+	}
+	dest.RawQuery = params.Encode()
+	return dest.String(), nil
 }

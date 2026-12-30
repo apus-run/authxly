@@ -1,21 +1,14 @@
 package fosite
 
 import (
-	"errors"
+	"context"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
-	"time"
 
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/internal/ssohttp"
 )
-
-// An absent login may start an interaction. An unavailable identity source must not.
-func loginUnavailable(err error) bool {
-	return err != nil && !ax.IsDenied(err) && !errors.Is(err, http.ErrNoCookie)
-}
 
 // Only redirect errors for previously validated authorization requests.
 func (c Config) redirectAccessError(w http.ResponseWriter, r *http.Request, q url.Values, err error) {
@@ -26,7 +19,10 @@ func (c Config) redirectAccessError(w http.ResponseWriter, r *http.Request, q ur
 	ssohttp.RedirectError(w, r, q.Get("redirect_uri"), code, q.Get("state"), c.Issuer)
 }
 
-func interaction(mux *http.ServeMux, db ax.Ledger, h Dependencies, c Config) {
+func interaction(mux *http.ServeMux, db ax.Ledger, h Dependencies, c Config) error {
+	flow := &ssohttp.Flow{Host: h, Audience: c.Audience, Issuer: func(context.Context) string { return c.Issuer }}
+	flow.IssueCode = func(ctx context.Context, a ssohttp.Approval) (string, error) { return c.authorize(ctx, flow, a) }
+
 	mux.HandleFunc("GET "+authorizePath, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if len(r.URL.RawQuery) > 8192 {
@@ -113,13 +109,7 @@ func interaction(mux *http.ServeMux, db ax.Ledger, h Dependencies, c Config) {
 			return
 		}
 		if err := c.validateRegistration(client, q, h.Refresh); err != nil {
-			registrationError(w, err, 400)
-			return
-		}
-		force, promptConsent, none, pErr := ssohttp.ParsePrompt(q.Get("prompt"))
-		maxAge, mErr := ssohttp.ParseMaxAge(q.Get("max_age"))
-		if pErr != nil || mErr != nil {
-			ssohttp.RedirectError(w, r, q.Get("redirect_uri"), "invalid_request", q.Get("state"), c.Issuer)
+			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
 		p, _ := c.protocol(client, q.Get("redirect_uri"), c.priv)
@@ -128,242 +118,17 @@ func interaction(mux *http.ServeMux, db ax.Ledger, h Dependencies, c Config) {
 			w.WriteHeader(400)
 			return
 		}
-		browserHash := ssohttp.EnsureBrowserCookie(w, r)
-		id, err := h.Login.Current(r)
-		if loginUnavailable(err) {
-			ssohttp.RedirectError(w, r, q.Get("redirect_uri"), "temporarily_unavailable", q.Get("state"), c.Issuer)
-			return
-		}
-		authenticated := err == nil && id.SatisfiesAuth("", force, maxAge, time.Now())
-
-		if !authenticated {
-			if none {
-				ssohttp.RedirectError(w, r, q.Get("redirect_uri"), "login_required", q.Get("state"), c.Issuer)
-				return
-			}
-			if h.BeginLogin == nil {
-				w.WriteHeader(401)
-				return
-			}
-			handle := random()
-			needForce := force || (maxAge != nil && *maxAge == 0)
-			if err := db.BeginLogin(r.Context(), digest(handle), browserHash, client, q.Encode(), needForce, maxAge, ar.GetRequestedAt()); err != nil {
-				registrationError(w, err, 403)
-				return
-			}
-			h.BeginLogin(w, r, ax.LoginRequest{InteractionID: handle, ClientID: q.Get("client_id"), Force: needForce, MaxAge: maxAge})
-			return
-		}
-
-		access := ax.Access{ClientRevision: client.Revision, Subject: id.Subject, ClientID: client.ID, Audience: c.Audience, Scopes: ar.GetRequestedScopes()}
-		if err := h.Bound(r.Context(), id.SessionRef, access); err != nil {
+		_, dest, err := flow.Start(w, r, client, q, ar.GetRequestedAt())
+		switch err {
+		case nil:
+			http.Redirect(w, r, dest, http.StatusSeeOther)
+		case ax.ErrInvalid:
+			ssohttp.RedirectError(w, r, q.Get("redirect_uri"), "invalid_request", q.Get("state"), c.Issuer)
+		case ssohttp.ErrLoginRequired, ssohttp.ErrConsentRequired:
+			ssohttp.RedirectError(w, r, q.Get("redirect_uri"), err.Error(), q.Get("state"), c.Issuer)
+		default:
 			c.redirectAccessError(w, r, q, err)
-			return
 		}
-		if !promptConsent && h.Consents != nil {
-			_, remembered, err := c.rememberedConsent(r.Context(), db, h, id.Subject, client)
-			if err != nil {
-				ssohttp.RedirectError(w, r, q.Get("redirect_uri"), "temporarily_unavailable", q.Get("state"), c.Issuer)
-				return
-			}
-			if remembered.Covers(access.Scopes, time.Now()) {
-				c.authorize(db, h, w, r, client, "", "", "", false, ar.GetRequestedAt(), id)
-				return
-			}
-		}
-		if none {
-			ssohttp.RedirectError(w, r, q.Get("redirect_uri"), "consent_required", q.Get("state"), c.Issuer)
-			return
-		}
-		handle, csrf := random(), random()
-		err = db.BeginAccess(r.Context(), digest(handle), id.SessionRef, browserProof(c, id, csrf, browserHash), q.Encode(), ar.GetRequestedAt(), access, q.Get("redirect_uri"))
-		if err != nil {
-			registrationError(w, err, 403)
-			return
-		}
-		h.Consent(w, r, Consent{ID: handle, CSRF: csrf, ClientID: ar.GetClient().GetID(), Subject: id.Subject, Scopes: slices.Clone(ar.GetRequestedScopes())})
 	})
-	mux.HandleFunc("GET "+authorizePath+"/resume", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		q, parseErr := url.ParseQuery(r.URL.RawQuery)
-		if parseErr != nil || len(q) != 1 || len(q["id"]) != 1 || q.Get("id") == "" {
-			w.WriteHeader(400)
-			return
-		}
-		browserHash, ok := ssohttp.ReadBrowserCookie(r)
-		if !ok {
-			w.WriteHeader(403)
-			return
-		}
-		handle := q.Get("id")
-		st, found, err := db.PeekLogin(r.Context(), digest(handle), browserHash)
-		if err != nil {
-			w.WriteHeader(503)
-			return
-		}
-		if !found {
-			w.WriteHeader(403)
-			return
-		}
-		id, err := h.Login.Current(r)
-		if loginUnavailable(err) {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		if err != nil || !id.SatisfiesAuth(handle, st.Force, st.MaxAge, time.Now()) {
-			w.WriteHeader(401)
-			return
-		}
-		rebuilt, err := http.NewRequestWithContext(r.Context(), "GET", c.Issuer+authorizePath+"?"+st.Query, nil)
-		if err != nil {
-			w.WriteHeader(500)
-			return
-		}
-		origQ := rebuilt.URL.Query()
-		client, err := c.registration(r.Context(), origQ, h.Refresh)
-		if err != nil {
-			registrationError(w, err, 403)
-			return
-		}
-		if client.Revision != st.ClientRevision {
-			w.WriteHeader(403)
-			return
-		}
-		p, _ := c.protocol(client, origQ.Get("redirect_uri"), c.priv)
-		ar, err := p.NewAuthorizeRequest(r.Context(), rebuilt)
-		if err != nil {
-			w.WriteHeader(400)
-			return
-		}
-		access := ax.Access{ClientRevision: client.Revision, Subject: id.Subject, ClientID: ar.GetClient().GetID(), Audience: c.Audience, Scopes: ar.GetRequestedScopes()}
-		if err := h.Bound(r.Context(), id.SessionRef, access); err != nil {
-			c.redirectAccessError(w, r, origQ, err)
-			return
-		}
-		_, promptConsent, _, _ := ssohttp.ParsePrompt(origQ.Get("prompt"))
-		if !promptConsent && h.Consents != nil {
-			_, remembered, err := c.rememberedConsent(r.Context(), db, h, id.Subject, client)
-			if err != nil {
-				ssohttp.RedirectError(w, r, origQ.Get("redirect_uri"), "temporarily_unavailable", origQ.Get("state"), c.Issuer)
-				return
-			}
-			if remembered.Covers(access.Scopes, time.Now()) {
-				c.authorize(db, h, w, rebuilt, client, "", digest(handle), browserHash, false, st.At, id)
-				return
-			}
-		}
-		consentHandle, csrf := random(), random()
-		err = db.CompleteLogin(r.Context(), digest(handle), browserHash, digest(consentHandle), id.SessionRef, browserProof(c, id, csrf, browserHash), st.Query, st.At, access, origQ.Get("redirect_uri"))
-		if err != nil {
-			registrationError(w, err, 403)
-			return
-		}
-		h.Consent(w, r, Consent{ID: consentHandle, CSRF: csrf, ClientID: ar.GetClient().GetID(), Subject: id.Subject, Scopes: slices.Clone(ar.GetRequestedScopes())})
-	})
-	mux.HandleFunc("POST /approve", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		id, err := h.Login.Current(r)
-		if loginUnavailable(err) {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		if err != nil || id.AuthTime.IsZero() || r.Header.Get("Origin") != c.Issuer {
-			w.WriteHeader(403)
-			return
-		}
-		browserHash, ok := ssohttp.ReadBrowserCookie(r)
-		if !ok {
-			w.WriteHeader(403)
-			return
-		}
-		r.Body = http.MaxBytesReader(w, r.Body, 16384)
-		if err := r.ParseForm(); err != nil {
-			var maxErr *http.MaxBytesError
-			if errors.As(err, &maxErr) {
-				w.WriteHeader(413)
-				return
-			}
-			w.WriteHeader(400)
-			return
-		}
-		if len(r.PostForm["id"]) != 1 || len(r.PostForm["csrf"]) != 1 || r.URL.RawQuery != "" {
-			w.WriteHeader(400)
-			return
-		}
-		isDeny := false
-		hasOfflineConsent := false
-		remember := h.Consents != nil
-		for k, vals := range r.PostForm {
-			if len(vals) != 1 {
-				w.WriteHeader(400)
-				return
-			}
-			switch k {
-			case "id", "csrf":
-			case "decision":
-				if vals[0] != "deny" {
-					w.WriteHeader(400)
-					return
-				}
-				isDeny = true
-			case "offline_access":
-				if vals[0] != "approve" {
-					w.WriteHeader(400)
-					return
-				}
-				hasOfflineConsent = true
-			case "remember":
-				if h.Consents == nil || (vals[0] != "true" && vals[0] != "false") {
-					w.WriteHeader(400)
-					return
-				}
-				remember = vals[0] == "true"
-			default:
-				w.WriteHeader(400)
-				return
-			}
-		}
-		if isDeny && (hasOfflineConsent || r.PostForm.Has("remember")) {
-			w.WriteHeader(400)
-			return
-		}
-		pf := browserProof(c, id, r.PostForm.Get("csrf"), browserHash)
-		query, at, err := db.Pending(r.Context(), digest(r.PostForm.Get("id")), id.SessionRef, pf)
-		if err != nil {
-			w.WriteHeader(503)
-			return
-		}
-		if query == "" {
-			w.WriteHeader(403)
-			return
-		}
-		rebuilt, err := http.NewRequestWithContext(r.Context(), "GET", c.Issuer+"/authorize?"+query, nil)
-		if err != nil {
-			w.WriteHeader(500)
-			return
-		}
-
-		q := rebuilt.URL.Query()
-		client, err := c.registration(r.Context(), q, h.Refresh)
-		if err != nil {
-			registrationError(w, err, 403)
-			return
-		}
-		if isDeny {
-			dest, e := db.Deny(r.Context(), digest(r.PostForm.Get("id")), id.SessionRef, pf, q.Get("redirect_uri"), q.Get("state"))
-			if e != nil {
-				registrationError(w, e, 403)
-				return
-			}
-			http.Redirect(w, r, dest, 303)
-			return
-		}
-		reqScopes := strings.Split(q.Get("scope"), " ")
-		wantsOffline := slices.Contains(reqScopes, "offline_access")
-		if wantsOffline != hasOfflineConsent {
-			w.WriteHeader(400)
-			return
-		}
-		c.authorize(db, h, w, rebuilt, client, digest(r.PostForm.Get("id")), "", "", remember, at, id)
-	})
+	return flow.Mount(mux, nil)
 }

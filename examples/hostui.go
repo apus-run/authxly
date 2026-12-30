@@ -17,11 +17,15 @@ var (
 <h1>授权确认</h1>
 <p>当前账号：{{.Subject}}</p>
 <p>应用标识：{{.ClientID}}</p>
-<ul>{{range .Scopes}}<li>{{.}}</li>{{end}}</ul>
-<form method="post" action="/approve">
+<form method="post" action="/interaction">
+{{range .Scopes}}
+{{if eq . "openid"}}<input type="hidden" name="scope" value="openid">openid（必需）
+{{else if eq . "offline_access"}}<label><input type="checkbox" name="offline" value="yes">允许离线访问</label>
+{{else}}<label><input type="checkbox" name="scope" value="{{.}}">{{.}}</label>{{end}}
+{{end}}
 <input type="hidden" name="id" value="{{.ID}}">
 <input type="hidden" name="csrf" value="{{.CSRF}}">
-<button type="submit">同意授权</button>
+<button type="submit" name="decision" value="approve">同意授权</button>
 <button type="submit" name="decision" value="deny">拒绝</button>
 </form>
 </body></html>`))
@@ -30,9 +34,14 @@ var (
 <html lang="zh-CN"><body>
 <h1>{{if .Force}}请重新验证身份{{else}}统一身份登录{{end}}</h1>
 <p>应用标识：{{.ClientID}}</p>
-<form method="post" action="{{.Action}}">
-<input type="hidden" name="interaction_id" value="{{.InteractionID}}">
-<button type="submit">继续登录</button>
+<form method="post" action="/login">
+<input type="hidden" name="id" value="{{.ID}}">
+<button type="submit">前往登录</button>
+</form>
+<form method="post" action="/interaction">
+<input type="hidden" name="id" value="{{.ID}}">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<button name="decision" value="resume">登录完成，继续授权</button>
 </form>
 </body></html>`))
 
@@ -59,32 +68,63 @@ func setSafeHTMLHeaders(w http.ResponseWriter) {
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; form-action 'self'")
 }
 
-// RenderConsent writes a hardened HTML consent confirmation page with explicit approve and deny controls.
-func RenderConsent(w http.ResponseWriter, _ *http.Request, v ax.Consent) {
-	setSafeHTMLHeaders(w)
-	_ = consentPage.Execute(w, v)
+// InteractionUI is shared by both providers. The host authenticates at /login
+// with its own CSRF protection and returns to /interaction?id=… after login.
+func InteractionUI(ui ax.Interactions) (string, http.Handler) {
+	return "/interaction", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		setSafeHTMLHeaders(w)
+		b, err := ax.Bind(r)
+		if err != nil {
+			w.WriteHeader(403)
+			return
+		}
+		id := ax.InteractionID(r.Form.Get("id"))
+		var next ax.Redirect
+		if r.Method == "GET" {
+			var p ax.Prompt
+			p, err = ui.Get(r.Context(), id, b)
+			if err == nil {
+				renderPrompt(w, p)
+				return
+			}
+		} else if len(r.PostForm["decision"]) == 1 {
+			switch r.PostForm.Get("decision") {
+			case "resume":
+				next, err = ui.Resume(r.Context(), id, b)
+			case "deny":
+				next, err = ui.Deny(r.Context(), id, b)
+			case "approve":
+				d := ax.GrantDecision{Scopes: r.PostForm["scope"], Offline: r.PostForm.Get("offline") == "yes"}
+				if d.Offline {
+					d.Scopes = append(d.Scopes, "offline_access")
+				}
+				next, err = ui.Approve(r.Context(), id, b, d)
+			default:
+				err = ax.ErrDenied
+			}
+		} else {
+			err = ax.ErrDenied
+		}
+		if err != nil {
+			if ax.IsDenied(err) {
+				w.WriteHeader(403)
+			} else {
+				w.WriteHeader(503)
+			}
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
-// RenderLogin returns a BeginLogin handler rendering an opaque-handle login/reauthentication form.
-func RenderLogin(action string) func(http.ResponseWriter, *http.Request, ax.LoginRequest) {
-	if action == "" {
-		action = "/login"
+func renderPrompt(w http.ResponseWriter, p ax.Prompt) {
+	setSafeHTMLHeaders(w)
+	if p.Kind == ax.PromptConsent {
+		_ = consentPage.Execute(w, p)
+		return
 	}
-	return func(w http.ResponseWriter, _ *http.Request, req ax.LoginRequest) {
-		setSafeHTMLHeaders(w)
-		w.WriteHeader(http.StatusUnauthorized)
-		_ = loginPage.Execute(w, struct {
-			Action        string
-			InteractionID string
-			ClientID      string
-			Force         bool
-		}{
-			Action:        action,
-			InteractionID: req.InteractionID,
-			ClientID:      req.ClientID,
-			Force:         req.Force || (req.MaxAge != nil && *req.MaxAge == 0),
-		})
-	}
+	w.WriteHeader(http.StatusUnauthorized)
+	_ = loginPage.Execute(w, p)
 }
 
 // RenderLogout writes a hardened HTML logout confirmation page with explicit confirm and cancel controls.
@@ -109,8 +149,7 @@ func MountFull(
 		Login:       login,
 		Status:      status,
 		Policy:      policy,
-		Consent:     RenderConsent,
-		BeginLogin:  RenderLogin("/login"),
+		UI:          InteractionUI,
 		EndSession:  endSession,
 		Logout:      RenderLogout,
 		ReadProfile: readProfile,

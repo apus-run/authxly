@@ -201,7 +201,6 @@ func loadState(t *testing.T, l ax.Ledger, phase string) (handoff, string) {
 type host struct {
 	http.Handler
 	secret, session string
-	consent         ax.Consent
 }
 
 func newHost(t *testing.T, l ax.Ledger, state handoff, user string) *host {
@@ -216,7 +215,6 @@ func newHost(t *testing.T, l ax.Ledger, state handoff, user string) *host {
 		}),
 		Status:       ax.StatusFunc(func(context.Context, string, string) (bool, error) { return true, nil }),
 		Policy:       ax.PolicyFunc(func(context.Context, ax.Access) (bool, error) { return true, nil }),
-		Consent:      func(_ http.ResponseWriter, _ *http.Request, c ax.Consent) { host.consent = c },
 		AllowService: func(context.Context, ax.ServiceIdentity) (bool, error) { return true, nil },
 		ResourceAuth: func(_ context.Context, id, secret string) (string, error) {
 			if id == "api" && secret == state.Secret {
@@ -225,7 +223,7 @@ func newHost(t *testing.T, l ax.Ledger, state handoff, user string) *host {
 			return "", ax.ErrDenied
 		},
 	}
-	directory(l, &h)
+	configure(l, &h)
 	op, err := fosite.New(fosite.Config{Issuer: issuer, Audience: "api", Key: state.SigningKey, Secret: state.Protocol}, h)
 	check(t, err)
 	host.Handler = op
@@ -261,18 +259,29 @@ func (h *host) issue(t *testing.T) credentials {
 		"code_challenge": {oauth2.S256ChallengeFromVerifier(c.Verifier)},
 	}
 	authorize := func() string {
-		h.consent = ax.Consent{}
 		t.Helper()
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest("GET", issuer+"/authorize?"+q.Encode(), nil))
-		if w.Code != 200 || h.consent.ID == "" {
+		cookies := w.Result().Cookies()
+		if w.Code == 303 {
+			target, err := w.Result().Location()
+			check(t, err)
+			r := httptest.NewRequest("GET", issuer+target.RequestURI(), nil)
+			for _, c := range cookies {
+				r.AddCookie(c)
+			}
+			w = httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+		}
+		var prompt struct{ ID, CSRF string }
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &prompt) != nil || prompt.ID == "" {
 			t.Fatalf("authorize %d", w.Code)
 		}
-		form := url.Values{"id": {h.consent.ID}, "csrf": {h.consent.CSRF}}
+		form := url.Values{"id": {prompt.ID}, "csrf": {prompt.CSRF}}
 		r := httptest.NewRequest("POST", issuer+"/approve", strings.NewReader(form.Encode()))
 		r.Header.Set("Origin", issuer)
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		for _, cookie := range w.Result().Cookies() {
+		for _, cookie := range cookies {
 			r.AddCookie(cookie)
 		}
 		w = httptest.NewRecorder()

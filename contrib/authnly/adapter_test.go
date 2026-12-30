@@ -28,7 +28,7 @@ func TestAdapterLifecycle(t *testing.T) {
 	err := adapter.Login(t.Context(), "alice", tok, SessionMetadata{
 		Ref:       "ref-1",
 		At:        at,
-		ReauthFor: "login-handle-1",
+		ReauthFor: "login-handle-1", ACR: "level2", AMR: []string{"otp"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -40,7 +40,7 @@ func TestAdapterLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if id.Subject != "alice" || id.SessionRef != "ref-1" || id.ReauthenticatedFor != "login-handle-1" || !id.AuthTime.Equal(at) {
+	if id.Subject != "alice" || id.SessionRef != "ref-1" || id.ReauthenticatedFor != "login-handle-1" || !id.AuthTime.Equal(at) || id.ACR != "level2" || len(id.AMR) != 1 || id.AMR[0] != "otp" {
 		t.Fatalf("unexpected identity: %+v", id)
 	}
 

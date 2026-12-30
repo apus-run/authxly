@@ -146,7 +146,7 @@ func outageProvider(t *testing.T, engine, issuer, secret string, fail func(strin
 			}
 			return ax.Profile{Name: "Alice"}, nil
 		},
-		Consent: func(w http.ResponseWriter, _ *http.Request, c ax.Consent) { _ = json.NewEncoder(w).Encode(c) },
+		UI: testUI(nil),
 		Logout: func(w http.ResponseWriter, _ *http.Request, c ax.LogoutConfirmation) {
 			_ = json.NewEncoder(w).Encode(c)
 		},
@@ -298,26 +298,24 @@ func testOutages(t *testing.T, engine string) {
 	issue := func(faults []string) string {
 		t.Helper()
 		w := call("", get(authURL))
-		approve := issuer + "/approve"
-		if engine == "zitadel" {
-			loc, err := w.Result().Location()
-			check(t, err)
-			approve = issuer + loc.Path
-			for _, fault := range faults {
-				serverError(fault, get(loc.String()))
-			}
-			w = call("", get(loc.String()))
+		target, err := w.Result().Location()
+		check(t, err)
+		approve := issuer + target.Path
+		for _, fault := range faults {
+			serverError(fault, get(target.String()))
 		}
-		var consent ax.Consent
+		w = call("", get(target.String()))
+		var consent ax.Prompt
 		check(t, json.Unmarshal(w.Body.Bytes(), &consent))
-		approval := url.Values{"id": {consent.ID}, "csrf": {consent.CSRF}}
+		approval := url.Values{"id": {consent.ID}, "csrf": {consent.CSRF}, "scope": consent.Scopes}
+		if engine == "fosite" {
+			approval.Set("remember", "true")
+		}
 		for _, fault := range faults {
 			serverError(fault, post(approve, approval))
-			if engine == "zitadel" {
-				approval.Set("decision", "deny")
-				serverError(fault, post(approve, approval))
-				approval.Del("decision")
-			}
+			approval.Set("decision", "deny")
+			serverError(fault, post(approve, approval))
+			approval.Del("decision")
 		}
 		w = call("", post(approve, approval))
 		loc, err := w.Result().Location()

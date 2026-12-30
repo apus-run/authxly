@@ -246,3 +246,25 @@ func TestRequestRegistrationRevision(t *testing.T) {
 		})
 	}
 }
+
+func TestApproveScopes(t *testing.T) {
+	ctx := t.Context()
+	l := ax.Ledger{Store: memory.New()}
+	registerTestClient(t, l, "app", ax.GrantTypeAuthorizationCode, ax.GrantTypeRefreshToken)
+	a := ax.Access{ClientID: "app", Subject: "alice", Audience: "api", Scopes: []string{"openid", "read"}}
+	if err := l.BeginAccess(ctx, "id", "sid", "proof", "query", time.Now(), a, "https://app.example/callback"); err != nil {
+		t.Fatal(err)
+	}
+	for _, scopes := range [][]string{nil, {}, {"read"}, {"openid", "openid"}, {"openid", "case.read"}} {
+		if ok, err := l.ApproveScopes(ctx, "code", "sid", nil, "id", scopes); ok || !ax.IsDenied(err) {
+			t.Errorf("approved %v: %v", scopes, err)
+		}
+	}
+	if ok, err := l.ApproveScopes(ctx, "code", "sid", nil, "id", []string{"openid"}); !ok || err != nil {
+		t.Fatal(err)
+	}
+	g, _, err := l.CodeGrant(ctx, "code")
+	if err != nil || !slices.Equal(g.Scopes, []string{"openid"}) {
+		t.Fatal(g, err)
+	}
+}

@@ -24,7 +24,8 @@ type snapshot struct {
 	ID                                   string
 	Requested                            time.Time
 	Form                                 url.Values
-	SID                                  string
+	SID, ACR                             string
+	AMR                                  []string
 	AuthTime, AuthRequested, CodeExpires time.Time
 }
 
@@ -42,7 +43,7 @@ func pack(r f.Requester) snapshot {
 			sid = v
 		}
 	}
-	return snapshot{r.GetID(), r.GetRequestedAt(), form, sid, sess.Claims.AuthTime, sess.Claims.RequestedAt, sess.GetExpiresAt(f.AuthorizeCode)}
+	return snapshot{r.GetID(), r.GetRequestedAt(), form, sid, sess.Claims.AuthenticationContextClassReference, sess.Claims.AuthenticationMethodsReferences, sess.Claims.AuthTime, sess.Claims.RequestedAt, sess.GetExpiresAt(f.AuthorizeCode)}
 }
 func (s snapshot) restore(client f.Client, g ax.Grant) *f.Request {
 	if s.Form == nil {
@@ -55,6 +56,8 @@ func (s snapshot) restore(client f.Client, g ax.Grant) *f.Request {
 	sess.Subject = string(g.Subject)
 	sess.Claims.Subject = string(g.Subject)
 	sess.Claims.AuthTime = s.AuthTime
+	sess.Claims.AuthenticationContextClassReference = s.ACR
+	sess.Claims.AuthenticationMethodsReferences = slices.Clone(s.AMR)
 	sess.Claims.RequestedAt = s.AuthRequested
 	if s.SID != "" {
 		sess.Claims.Add("sid", s.SID)

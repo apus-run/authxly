@@ -110,15 +110,15 @@ func runSSOM14(t *testing.T, engine string) {
 		Login:  loginWrapper,
 		Status: h,
 		Policy: h.policy,
-		Consent: func(w http.ResponseWriter, _ *http.Request, v ax.Consent) {
-			consentCalls.Add(1)
-			_ = json.NewEncoder(w).Encode(v)
-		},
-		BeginLogin: func(w http.ResponseWriter, _ *http.Request, req ax.LoginRequest) {
-			loginCalls.Add(1)
-			w.WriteHeader(http.StatusUnauthorized)
-			_ = json.NewEncoder(w).Encode(req)
-		},
+		UI: testUI(func(w http.ResponseWriter, _ *http.Request, p ax.Prompt) {
+			if p.Kind == ax.PromptConsent {
+				consentCalls.Add(1)
+			} else {
+				loginCalls.Add(1)
+				w.WriteHeader(401)
+			}
+			_ = json.NewEncoder(w).Encode(p)
+		}),
 		EndSession: endSession,
 		Logout: func(w http.ResponseWriter, _ *http.Request, v ax.LogoutConfirmation) {
 			_ = json.NewEncoder(w).Encode(v)
@@ -219,39 +219,20 @@ func runSSOM14(t *testing.T, engine string) {
 		all := append([]oauth2.AuthCodeOption{oidc.Nonce(nonce), oauth2.S256ChallengeOption(verifier)}, opts...)
 		res, err := cl.Get(cfg.AuthCodeURL(state, all...))
 		check(t, err)
-		if engine == "zitadel" {
-			loc, err := res.Location()
-			check(t, err)
-			res.Body.Close()
-			loginPath = loc.Path
-			res, err = cl.Get(loc.String())
-			check(t, err)
-		}
+		loc, err := res.Location()
+		check(t, err)
+		loginPath = loc.Path
+		res = follow(t, cl, res)
 		return cfg, state, nonce, verifier, res, loginPath
 	}
 
-	resumeLogin := func(cl *http.Client, interactionID, loginPath string) *http.Response {
-		if engine == "fosite" {
-			res, err := cl.Get(issuer + "/authorize/resume?id=" + url.QueryEscape(interactionID))
-			check(t, err)
-			return res
-		}
-		req, err := http.NewRequest(http.MethodPost, issuer+loginPath, strings.NewReader(url.Values{"action": {"resume"}, "id": {interactionID}}.Encode()))
-		check(t, err)
-		req.Header.Set("Origin", issuer)
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		res, err := cl.Do(req)
-		check(t, err)
-		return res
+	resumeLogin := func(cl *http.Client, p ax.Prompt, path string) *http.Response {
+		return resume(t, cl, issuer, p, path)
 	}
-
-	approveAndExchange := func(cl *http.Client, cfg oauth2.Config, state, nonce, verifier, loginPath string, consent ax.Consent) (*oauth2.Token, string) {
+	approveAndExchange := func(cl *http.Client, cfg oauth2.Config, state, nonce, verifier, loginPath string, consent ax.Prompt) (*oauth2.Token, string) {
 		t.Helper()
-		endpoint := issuer + "/approve"
-		if engine == "zitadel" {
-			endpoint = issuer + loginPath
-		}
-		req, err := http.NewRequest(http.MethodPost, endpoint, strings.NewReader(url.Values{"id": {consent.ID}, "csrf": {consent.CSRF}}.Encode()))
+		endpoint := issuer + loginPath
+		req, err := http.NewRequest(http.MethodPost, endpoint, strings.NewReader(url.Values{"id": {consent.ID}, "csrf": {consent.CSRF}, "scope": consent.Scopes}.Encode()))
 		check(t, err)
 		req.Header.Set("Origin", issuer)
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -293,10 +274,10 @@ func runSSOM14(t *testing.T, engine string) {
 	if resA.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("expected 401 BeginLogin, got %d", resA.StatusCode)
 	}
-	var lrA ax.LoginRequest
+	var lrA ax.Prompt
 	check(t, json.NewDecoder(resA.Body).Decode(&lrA))
 	resA.Body.Close()
-	if lrA.InteractionID == "" || lrA.ClientID != "web" {
+	if lrA.ID == "" || lrA.Kind != ax.PromptLogin || lrA.ClientID != "web" {
 		t.Fatalf("bad LoginRequest: %+v", lrA)
 	}
 
@@ -305,26 +286,38 @@ func runSSOM14(t *testing.T, engine string) {
 
 	// A login lookup outage must not consume the pending interaction.
 	loginDown.Store(true)
-	failed := resumeLogin(b1, lrA.InteractionID, lpA)
+	failed := resumeLogin(b1, lrA, lpA)
 	failed.Body.Close()
 	if failed.StatusCode != 503 || failed.Header.Get("Location") != "" {
 		t.Fatalf("login outage on resume: %d", failed.StatusCode)
 	}
 	loginDown.Store(false)
-	resConsentA := resumeLogin(b1, lrA.InteractionID, lpA)
-	var consentA ax.Consent
+	bad := lrA
+	bad.CSRF = "wrong"
+	rejected := resumeLogin(b1, bad, lpA)
+	rejected.Body.Close()
+	if rejected.StatusCode != 403 {
+		t.Fatal("resume without valid CSRF")
+	}
+	resConsentA := resumeLogin(b1, lrA, lpA)
+	var consentA ax.Prompt
 	check(t, json.NewDecoder(resConsentA.Body).Decode(&consentA))
 	resConsentA.Body.Close()
+	if consentA.ID == lrA.ID || consentA.CSRF == lrA.CSRF {
+		t.Fatal("login proof reused for consent")
+	}
+	replay := resumeLogin(b1, lrA, lpA)
+	replay.Body.Close()
+	if replay.StatusCode != 403 {
+		t.Fatal("login resumed twice")
+	}
 
 	// A25: Another browser without __Host-ax_bind cannot approve consentA.
 	otherBrowser := newBrowser()
 	setOPCookie(otherBrowser, sess1)
 	{
-		endpoint := issuer + "/approve"
-		if engine == "zitadel" {
-			endpoint = issuer + lpA
-		}
-		req, err := http.NewRequest(http.MethodPost, endpoint, strings.NewReader(url.Values{"id": {consentA.ID}, "csrf": {consentA.CSRF}}.Encode()))
+		endpoint := issuer + lpA
+		req, err := http.NewRequest(http.MethodPost, endpoint, strings.NewReader(url.Values{"id": {consentA.ID}, "csrf": {consentA.CSRF}, "scope": consentA.Scopes}.Encode()))
 		check(t, err)
 		req.Header.Set("Origin", issuer)
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -344,7 +337,7 @@ func runSSOM14(t *testing.T, engine string) {
 	if loginCalls.Load() != beforeLogin {
 		t.Fatalf("A03 expected SSO without re-login, loginCalls went from %d to %d", beforeLogin, loginCalls.Load())
 	}
-	var consentB ax.Consent
+	var consentB ax.Prompt
 	check(t, json.NewDecoder(resB.Body).Decode(&consentB))
 	resB.Body.Close()
 	tokB, _ := approveAndExchange(b1, cfgB, stateB, nonceB, verB, lpB, consentB)
@@ -367,12 +360,12 @@ func runSSOM14(t *testing.T, engine string) {
 	// --- A04: Concurrent multi-tab interactions in same browser ---
 	{
 		cfg1, s1, n1, v1, r1, lp1 := startAuth(b1, "web")
-		var c1 ax.Consent
+		var c1 ax.Prompt
 		check(t, json.NewDecoder(r1.Body).Decode(&c1))
 		r1.Body.Close()
 
 		cfg2, s2, n2, v2, r2, lp2 := startAuth(b1, "sign")
-		var c2 ax.Consent
+		var c2 ax.Prompt
 		check(t, json.NewDecoder(r2.Body).Decode(&c2))
 		r2.Body.Close()
 
@@ -387,22 +380,22 @@ func runSSOM14(t *testing.T, engine string) {
 		if rR.StatusCode != http.StatusUnauthorized {
 			t.Fatalf("A05 expected 401 for prompt=login, got %d", rR.StatusCode)
 		}
-		var lr ax.LoginRequest
+		var lr ax.Prompt
 		check(t, json.NewDecoder(rR.Body).Decode(&lr))
 		rR.Body.Close()
-		if !lr.Force {
+		if !lr.Force || lr.Kind != ax.PromptReauthenticate {
 			t.Fatalf("A05 expected Force=true")
 		}
 		// Resume with old session (not reauthenticated for this interaction) must fail.
-		badResume := resumeLogin(b1, lr.InteractionID, lpR)
+		badResume := resumeLogin(b1, lr, lpR)
 		badResume.Body.Close()
-		if badResume.StatusCode != http.StatusUnauthorized {
-			t.Fatalf("A05 expected 401 when resuming without reauth, got %d", badResume.StatusCode)
+		if badResume.StatusCode != http.StatusForbidden {
+			t.Fatalf("A05 expected 403 when resuming without reauth, got %d", badResume.StatusCode)
 		}
 		// Mark session as freshly reauthenticated for this interaction.
-		reauthByRef.Store(ref1, ax.Identity{ReauthenticatedFor: lr.InteractionID, AuthTime: time.Now().UTC()})
-		okResume := resumeLogin(b1, lr.InteractionID, lpR)
-		var cR ax.Consent
+		reauthByRef.Store(ref1, ax.Identity{ReauthenticatedFor: lr.ID, AuthTime: time.Now().UTC()})
+		okResume := resumeLogin(b1, lr, lpR)
+		var cR ax.Prompt
 		check(t, json.NewDecoder(okResume.Body).Decode(&cR))
 		okResume.Body.Close()
 		_, _ = approveAndExchange(b1, cfgR, sR, nR, vR, lpR, cR)
@@ -414,7 +407,7 @@ func runSSOM14(t *testing.T, engine string) {
 	sess2, ref2 := issueSession()
 	setOPCookie(b2, sess2)
 	cfgD2, sD2, nD2, vD2, rD2, lpD2 := startAuth(b2, "web")
-	var cD2 ax.Consent
+	var cD2 ax.Prompt
 	check(t, json.NewDecoder(rD2.Body).Decode(&cD2))
 	rD2.Body.Close()
 	tokD2, idTokD2 := approveAndExchange(b2, cfgD2, sD2, nD2, vD2, lpD2, cD2)
@@ -506,7 +499,7 @@ func runSSOM14(t *testing.T, engine string) {
 	sess3, ref3 := issueSession()
 	setOPCookie(b3, sess3)
 	cfgD3, sD3, nD3, vD3, rD3, lpD3 := startAuth(b3, "web")
-	var cD3 ax.Consent
+	var cD3 ax.Prompt
 	check(t, json.NewDecoder(rD3.Body).Decode(&cD3))
 	rD3.Body.Close()
 	tokD3, _ := approveAndExchange(b3, cfgD3, sD3, nD3, vD3, lpD3, cD3)

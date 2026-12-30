@@ -23,9 +23,9 @@ func provider(t *testing.T, deps ax.Dependencies) (http.Handler, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := zitadel.New(p, http.NotFoundHandler())
+	h, err := zitadel.New(p, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return store.Browser(h), issuer + p.EndSessionEndpoint().Relative()
+	return h, issuer + p.EndSessionEndpoint().Relative()
 }

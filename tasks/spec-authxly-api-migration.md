@@ -1,6 +1,6 @@
 # Authxly 破坏性 API 改版与迁移方案
 
-> **`v0.2.0` 只包含第一、二阶段。** 以 [main 438d787](https://github.com/apus-run/authxly/commit/438d78757e2b14ece9c23ec159b4682bd2fe2f35) 为基线，联调[授权与客户端](../docs/SPEC.md#3-客户端会话与策略)和[闭包式存储接口](../docs/SPEC.md#6-事务与存储)。第三、四阶段暂缓。[正式版安装](../docs/RELEASE_CANDIDATE.md#53-正式版本安装验收)与[旧宿主迁移演练](../docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)分开验收。正式版包含管理端退出事件修复及 ZITADEL 发现文档修复。
+> **`v0.2.0` 只包含第一、二阶段。** 以 [main 438d787](https://github.com/apus-run/authxly/commit/438d78757e2b14ece9c23ec159b4682bd2fe2f35) 为基线，联调[授权与客户端](../docs/SPEC.md#3-客户端会话与策略)和[闭包式存储接口](../docs/SPEC.md#6-事务与存储)。当前开发分支基于 [main 14cce5d](https://github.com/apus-run/authxly/commit/14cce5dd0a2deb989999f173e4984cbc3188fd33) 实施第三阶段，第四阶段暂缓。[正式版安装](../docs/RELEASE_CANDIDATE.md#53-正式版本安装验收)与[旧宿主迁移演练](../docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)分开验收。正式版包含管理端退出事件修复及 ZITADEL 发现文档修复。
 
 ## 1. 先决定如何切换
 
@@ -27,7 +27,7 @@
 |---|---|---|
 | 1 授权与客户端 | 纳入 | 强类型授权、统一目录与显式授权类型白名单。令牌实际范围、受众、版本及撤销按[工作区用例](../docs/RELEASE_CANDIDATE.md#12-第一阶段工作区验收)核对 |
 | 2 存储 | 纳入 | [存储契约](../docs/RELEASE_CANDIDATE.md#13-第二阶段存储验收)覆盖所有内置实现和包装。双引擎在回滚重试及提交结果未知时符合交付规则 |
-| 3 交互与策略 | 暂缓 | 保留各引擎的交互方式及布尔策略。统一交互、部分授权与认证事实扩展留待单独评审 |
+| 3 交互与策略 | 开发分支 | [统一交互和部分授权](../docs/RELEASE_CANDIDATE.md#14-第三阶段交互验收)覆盖宿主页面、策略裁剪、实际范围、登录恢复与认证事实 |
 | 4 HTTP 与管理 | 暂缓 | 保留提供方接口、路由、装饰器、`Ledger` 及宿主调度。命名中间件、管理服务和 Worker 留待单独评审 |
 | 5 发布与切换 | 前两阶段验收后推进 | 盘点宿主入口、模块版本和租户分区，确认迁移负责人及中断窗口。完成正式版独立安装、切换前回退及切换后恢复演练 |
 
@@ -109,48 +109,23 @@ type Store interface {
 | `ErrCommitUnknown` | 优先于其他匹配错误。返回 503，不自动重放签发，不发出成功通知 |
 | 依赖故障、超时、取消 | 保留可诊断的内部原因，外部响应脱敏。已验证的授权回调保留原 state，令牌服务故障返回 503 |
 
-## 5. 宿主交互与部分授权（第三阶段暂缓）
+## 5. 宿主交互与部分授权
 
-以下设计供后续评审，未纳入本次接口、迁移步骤或验收条件。
-
-```go
-type Interactions interface {
-	Get(ctx context.Context, id InteractionID, b Binding) (Prompt, error)
-	Resume(ctx context.Context, id InteractionID, b Binding) (Redirect, error)
-	Approve(ctx context.Context, id InteractionID, b Binding, g GrantDecision) (Redirect, error)
-	Deny(ctx context.Context, id InteractionID, b Binding) (Redirect, error)
-}
-
-type Policy interface {
-	Decide(context.Context, Access) (Decision, error)
-}
-
-type Decision struct {
-	Scopes []Scope
-	Reason string
-}
-
-type GrantDecision struct {
-	Scopes   []Scope
-	Remember bool
-	Offline  bool
-}
-```
-
-`Get` 只读，`Prompt` 区分登录、重新认证与同意。额外保留 `Resume` 处理登录完成，因为[现有登录恢复](../sso.go)会消费原记录，不能藏进 GET。宿主负责表单、页面和路由，库提供从请求构造 `Binding` 的入口。绑定字段不公开，零值无效。库从可信会话源和 Cookie 派生身份与浏览器证明，校验请求方法、Origin、一次性 CSRF、交互 ID、会话引用和重新认证证明。宿主不得从表单构造主体、受众、回跳地址或版本。
-
-`Redirect` 由库创建，宿主通过其 HTTP 写入方法完成跳转。Fosite 可直接返回已验证的 RP 回调。ZITADEL 先返回原生授权回调，再由原生 OP 完成签发。原生确认标记不能兑换令牌。两端都必须保留状态绑定、超时和单次消费。
-
-| 时点 | 强制约束 |
-|---|---|
-| 展示 | 客户端登记先限制请求。策略允许范围必须是请求子集，空结果拒绝。页面只显示可选范围。策略错误不得降级成默认允许 |
-| 批准 | 用户选择须非空且属于展示范围。提交时复核会话、策略和登记版本。选择失效时重新申请，禁止静默扩大。记忆同意只新增本次明确批准的范围 |
-| 特殊范围 | OIDC 流程保留 `openid`，用户拒绝必需范围时拒绝本次请求。`offline_access` 必须同时在选择中、获得专门同意且启用刷新。`prompt=none` 缺少必要同意时直接返回协议错误 |
-| 签发与后续使用 | 响应、授权记录、内省与声明以实际授予范围为准。刷新不得超出族上限，交换不得超出源令牌和目标约束。既有令牌的必需权限被撤回时拒绝访问，不重写已签发令牌 |
-
-布尔策略迁移为允许时返回请求范围的副本，拒绝时返回空范围，错误原样向内传播。`AllOf` 改为逐项求交集，空策略集合拒绝。机器授权保留独立机器身份，禁止用虚构的人类主体调用策略。`Identity` 增加来自宿主认证事实的 `ACR` 和 `AMR`。未提供相应证明时不能宣称已完成 MFA。普通声明扩展仍不能写入这些保留字段。
+[公共接口](../interaction.go)和[宿主示例](../examples/hostui.go)是第三阶段的迁移入口。复用已有的 `[]string` 范围类型。UI 工厂返回路径和处理器，路径由宿主指定。无需自行拼接 ZITADEL 的授权回调。浏览器绑定、范围和记忆同意规则见 [SPEC §4.2](../docs/SPEC.md#42-浏览器授权)。
 
 ## 6. 旧入口替换表
+
+### 第三阶段必改项
+
+当前只在工作区联调。已发布的 `v0.2.0` 不含以下接口。停止旧交互并重新发起授权，不能让两个版本处理同一待确认请求。
+
+| v0.2.0 入口 | 开发分支迁移动作 |
+|---|---|
+| `Dependencies.BeginLogin`、`Consent`、`/authorize/resume`、`/approve` | 配置一次 `UI`。先 `Bind`，GET 调 `Get`，登录成功后以同源 POST 调 `Resume`，确认页显式提交所选范围或调用 `Deny`。记忆同意改为显式选择。设备确认继续单独处理 |
+| ZITADEL 的 `InspectLogin`、`CompleteLogin`、`Inspect`、`Confirm`、`Deny` 和 `Storage.Browser` | 使用相同 UI。使用账本时传 `zitadel.New(p, nil)`，由库绑定请求并构造回调。其他原生 OP 仍使用自有登录处理器 |
+| `LoginRequest` 与上游登录 | `oidcclient.BeginLogin()` 接收 `Prompt`。上游回调完成账号绑定并建立会话，再读取原提示并提交恢复表单 |
+| 自定义 `Policy.Allow` | 现有布尔函数可直接用 `PolicyFunc` 包装。自定义策略实现 `Decide` 并返回 `Decision`。检查已有令牌时使用 `Check`。可信会话可提供 `ACR`、`AMR` |
+| 直接签发授权码 | 部分授权使用 `Ledger.ApproveScopes`。原 `Approve` 保留整组批准语义 |
 
 ### v0.2.0 必改项
 
@@ -182,15 +157,14 @@ go mod verify
 go test -mod=readonly -race ./...
 ```
 
-### 后续提案（第三、四阶段暂缓）
+### 后续提案（第四阶段暂缓）
 
-以下替换表、管理示例、端点和任务设计均不适用于本次升级。目标构造函数为 `fosite.New`、`fosite.NewService` 和 `zitadel.New`，均返回 `(http.Handler, error)`。浏览器装配接收一次性 UI 工厂 `func(Interactions) http.Handler`，宿主在其中注册交互路由。管理服务和 Worker 用同一份租户配置分别构造，无需对 HTTP 处理器做类型断言。只需要保护 API 的宿主继续使用 `resource.Middleware`，无需装配提供方。
+以下替换表、管理示例、端点和任务设计均不适用于本次升级。目标构造函数为 `fosite.New`、`fosite.NewService` 和 `zitadel.New`，均返回 `(http.Handler, error)`。浏览器装配沿用第三阶段的 UI 工厂。管理服务和 Worker 用同一份租户配置分别构造，无需对 HTTP 处理器做类型断言。只需要保护 API 的宿主继续使用 `resource.Middleware`，无需装配提供方。
 
 | 现有入口 | 宿主迁移方式 |
 |---|---|
 | `Provider`、`OAuth2Provider`、`OIDCProvider`、`Routes`、`Decorator`、`EndpointMiddleware` | 删除基于嵌入的覆盖，改为 `func(Endpoint, http.Handler) http.Handler`。整条链用标准 HTTP 中间件。直接调用五个方法的测试改为请求真实路由 |
 | `Dependencies` | 按浏览器、机器授权、令牌服务和可选协议功能分组。构造时检查必需依赖、冲突配置、重复路由和引擎能力。未启用能力不注册、不宣告。不支持的显式配置返回错误 |
-| `Consent`、`BeginLogin`、`/approve`、ZITADEL 的 `Inspect`、`CompleteLogin`、`Confirm`、`Deny` | 换成第 5 节的 UI 工厂和交互方法。删除宿主拼接的原生回调。设备确认保留独立入口，不当成浏览器授权码 |
 | `SessionSource`、`SessionEnder` | 移除旧聚合接口。宿主分别提供当前会话、状态查询和按 `SessionRef` 幂等结束会话的能力 |
 | `Profile`、`ReadProfile`、`ClaimsSource` | 宿主只注册一个声明来源，分别返回标准资料与扩展字段。旧 `ReadProfile` 优先于 `Profile`，再合并扩展字段。库继续按目标、实际范围和保留字段过滤 |
 | `Ledger` 的管理方法 | 迁至客户端、授权、会话和主体管理服务，使用具名参数。协议写入与状态机移至 `internal/`。外部引擎可直接挂载自己的 HTTP 处理器。直接调用公开签发方法的自建引擎在替代接入验证通过前须留在旧版 |
@@ -240,7 +214,7 @@ go test -mod=readonly -race ./...
 
 | 入口 | 必须证明 | 不能证明 |
 |---|---|---|
-| 独立 Go 宿主 | 在关闭工作区、无本地替换的空项目分别装配两个引擎。沿用各自的交互入口，验证授权、内省、撤销、退出、事件和失败语义 | 真实浏览器与代理组合、线上流量容量、存储故障切换 |
+| 独立 Go 宿主 | 在关闭工作区、无本地替换的空项目分别装配两个引擎。共用一个交互页面，验证授权、内省、撤销、退出、事件和失败语义 | 真实浏览器与代理组合、线上流量容量、存储故障切换 |
 | `storetest.Run` | 第三方仅用公开接口验证读一致性、事务内写后读、回滚、取消、并发创建唯一成功、冲突重试、提交不明不重放、命名空间隔离 | 引擎协议行为、生产拓扑可靠性、租户间吞吐 |
 
 独立宿主以[双引擎对照](../internal/providercheck/compare_test.go)、[登录退出](../internal/providercheck/sso_test.go)和[授权扩展](../internal/providercheck/rfc_extensions_test.go)为行为基线。保留 [A01–A26](../docs/RELEASE_CANDIDATE.md#1-核心验收矩阵) 的实际覆盖和引擎差异。新增用例按以下结果判定。
@@ -252,7 +226,7 @@ go test -mod=readonly -race ./...
 
 ### 演练结果与复跑
 
-在仓库执行 `python3 scripts/check_consumer.py --migration`。脚本按实际 Go 模块选择验证两代依赖，在关闭工作区且无本地替换的情况下分别构建维护版宿主和新版宿主，交接前检查退出待办，恢复后核对完成事件与业务效果均为一次。结果、依赖条件和边界见[验收记录 §5.5](../docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)。演练仅操作临时测试数据。生产环境必须单独确认数据清单、密钥、检查点和切流授权。
+在对应发布版本的源码中执行 `python3 scripts/check_consumer.py --migration`。脚本按实际 Go 模块选择验证两代依赖，在关闭工作区且无本地替换的情况下分别构建维护版宿主和新版宿主，交接前检查退出待办，恢复后核对完成事件与业务效果均为一次。结果、依赖条件和边界见[验收记录 §5.5](../docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)。演练仅操作临时测试数据。生产环境必须单独确认数据清单、密钥、检查点和切流授权。
 
 ### 模块发布顺序
 

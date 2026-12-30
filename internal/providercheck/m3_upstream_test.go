@@ -75,7 +75,7 @@ func (b *testSessionBox) Active(_ context.Context, ref, sub string) (bool, error
 
 // TestP2M3UpstreamOIDCFederation exercises real two-OP federation:
 // Downstream RP -> Downstream OP (contrib/fosite) -> Upstream RP (contrib/oidcclient) -> Upstream OP (contrib/fosite).
-// Verifies RP/OP isolation, BeginLogin -> Callback -> Current -> /authorize/resume,
+// Verifies RP/OP isolation, BeginLogin -> Callback -> Current -> /choose,
 // and strict (Issuer, Subject) linking without auto-merging accounts by email.
 func TestP2M3UpstreamOIDCFederation(t *testing.T) {
 	sharedStore := memory.New()
@@ -117,9 +117,7 @@ func TestP2M3UpstreamOIDCFederation(t *testing.T) {
 				EmailVerified: &emailVerified,
 			}, nil
 		},
-		Consent: func(w http.ResponseWriter, _ *http.Request, v ax.Consent) {
-			_ = json.NewEncoder(w).Encode(v)
-		},
+		UI: testUI(nil),
 	})
 	check(t, err)
 	upSrv.Config.Handler = upOP
@@ -163,17 +161,23 @@ func TestP2M3UpstreamOIDCFederation(t *testing.T) {
 			Scopes: []string{"openid", "profile"},
 		}}},
 	}, ax.Dependencies{
-		Store:      ax.Namespace(sharedStore, "downstream-op/protocol"),
-		Login:      downSessions,
-		Status:     downSessions,
-		Policy:     ax.PolicyFunc(func(_ context.Context, a ax.Access) (bool, error) { return a.Subject == "local-alice", nil }),
-		BeginLogin: upClient.BeginLogin(),
+		Store:  ax.Namespace(sharedStore, "downstream-op/protocol"),
+		Login:  downSessions,
+		Status: downSessions,
+		Policy: ax.PolicyFunc(func(_ context.Context, a ax.Access) (bool, error) { return a.Subject == "local-alice", nil }),
+
 		ReadProfile: func(_ context.Context, sub, _ string, _ []string) (ax.Profile, error) {
 			return ax.Profile{Name: "Local " + sub}, nil
 		},
-		Consent: func(w http.ResponseWriter, _ *http.Request, v ax.Consent) {
-			_ = json.NewEncoder(w).Encode(v)
-		},
+		UI: testUI(func(w http.ResponseWriter, r *http.Request, p ax.Prompt) {
+			if p.Kind != ax.PromptConsent {
+				if _, err := r.Cookie("down_op"); err != nil {
+					upClient.BeginLogin()(w, r, p)
+					return
+				}
+			}
+			_ = json.NewEncoder(w).Encode(p)
+		}),
 	})
 	check(t, err)
 
@@ -200,7 +204,7 @@ func TestP2M3UpstreamOIDCFederation(t *testing.T) {
 				HttpOnly: true,
 				SameSite: http.SameSiteLaxMode,
 			})
-			http.Redirect(w, r, downIssuer+"/authorize/resume?id="+url.QueryEscape(res.InteractionID), http.StatusSeeOther)
+			http.Redirect(w, r, downIssuer+"/choose?id="+url.QueryEscape(res.InteractionID), http.StatusSeeOther)
 		},
 		func(w http.ResponseWriter, _ *http.Request, err error) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -247,6 +251,7 @@ func TestP2M3UpstreamOIDCFederation(t *testing.T) {
 		// 1. Browser hits downstream /authorize without downstream session -> redirected to upstream /authorize.
 		r1, err := browser.Get(rpCfg.AuthCodeURL(state, oidc.Nonce(nonce), oauth2.S256ChallengeOption(verifier)))
 		check(t, err)
+		r1 = follow(t, browser, r1)
 		r1.Body.Close()
 		if r1.StatusCode != http.StatusSeeOther {
 			t.Fatalf("step 1 status=%d, want 303 to upstream OP", r1.StatusCode)
@@ -259,13 +264,14 @@ func TestP2M3UpstreamOIDCFederation(t *testing.T) {
 		// 2. Browser follows to upstream /authorize -> upstream consent JSON.
 		r2, err := browser.Get(upAuthURL)
 		check(t, err)
-		var upConsent ax.Consent
+		r2 = follow(t, browser, r2)
+		var upConsent ax.Prompt
 		check(t, json.NewDecoder(r2.Body).Decode(&upConsent))
 		r2.Body.Close()
 
 		// 3. User approves upstream consent -> 303 to downstream /upstream/callback.
-		upApp, err := http.NewRequest(http.MethodPost, upIssuer+"/approve", strings.NewReader(url.Values{
-			"id": {upConsent.ID}, "csrf": {upConsent.CSRF},
+		upApp, err := http.NewRequest(http.MethodPost, upIssuer+"/choose", strings.NewReader(url.Values{
+			"id": {upConsent.ID}, "csrf": {upConsent.CSRF}, "scope": upConsent.Scopes,
 		}.Encode()))
 		check(t, err)
 		upApp.Header.Set("Origin", upIssuer)
@@ -279,22 +285,26 @@ func TestP2M3UpstreamOIDCFederation(t *testing.T) {
 		}
 
 		// 4. Browser hits downstream /upstream/callback -> verifies upstream ID Token + UserInfo,
-		// links (upIssuer, upstream-alice) -> local-alice, sets down_op cookie, redirects to /authorize/resume.
+		// links (upIssuer, upstream-alice) -> local-alice, sets down_op cookie, redirects to /choose.
 		r4, err := browser.Get(cbURL)
 		check(t, err)
 		r4.Body.Close()
 		if r4.StatusCode != http.StatusSeeOther {
-			t.Fatalf("step 4 callback status=%d, want 303 to /authorize/resume", r4.StatusCode)
+			t.Fatalf("step 4 callback status=%d, want 303 to /choose", r4.StatusCode)
 		}
 		resumeURL := r4.Header.Get("Location")
-		if !strings.HasPrefix(resumeURL, downIssuer+"/authorize/resume") {
-			t.Fatalf("step 4 redirect=%q, want /authorize/resume", resumeURL)
+		if !strings.HasPrefix(resumeURL, downIssuer+"/choose") {
+			t.Fatalf("step 4 redirect=%q, want /choose", resumeURL)
 		}
 
-		// 5. Browser follows /authorize/resume -> downstream consent JSON for local-alice.
+		// 5. Browser follows /choose -> downstream consent JSON for local-alice.
 		r5, err := browser.Get(resumeURL)
 		check(t, err)
-		var downConsent ax.Consent
+		var login ax.Prompt
+		check(t, json.NewDecoder(r5.Body).Decode(&login))
+		r5.Body.Close()
+		r5 = resume(t, browser, downIssuer, login, "/choose")
+		var downConsent ax.Prompt
 		check(t, json.NewDecoder(r5.Body).Decode(&downConsent))
 		r5.Body.Close()
 		if downConsent.Subject != "local-alice" {
@@ -302,8 +312,8 @@ func TestP2M3UpstreamOIDCFederation(t *testing.T) {
 		}
 
 		// 6. User approves downstream consent -> 303 to RP callback with code.
-		downApp, err := http.NewRequest(http.MethodPost, downIssuer+"/approve", strings.NewReader(url.Values{
-			"id": {downConsent.ID}, "csrf": {downConsent.CSRF},
+		downApp, err := http.NewRequest(http.MethodPost, downIssuer+"/choose", strings.NewReader(url.Values{
+			"id": {downConsent.ID}, "csrf": {downConsent.CSRF}, "scope": downConsent.Scopes,
 		}.Encode()))
 		check(t, err)
 		downApp.Header.Set("Origin", downIssuer)
@@ -344,16 +354,18 @@ func TestP2M3UpstreamOIDCFederation(t *testing.T) {
 		state, nonce, verifier := oauth2.GenerateVerifier(), oauth2.GenerateVerifier(), oauth2.GenerateVerifier()
 		r1, err := browser.Get(rpCfg.AuthCodeURL(state, oidc.Nonce(nonce), oauth2.S256ChallengeOption(verifier)))
 		check(t, err)
+		r1 = follow(t, browser, r1)
 		r1.Body.Close()
 
 		r2, err := browser.Get(r1.Header.Get("Location"))
 		check(t, err)
-		var upConsent ax.Consent
+		r2 = follow(t, browser, r2)
+		var upConsent ax.Prompt
 		check(t, json.NewDecoder(r2.Body).Decode(&upConsent))
 		r2.Body.Close()
 
-		upApp, err := http.NewRequest(http.MethodPost, upIssuer+"/approve", strings.NewReader(url.Values{
-			"id": {upConsent.ID}, "csrf": {upConsent.CSRF},
+		upApp, err := http.NewRequest(http.MethodPost, upIssuer+"/choose", strings.NewReader(url.Values{
+			"id": {upConsent.ID}, "csrf": {upConsent.CSRF}, "scope": upConsent.Scopes,
 		}.Encode()))
 		check(t, err)
 		upApp.Header.Set("Origin", upIssuer)

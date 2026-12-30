@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"slices"
 	"strconv"
 	"time"
 )
@@ -239,6 +240,19 @@ func (l Ledger) pendingClientCurrent(c context.Context, id string) (bool, error)
 }
 
 func (l Ledger) Approve(c context.Context, k, ref string, body []byte, id string) (bool, error) {
+	return l.approve(c, k, ref, body, id, nil)
+}
+
+// ApproveScopes issues a grant for an explicit subset of the pending consent.
+// An OpenID request must remain an OpenID request.
+func (l Ledger) ApproveScopes(c context.Context, k, ref string, body []byte, id string, scopes []string) (bool, error) {
+	if len(scopes) == 0 {
+		return false, ErrDenied
+	}
+	return l.approve(c, k, ref, body, id, scopes)
+}
+
+func (l Ledger) approve(c context.Context, k, ref string, body []byte, id string, scopes []string) (bool, error) {
 	if k == "" {
 		return false, ErrDenied
 	}
@@ -256,6 +270,12 @@ func (l Ledger) Approve(c context.Context, k, ref string, body []byte, id string
 		}
 		if valid, e := l.pendingCurrent(c, t, p, ref, now); e != nil || !valid {
 			return e
+		}
+		if scopes != nil {
+			if !validSelection(scopes, p.Binding.Scopes) {
+				return ErrDenied
+			}
+			p.Binding.Scopes = slices.Clone(scopes)
 		}
 		if e = t.Delete(c, "p/"+id); e != nil {
 			return e

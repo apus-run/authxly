@@ -30,26 +30,26 @@ func TestPolicyAllowAndDeny(t *testing.T) {
 	}
 
 	// All requested scopes allowed.
-	ok, err := p.Allow(t.Context(), ax.Access{Subject: "alice", ClientID: "web", Audience: "api", Scopes: []string{"openid", "profile"}})
-	if err != nil || !ok {
-		t.Fatalf("expected allow, got ok=%v err=%v", ok, err)
+	decision, err := p.Decide(t.Context(), ax.Access{Subject: "alice", ClientID: "web", Audience: "api", Scopes: []string{"openid", "profile"}})
+	if err != nil || len(decision.Scopes) != 2 {
+		t.Fatalf("expected allow, got decision=%v err=%v", decision, err)
 	}
 
-	// A10: Partial scope allowed -> overall request denied (false, nil).
-	ok, err = p.Allow(t.Context(), ax.Access{Subject: "alice", ClientID: "web", Audience: "api", Scopes: []string{"openid", "admin"}})
-	if err != nil || ok {
-		t.Fatalf("expected deny (false, nil) for disallowed scope, got ok=%v err=%v", ok, err)
+	// A10: Only allowed scopes can be offered.
+	decision, err = p.Decide(t.Context(), ax.Access{Subject: "alice", ClientID: "web", Audience: "api", Scopes: []string{"openid", "admin"}})
+	if err != nil || len(decision.Scopes) != 1 || decision.Scopes[0] != "openid" {
+		t.Fatalf("expected only openid, got decision=%v err=%v", decision, err)
 	}
 
-	// Wrong audience -> denied (false, nil).
-	ok, err = p.Allow(t.Context(), ax.Access{Subject: "alice", ClientID: "web", Audience: "other", Scopes: []string{"openid"}})
-	if err != nil || ok {
-		t.Fatalf("expected deny for wrong audience, got ok=%v err=%v", ok, err)
+	// Wrong audience denies all scopes.
+	decision, err = p.Decide(t.Context(), ax.Access{Subject: "alice", ClientID: "web", Audience: "other", Scopes: []string{"openid"}})
+	if err != nil || len(decision.Scopes) != 0 {
+		t.Fatalf("expected deny for wrong audience, got decision=%v err=%v", decision, err)
 	}
 
 	// A11: Nil engine -> operational error, not silent deny or allow.
 	broken := &Policy{Tenant: "tenant"}
-	if _, err := broken.Allow(t.Context(), ax.Access{Subject: "alice", ClientID: "web", Audience: "api", Scopes: []string{"openid"}}); err == nil {
+	if _, err := broken.Decide(t.Context(), ax.Access{Subject: "alice", ClientID: "web", Audience: "api", Scopes: []string{"openid"}}); err == nil {
 		t.Fatal("expected error when engine is nil")
 	}
 }

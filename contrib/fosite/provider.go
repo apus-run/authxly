@@ -2,11 +2,8 @@ package fosite
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/rsa"
-	"crypto/sha256"
 	"crypto/x509"
-	"encoding/hex"
 	"fmt"
 	"maps"
 	"net/http"
@@ -34,7 +31,6 @@ func (c Config) checkBinding(ctx context.Context, db ax.Ledger, h Dependencies, 
 
 // One local issuer. The host supplies login and policy, never protocol routes.
 type Dependencies = ax.Dependencies
-type Consent = ax.Consent
 
 const (
 	authorizePath = "/authorize"
@@ -82,8 +78,8 @@ func New(c Config, h Dependencies) (*Provider, error) {
 	switch {
 	case len(c.Secret) < 32:
 		return nil, fmt.Errorf("fosite: secret must contain at least 32 bytes")
-	case h.Consent == nil:
-		return nil, fmt.Errorf("fosite: missing Consent")
+	case h.UI == nil:
+		return nil, fmt.Errorf("fosite: missing UI")
 	case h.Device != nil && !ax.ValidRedirectURI(h.Device.VerificationURI, false):
 		return nil, fmt.Errorf("fosite: invalid Device VerificationURI")
 	case h.Exchange != nil && h.Exchange.Allow == nil:
@@ -220,7 +216,6 @@ func New(c Config, h Dependencies) (*Provider, error) {
 			c.pushAuthRequest(w, r, db, h)
 		})
 	}
-	interaction(mux, db, h, c)
 	mux.HandleFunc("GET "+userInfoPath, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -274,6 +269,9 @@ func New(c Config, h Dependencies) (*Provider, error) {
 		}
 		jsonout(w, out)
 	})
+	if err := interaction(mux, db, h, c); err != nil {
+		return nil, err
+	}
 
 	p := &Provider{routes: mux, cfg: c, db: db, keySet: h.KeySet}
 	ops, err := endpointRoutes().Bind(p)
@@ -284,8 +282,8 @@ func New(c Config, h Dependencies) (*Provider, error) {
 	return p, nil
 }
 
-func digest(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
-func random() string         { var b [32]byte; rand.Read(b[:]); return hex.EncodeToString(b[:]) }
+func digest(s string) string { return ssohttp.Digest(s) }
+func random() string         { return ssohttp.RandomToken() }
 
 // Decorate keeps the original provider usable and returns an independent chain.
 func (p *Provider) Decorate(ds ...ax.Decorator) (http.Handler, error) {

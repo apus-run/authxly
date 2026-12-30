@@ -134,10 +134,7 @@ func newHardeningEnv(t *testing.T, withConsents bool) *hardeningEnv {
 				panic("observer boom")
 			}
 		},
-		Consent: func(w http.ResponseWriter, _ *http.Request, v ax.Consent) {
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(v)
-		},
+		UI: testUI(nil),
 	}
 	if withConsents {
 		ledger := ax.Ledger{Store: deps.Store, Issuer: e.issuer}
@@ -294,7 +291,8 @@ func TestReviewApprovalTiedToDisplayedSession(t *testing.T) {
 	u, _, _ := e.authURL("web", callback, "openid")
 	res, err := b.Get(u)
 	check(t, err)
-	var consent ax.Consent
+	res = follow(t, b, res)
+	var consent ax.Prompt
 	check(t, json.NewDecoder(res.Body).Decode(&consent))
 	res.Body.Close()
 
@@ -302,8 +300,8 @@ func TestReviewApprovalTiedToDisplayedSession(t *testing.T) {
 	e.login(b, "bob")
 
 	// Submitting alice's consent form under bob's session must be rejected with 403 and create no grant.
-	req, err := http.NewRequest(http.MethodPost, e.issuer+"/approve", strings.NewReader(url.Values{
-		"id": {consent.ID}, "csrf": {consent.CSRF},
+	req, err := http.NewRequest(http.MethodPost, e.issuer+"/choose", strings.NewReader(url.Values{
+		"id": {consent.ID}, "csrf": {consent.CSRF}, "scope": consent.Scopes,
 	}.Encode()))
 	check(t, err)
 	req.Header.Set("Origin", e.issuer)
@@ -327,12 +325,13 @@ func TestReviewRevocationIgnoresWrongHintAndOutagesDoNotLeakOrBurnRefresh(t *tes
 		u, verifier, _ := e.authURL("web", callback, "openid", "offline_access")
 		res, err := b.Get(u)
 		check(t, err)
-		var consent ax.Consent
+		res = follow(t, b, res)
+		var consent ax.Prompt
 		check(t, json.NewDecoder(res.Body).Decode(&consent))
 		res.Body.Close()
 
-		req, err := http.NewRequest(http.MethodPost, e.issuer+"/approve", strings.NewReader(url.Values{
-			"id": {consent.ID}, "csrf": {consent.CSRF}, "offline_access": {"approve"},
+		req, err := http.NewRequest(http.MethodPost, e.issuer+"/choose", strings.NewReader(url.Values{
+			"id": {consent.ID}, "csrf": {consent.CSRF}, "scope": consent.Scopes, "offline_access": {"approve"},
 		}.Encode()))
 		check(t, err)
 		req.Header.Set("Origin", e.issuer)
@@ -412,12 +411,13 @@ func TestReviewGrantIssuedPanicIsolated(t *testing.T) {
 	u, _, _ := e.authURL("web", callback, "openid")
 	res, err := b.Get(u)
 	check(t, err)
-	var consent ax.Consent
+	res = follow(t, b, res)
+	var consent ax.Prompt
 	check(t, json.NewDecoder(res.Body).Decode(&consent))
 	res.Body.Close()
 
-	req, err := http.NewRequest(http.MethodPost, e.issuer+"/approve", strings.NewReader(url.Values{
-		"id": {consent.ID}, "csrf": {consent.CSRF},
+	req, err := http.NewRequest(http.MethodPost, e.issuer+"/choose", strings.NewReader(url.Values{
+		"id": {consent.ID}, "csrf": {consent.CSRF}, "scope": consent.Scopes,
 	}.Encode()))
 	check(t, err)
 	req.Header.Set("Origin", e.issuer)
@@ -444,14 +444,15 @@ func TestReviewNativePublicClientNeverSilentConsents(t *testing.T) {
 	u1, _, _ := e.authURL("cli", nativeLoopbackPort, "openid", "profile")
 	res1, err := b.Get(u1)
 	check(t, err)
-	var consent1 ax.Consent
+	res1 = follow(t, b, res1)
+	var consent1 ax.Prompt
 	check(t, json.NewDecoder(res1.Body).Decode(&consent1))
 	res1.Body.Close()
 	if consent1.ID == "" {
 		t.Fatal("expected interactive consent on first native client request")
 	}
-	req, err := http.NewRequest(http.MethodPost, e.issuer+"/approve", strings.NewReader(url.Values{
-		"id": {consent1.ID}, "csrf": {consent1.CSRF}, "remember": {"true"},
+	req, err := http.NewRequest(http.MethodPost, e.issuer+"/choose", strings.NewReader(url.Values{
+		"id": {consent1.ID}, "csrf": {consent1.CSRF}, "scope": consent1.Scopes, "remember": {"true"},
 	}.Encode()))
 	check(t, err)
 	req.Header.Set("Origin", e.issuer)
@@ -464,10 +465,59 @@ func TestReviewNativePublicClientNeverSilentConsents(t *testing.T) {
 	u2, _, _ := e.authURL("cli", nativeLoopbackPort, "openid", "profile")
 	res3, err := b.Get(u2)
 	check(t, err)
-	var consent2 ax.Consent
+	res3 = follow(t, b, res3)
+	var consent2 ax.Prompt
 	check(t, json.NewDecoder(res3.Body).Decode(&consent2))
 	res3.Body.Close()
 	if res3.StatusCode != http.StatusOK || consent2.ID == "" {
 		t.Fatalf("native public client silently bypassed consent (RFC 8252 §8.6): status=%d loc=%s", res3.StatusCode, res3.Header.Get("Location"))
+	}
+}
+
+func TestOfflineConsentSelection(t *testing.T) {
+	e := newHardeningEnv(t, true)
+	b := e.browser()
+	e.login(b, "alice")
+	u, verifier, _ := e.authURL("web", callback, "openid", "profile", "offline_access")
+	res, err := b.Get(u)
+	check(t, err)
+	res = follow(t, b, res)
+	var p ax.Prompt
+	check(t, json.NewDecoder(res.Body).Decode(&p))
+	res.Body.Close()
+	approve := func(scopes []string, offline bool) *http.Response {
+		form := url.Values{"id": {p.ID}, "csrf": {p.CSRF}, "scope": scopes}
+		if offline {
+			form.Set("offline_access", "approve")
+		}
+		r, err := http.NewRequest("POST", e.issuer+"/choose", strings.NewReader(form.Encode()))
+		check(t, err)
+		r.Header.Set("Origin", e.issuer)
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		resp, err := b.Do(r)
+		check(t, err)
+		resp.Body.Close()
+		return resp
+	}
+	only := []string{"openid"}
+	if approve(p.Scopes, false).StatusCode != 403 || approve(only, true).StatusCode != 403 {
+		t.Fatal("offline selection and separate consent must agree")
+	}
+	dest, err := approve(only, false).Location()
+	check(t, err)
+	status, body := e.postForm("/token", "web", e.secret, url.Values{"grant_type": {"authorization_code"}, "code": {dest.Query().Get("code")}, "code_verifier": {verifier}, "redirect_uri": {callback}})
+	var tok struct {
+		Refresh string `json:"refresh_token"`
+		Scope   string
+	}
+	check(t, json.Unmarshal([]byte(body), &tok))
+	if status != 200 || tok.Scope != "openid" || tok.Refresh == "" {
+		t.Fatalf("online grant status=%d scope=%q", status, tok.Scope)
+	}
+	for _, scope := range []string{"profile", "offline_access"} {
+		status, body = e.postForm("/token", "web", e.secret, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {tok.Refresh}, "scope": {scope}})
+		if status != 400 || !strings.Contains(body, "invalid_scope") {
+			t.Errorf("refresh escalation to %s: %d", scope, status)
+		}
 	}
 }

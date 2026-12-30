@@ -2,7 +2,6 @@ package zitadel
 
 import (
 	"context"
-	"net/url"
 	"slices"
 	"time"
 
@@ -13,7 +12,10 @@ import (
 
 // Only the native code flow with Basic authentication and opaque tokens
 // is implemented by this adapter. Native storage supplies keys, not clients.
-type codeClient struct{ registration ax.Client }
+type codeClient struct {
+	registration ax.Client
+	browser      *browserState
+}
 
 func (s *Storage) GetClientByClientID(ctx context.Context, id string) (op.Client, error) {
 	v, ok, err := s.deps.ResolveClient(ctx, id)
@@ -23,7 +25,8 @@ func (s *Storage) GetClientByClientID(ctx context.Context, id string) (op.Client
 	if !ok || v.Public || !v.Allows(ax.GrantTypeAuthorizationCode, s.audience, []string{"openid"}) {
 		return nil, ax.ErrDenied
 	}
-	return codeClient{v}, nil
+	bs, _ := ctx.Value(browserKey{}).(*browserState)
+	return codeClient{v, bs}, nil
 }
 func (c codeClient) GetID() string          { return c.registration.ID }
 func (c codeClient) RedirectURIs() []string { return slices.Clone(c.registration.RedirectURIs) }
@@ -36,8 +39,11 @@ func (codeClient) ResponseTypes() []oidc.ResponseType {
 	return []oidc.ResponseType{oidc.ResponseTypeCode}
 }
 func (codeClient) GrantTypes() []oidc.GrantType { return []oidc.GrantType{oidc.GrantTypeCode} }
-func (codeClient) LoginURL(id string) string {
-	return "/login/username?authRequestID=" + url.QueryEscape(id)
+func (c codeClient) LoginURL(string) string {
+	if c.browser == nil {
+		return ""
+	}
+	return c.browser.dest
 }
 func (codeClient) AccessTokenType() op.AccessTokenType { return op.AccessTokenTypeBearer }
 func (codeClient) IDTokenLifetime() time.Duration      { return time.Hour }

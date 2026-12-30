@@ -100,11 +100,11 @@ func TestP1M2FositeEndToEnd(t *testing.T) {
 		Store:  store,
 		Login:  h.login,
 		Status: h,
-		Policy: ax.PolicyFunc(func(ctx context.Context, a ax.Access) (bool, error) {
+		Policy: ax.DecisionFunc(func(ctx context.Context, a ax.Access) (ax.Decision, error) {
 			if a.ClientID == "spa" && a.Subject == "alice" && a.Audience == "api" {
-				return true, nil
+				return ax.Decision{Scopes: a.Scopes}, nil
 			}
-			return h.policy.Allow(ctx, a)
+			return h.policy.Decide(ctx, a)
 		}),
 		Profile:  func(context.Context, string) (string, error) { return "Alice", nil },
 		Consents: admin.ConsentStore(),
@@ -118,10 +118,10 @@ func TestP1M2FositeEndToEnd(t *testing.T) {
 			}
 			return "", ax.ErrDenied
 		},
-		Consent: func(w http.ResponseWriter, _ *http.Request, v ax.Consent) {
+		UI: testUI(func(w http.ResponseWriter, _ *http.Request, v ax.Prompt) {
 			consentCalls.Add(1)
 			_ = json.NewEncoder(w).Encode(v)
-		},
+		}),
 		EndSession: func(ctx context.Context, ref string) error {
 			if raw, ok := tokenBySession.Load(ref); ok {
 				return h.manager.Logout(ctx, raw.(n.TokenValue))
@@ -251,11 +251,12 @@ func TestP1M2FositeEndToEnd(t *testing.T) {
 		state, nonce, verifier := oauth2.GenerateVerifier(), oauth2.GenerateVerifier(), oauth2.GenerateVerifier()
 		res, err := browser.Get(spaCfg.AuthCodeURL(state, oidc.Nonce(nonce), oauth2.S256ChallengeOption(verifier)))
 		check(t, err)
-		var consent ax.Consent
+		res = follow(t, browser, res)
+		var consent ax.Prompt
 		check(t, json.NewDecoder(res.Body).Decode(&consent))
 		res.Body.Close()
 
-		appReq, err := http.NewRequest(http.MethodPost, issuer+"/approve", strings.NewReader(url.Values{"id": {consent.ID}, "csrf": {consent.CSRF}, "remember": {"false"}}.Encode()))
+		appReq, err := http.NewRequest(http.MethodPost, issuer+"/choose", strings.NewReader(url.Values{"id": {consent.ID}, "csrf": {consent.CSRF}, "scope": consent.Scopes, "remember": {"false"}}.Encode()))
 		check(t, err)
 		appReq.Header.Set("Origin", issuer)
 		appReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -314,11 +315,12 @@ func TestP1M2FositeEndToEnd(t *testing.T) {
 	state1, nonce1, ver1 := oauth2.GenerateVerifier(), oauth2.GenerateVerifier(), oauth2.GenerateVerifier()
 	res1, err := browser.Get(webCfg.AuthCodeURL(state1, oidc.Nonce(nonce1), oauth2.S256ChallengeOption(ver1)))
 	check(t, err)
-	var consent1 ax.Consent
+	res1 = follow(t, browser, res1)
+	var consent1 ax.Prompt
 	check(t, json.NewDecoder(res1.Body).Decode(&consent1))
 	res1.Body.Close()
 
-	app1, err := http.NewRequest(http.MethodPost, issuer+"/approve", strings.NewReader(url.Values{"id": {consent1.ID}, "csrf": {consent1.CSRF}}.Encode()))
+	app1, err := http.NewRequest(http.MethodPost, issuer+"/choose", strings.NewReader(url.Values{"id": {consent1.ID}, "csrf": {consent1.CSRF}, "scope": consent1.Scopes, "remember": {"true"}}.Encode()))
 	check(t, err)
 	app1.Header.Set("Origin", issuer)
 	app1.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -494,7 +496,7 @@ func TestFositeDefaultGrants(t *testing.T) {
 	host := makeHost()
 	op := build(t, "fosite", "https://op.example", oauth2.GenerateVerifier(), ax.Dependencies{
 		Store: memory.New(), Login: host.login, Status: host, Policy: host.policy,
-		Consent: func(http.ResponseWriter, *http.Request, ax.Consent) { t.Fatal("unexpected consent") },
+		UI: testUI(func(http.ResponseWriter, *http.Request, ax.Prompt) { t.Fatal("unexpected consent") }),
 	})
 	w := httptest.NewRecorder()
 	op.ServeHTTP(w, httptest.NewRequest("GET", "/.well-known/openid-configuration", nil))
