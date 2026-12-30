@@ -369,6 +369,13 @@ func TestP1M2FositeEndToEnd(t *testing.T) {
 	}
 
 	// Step 3 (M2.2): Rotate refresh_token, then reuse old refresh_token to revoke entire family.
+	// A compatible change in an external directory with a stable epoch
+	// must preserve existing access and refresh, including reuse detection.
+	updated, err := directory.Client(ctx, "web")
+	check(t, err)
+	updated.Audiences = append(updated.Audiences, "reports")
+	_, err = directory.SaveClient(ctx, updated)
+	check(t, err)
 	if tok1.RefreshToken == "" {
 		t.Fatal("M2.2 expected refresh_token")
 	}

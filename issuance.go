@@ -110,6 +110,9 @@ func (l Ledger) publish(ctx context.Context, in RefreshIssue) (bool, error) {
 		if err = t.ActivateGrant(ctx, activation); err != nil {
 			return err
 		}
+		if err = recordSessionParticipant(ctx, t, g, g.ExpiresAt); err != nil {
+			return err
+		}
 		if g.FamilyID != "" {
 			if err = issueRefresh(ctx, t, g, Digest(in.RefreshHash), now, in.TTL); err != nil {
 				return err
@@ -137,6 +140,11 @@ func issueDirect(ctx context.Context, tx Tx, g Grant, id Digest, now time.Time, 
 	if err := tx.CreateGrant(ctx, g); err != nil {
 		return err
 	}
+	if g.GrantType == GrantTypeDeviceCode {
+		if err := recordSessionParticipant(ctx, tx, g, g.ExpiresAt); err != nil {
+			return err
+		}
+	}
 	return issueAccess(ctx, tx, g, id, g.Scopes, now, ttl)
 }
 
@@ -151,11 +159,57 @@ func issueAccess(ctx context.Context, tx Tx, g Grant, id Digest, scopes []string
 // InspectAccessToken returns the effective permissions and the original
 // grant ceiling from the same snapshot. A missing or inactive token has no ID.
 func (l Ledger) InspectAccessToken(ctx context.Context, key string) (AccessToken, error) {
-	tok, g, err := l.lookup(ctx, Digest(key), KindAccess)
-	if err != nil || g.ID == "" {
+	var out AccessToken
+	var parents []Grant
+	err := l.Store.View(ctx, func(r Reader) error {
+		var err error
+		out, parents, err = l.resolveAccess(ctx, r, Digest(key), l.now())
+		return err
+	})
+	if err != nil || out.ID == "" {
 		return AccessToken{}, err
 	}
-	return AccessToken{Grant: g, Scopes: tok.Scopes, Expires: tok.ExpiresAt}, nil
+	if l.external() {
+		for _, g := range append(parents, out.Grant) {
+			if ok, err := l.externalGrantCurrent(ctx, g); !ok || err != nil {
+				return AccessToken{}, err
+			}
+		}
+	}
+	return out, nil
+}
+
+// Walk a bounded chain in one snapshot. Parent revocation takes effect
+// immediately without a fan-out write or an additional reverse index.
+func (l Ledger) resolveAccess(ctx context.Context, r Reader, id Digest, now time.Time) (AccessToken, []Grant, error) {
+	tok, g, err := l.resolve(ctx, r, id, KindAccess, now)
+	if err != nil || g.ID == "" {
+		return AccessToken{}, nil, err
+	}
+	out := AccessToken{Grant: g, Scopes: tok.Scopes, Expires: tok.ExpiresAt}
+	var parents []Grant
+	actor := &out.Act
+	// Previously issued exchanges without a parent retain their original TTL.
+	for g.Parent != (ParentRef{}) {
+		p := g.Parent
+		if !g.validParent() {
+			return AccessToken{}, nil, nil
+		}
+		t, owner, err := l.resolve(ctx, r, p.TokenHash, KindAccess, now)
+		if err != nil || owner.ID != p.GrantID || owner.FamilyID != p.FamilyID || owner.Parent.Depth != p.Depth-1 ||
+			owner.Subject != g.Subject || owner.SessionRef != g.SessionRef || tok.ExpiresAt.After(t.ExpiresAt) || !scopeSubset(tok.Scopes, t.Scopes) {
+			return AccessToken{}, nil, err
+		}
+		if p.ActorSubject != "" {
+			*actor = &Actor{Subject: p.ActorSubject, ClientID: p.ActorClientID}
+			actor = &(*actor).Act
+		}
+		if l.external() {
+			parents = append(parents, owner)
+		}
+		tok, g = t, owner
+	}
+	return out, parents, nil
 }
 
 func (l Ledger) revoke(ctx context.Context, tx Tx, g Grant, now time.Time, kind, ref string) error {

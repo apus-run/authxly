@@ -147,17 +147,25 @@ func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 				AccessTTL:       5 * time.Minute,
 			},
 			Exchange: &ax.ExchangeConfig{
+				AllowDelegation: true,
 				Allow: func(_ context.Context, req ax.TokenExchangeRequest) (ax.TokenExchangeDecision, bool, error) {
 					if req.TargetAudience != "downstream-api" {
 						return ax.TokenExchangeDecision{}, false, nil
 					}
-					if !slices.Equal(req.SourceScopes, []string{"read"}) || req.SourceAudience != "api" {
+					wantAudience := "api"
+					if req.ChainDepth > 1 {
+						wantAudience = "downstream-api"
+					}
+					if req.ChainDepth < 1 || req.ChainDepth > 3 || req.SourceExpiresAt.IsZero() {
+						t.Error("missing exchange constraints")
+					}
+					if !slices.Equal(req.SourceScopes, []string{"read"}) || req.SourceAudience != wantAudience {
 						t.Error("exchange did not receive the narrowed access grant")
 					}
 					return ax.TokenExchangeDecision{
 						Audience: req.TargetAudience,
 						Scopes:   req.RequestedScopes,
-						TTL:      3 * time.Minute,
+						TTL:      time.Hour,
 					}, true, nil
 				},
 			},
@@ -522,14 +530,67 @@ func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 		var exOut struct {
 			AccessToken     string `json:"access_token"`
 			IssuedTokenType string `json:"issued_token_type"`
+			ExpiresIn       int    `json:"expires_in"`
 			Scope           string `json:"scope"`
 		}
 		check(t, json.Unmarshal(body, &exOut))
+		if exOut.ExpiresIn <= 0 || exOut.ExpiresIn > 599 {
+			t.Fatalf("exchange exceeded source lifetime: %d seconds", exOut.ExpiresIn)
+		}
 		if exOut.AccessToken == "" || exOut.IssuedTokenType != ax.TokenTypeAccessToken || exOut.Scope != "read" {
 			t.Fatalf("unexpected token exchange response: %+v", exOut)
 		}
 
+		// A direct exchange has no actor. Two verified delegations retain
+		// the audit chain. The fourth hop is rejected before policy runs.
+		upstream := exOut.AccessToken
+		children := []string{}
+		for depth := 1; depth <= 3; depth++ {
+			status, raw := postForm("/introspect", "downstream-api", "rs-secret", "", url.Values{"token": {upstream}})
+			var claims struct {
+				Active bool      `json:"active"`
+				Act    *ax.Actor `json:"act"`
+			}
+			check(t, json.Unmarshal(raw, &claims))
+			if status != 200 || !claims.Active {
+				t.Fatalf("depth %d inactive", depth)
+			}
+			n := 0
+			for a := claims.Act; a != nil; a = a.Act {
+				n++
+				if a.Subject != "alice" || a.ClientID != "fapi" {
+					t.Fatal("unverified actor", a)
+				}
+			}
+			if n != depth-1 {
+				t.Fatalf("actor depth %d want %d", n, depth-1)
+			}
+			values := maps.Clone(form)
+			values.Set("subject_token", upstream)
+			values.Set("actor_token", userAccessToken)
+			values.Set("actor_token_type", ax.TokenTypeAccessToken)
+			proof := makeES256DPoPProof(t, dpopKey, http.MethodPost, issuer+"/token", rand.Text())
+			status, raw = postForm("/token", "fapi", fapiSecret, proof, values)
+			if depth == 3 {
+				if status != 400 || !strings.Contains(string(raw), "invalid_grant") {
+					t.Fatalf("over-depth status %d", status)
+				}
+				break
+			}
+			var child struct {
+				Token string `json:"access_token"`
+			}
+			check(t, json.Unmarshal(raw, &child))
+			if status != 200 || child.Token == "" {
+				t.Fatalf("delegation failed, HTTP %d", status)
+			}
+			upstream = child.Token
+			children = append(children, upstream)
+		}
 		verifyLifecycle(exOut.AccessToken, "downstream-api", "fapi", "tv", "api")
+		for _, child := range children {
+			inspect(child, "downstream-api", "", "")
+		}
 		for _, tc := range []struct{ key, value, want string }{
 			{"scope", "openid", "access_denied"},
 			{"scope", "", "invalid_scope"},

@@ -199,9 +199,6 @@ func (l Ledger) startLogout(c context.Context, t Tx, ref, subject string, at tim
 	if e := pushWork(c, t, workLogouts, workItem{Ref: ref}); e != nil {
 		return e
 	}
-	if e := put(c, t, "e/logout/"+ref+"/pending", true); e != nil {
-		return e
-	}
 	if e := l.enqueueSessionLogoutJobs(c, t, ref, subject); e != nil {
 		return e
 	}
@@ -226,9 +223,6 @@ func (l Ledger) CompleteLogout(c context.Context, ref string, at time.Time) erro
 			return e
 		}
 		if e := t.StateTx().Delete(c, "logout_pending/"+ref); e != nil {
-			return e
-		}
-		if e := put(c, t, "e/logout/"+ref+"/ended", at); e != nil {
 			return e
 		}
 		return l.emit(c, t, EventSessionEnded, ref, at)

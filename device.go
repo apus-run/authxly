@@ -165,7 +165,7 @@ func (l Ledger) BeginDevice(c context.Context, deviceHash, userCode string, clie
 		var e error
 		exp := now.Add(ttl)
 		rec := deviceRecord{
-			Binding:  Grant{External: l.external(), ClientRevision: v.Revision, Issuer: l.Issuer, ClientID: ClientID(v.ID), Audience: audience, Scopes: scopes, GrantType: GrantTypeDeviceCode},
+			Binding:  Grant{External: l.external(), ClientRevision: v.Revision, SecurityEpoch: v.epoch(), Issuer: l.Issuer, ClientID: ClientID(v.ID), Audience: audience, Scopes: scopes, GrantType: GrantTypeDeviceCode},
 			UserCode: norm,
 			Status:   DevicePending,
 			Interval: interval,
@@ -289,7 +289,7 @@ func (l Ledger) ApproveDevice(c context.Context, userCode, subject, sessionRef s
 		if e = t.StateTx().Delete(c, "du/"+norm); e != nil {
 			return e
 		}
-		if e = recordSessionParticipant(c, t, sessionRef, subject, string(rec.Binding.ClientID)); e != nil {
+		if e = recordSessionParticipant(c, t, rec.Binding, rec.Expires); e != nil {
 			return e
 		}
 		if e = l.emit(c, t, EventDeviceApproved, idx.DeviceHash, now); e != nil {

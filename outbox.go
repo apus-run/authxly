@@ -8,6 +8,18 @@ import (
 )
 
 const workDead = "work/dead/"
+const recordingKey = "settings/event-recording"
+
+// SetEventRecording controls new outbox entries for this entire store
+// partition. Existing events and required logout work are unaffected.
+func (a *Admin) SetEventRecording(ctx context.Context, enabled bool) error {
+	return a.ledger.Store.Update(ctx, func(tx Tx) error {
+		if enabled {
+			return tx.StateTx().Delete(ctx, recordingKey)
+		}
+		return put(ctx, tx, recordingKey, false)
+	})
+}
 
 // RetryPolicy controls per-item delays for events and logout work.
 // Only events are moved to dead letters. MaxAttempts includes

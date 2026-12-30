@@ -63,3 +63,48 @@ func BenchmarkPolicy(b *testing.B) {
 		}
 	}
 }
+
+// BenchmarkAccessLineage isolates active access-token inspection from HTTP,
+// policy and signing. Each extra hop rechecks one full owner binding.
+func BenchmarkAccessLineage(b *testing.B) {
+	ctx := b.Context()
+	now := time.Unix(1800000000, 0)
+	ledger := ax.Ledger{Store: memory.New(), Issuer: "https://op.example", Now: func() time.Time { return now }}
+	const callback = "https://app.example/cb"
+	_, err := ledger.SaveClient(ctx, ax.Client{
+		ID: "app", Enabled: true, RedirectURIs: []string{callback},
+		GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode, ax.GrantTypeTokenExchange},
+		Scopes:     []string{"read"}, Audiences: []string{"api"},
+	})
+	if err != nil {
+		b.Fatal(err)
+	}
+	access := ax.Access{Subject: "alice", ClientID: "app", Audience: "api", Scopes: []string{"read"}}
+	if ok, err := ledger.ApproveSilent(ctx, "code", "sid", nil, access, callback); err != nil || !ok {
+		b.Fatal(err)
+	}
+	if ok, err := ledger.Publish(ctx, "code", "sid", "root"); err != nil || !ok {
+		b.Fatal(err)
+	}
+	hash := "root"
+	for _, name := range []string{"root", "one", "two", "three"} {
+		if name != "root" {
+			issued, err := ledger.PublishExchange(ctx, ax.ExchangeIssue{
+				GrantID: ax.GrantID("grant-" + name), SubjectTokenHash: hash, AccessHash: name,
+				Subject: "alice", ClientID: "app", SessionRef: "sid", Audience: "api", Scopes: access.Scopes, TTL: time.Hour,
+			})
+			if err != nil || !issued.Issued {
+				b.Fatal(err)
+			}
+			hash = name
+		}
+		b.Run(name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if tok, err := ledger.InspectAccessToken(ctx, hash); err != nil || tok.ID == "" {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}

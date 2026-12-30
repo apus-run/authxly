@@ -167,7 +167,7 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 	}
 	httpClient := cfg.HTTPClient
 	if httpClient == nil {
-		httpClient = http.DefaultClient
+		httpClient = &http.Client{Timeout: 10 * time.Second}
 	}
 	nowFn := cfg.Now
 	if nowFn == nil {
@@ -347,7 +347,11 @@ func (c *Client) StartLogin(w http.ResponseWriter, r *http.Request, opts StartOp
 		return err
 	}
 	if err := c.store.Update(r.Context(), func(tx ax.Tx) error {
-		return tx.StateTx().Set(r.Context(), stateKey(state), raw)
+		key := stateKey(state)
+		if err := tx.StateTx().Set(r.Context(), key, raw); err != nil {
+			return err
+		}
+		return tx.StateTx().Expire(r.Context(), key, time.Unix(rec.ExpiresAt, 0))
 	}); err != nil {
 		return err
 	}
@@ -536,6 +540,12 @@ func (c *Client) CallbackHandler(
 		}
 		onSuccess(w, r, res)
 	})
+}
+
+// Cleanup reclaims expired records in the dedicated upstream store partition.
+// Schedule it independently of browser callbacks.
+func (c *Client) Cleanup(ctx context.Context, limit int) (int, error) {
+	return c.store.DeleteExpired(ctx, c.now(), limit)
 }
 
 func (c *Client) consumeState(ctx context.Context, state, browserHash string) (stateRecord, error) {

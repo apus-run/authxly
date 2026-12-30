@@ -166,7 +166,7 @@ func (c Config) redeem(w http.ResponseWriter, r *http.Request, db ax.Ledger, h D
 		reject(503, "temporarily_unavailable")
 		return
 	}
-	if !accepted || entry.Revision != g.ClientRevision {
+	if !accepted || !g.MatchesClient(entry) {
 		reject(400, "invalid_grant")
 		return
 	}

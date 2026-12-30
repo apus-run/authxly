@@ -85,7 +85,7 @@ func (l Ledger) PublishService(c context.Context, in ServiceIssue) (bool, error)
 			return ErrDenied
 		}
 		exp := now.Add(in.TTL)
-		st := Token{Kind: KindService, Digest: Digest(in.AccessHash), ClientID: ClientID(a.ClientID), Audience: a.Audience, Scopes: a.Scopes, Issuer: l.Issuer, External: cl.ID != "", ClientRevision: v.Revision, IssuedAt: now, ExpiresAt: exp, RetainUntil: exp}
+		st := Token{Kind: KindService, Digest: Digest(in.AccessHash), ClientID: ClientID(a.ClientID), Audience: a.Audience, Scopes: a.Scopes, Issuer: l.Issuer, External: cl.ID != "", ClientRevision: v.Revision, SecurityEpoch: v.epoch(), IssuedAt: now, ExpiresAt: exp, RetainUntil: exp}
 		if err = t.CreateToken(c, st); err != nil {
 			return err
 		}
@@ -107,7 +107,7 @@ func (l Ledger) InspectServiceToken(c context.Context, hash string) (ServiceIden
 		}
 		if mode != externalDirectory {
 			cl, found, e := clientAt(c, r, string(v.ClientID), Client{})
-			if e != nil || !found || v.ClientRevision != cl.Revision || !cl.Allows(GrantTypeClientCredentials, v.Audience, v.Scopes) {
+			if e != nil || !found || !cl.acceptsEpoch(v.SecurityEpoch, v.ClientRevision) || !cl.Allows(GrantTypeClientCredentials, v.Audience, v.Scopes) {
 				return e
 			}
 		}
@@ -119,7 +119,7 @@ func (l Ledger) InspectServiceToken(c context.Context, hash string) (ServiceIden
 	}
 	if mode == externalDirectory {
 		cl, found, e := resolveClient(c, l.Registry, string(st.ClientID))
-		if e != nil || !found || cl.Revision != st.ClientRevision || !cl.Allows(GrantTypeClientCredentials, st.Audience, st.Scopes) {
+		if e != nil || !found || !cl.acceptsEpoch(st.SecurityEpoch, st.ClientRevision) || !cl.Allows(GrantTypeClientCredentials, st.Audience, st.Scopes) {
 			return ServiceIdentity{}, time.Time{}, e
 		}
 	}

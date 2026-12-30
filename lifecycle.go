@@ -11,9 +11,22 @@ func (g Grant) Active(now time.Time) bool {
 	return !g.ActivatedAt.IsZero() && !now.Before(g.ActivatedAt) && g.RevokedAt.IsZero() && now.Before(g.ExpiresAt)
 }
 
+func (g Grant) validParent() bool {
+	p := g.Parent
+	return g.GrantType == GrantTypeTokenExchange && p.GrantID != "" && p.GrantID != g.ID && p.TokenHash != "" &&
+		p.Depth > 0 && p.Depth <= maxExchangeDepth && (p.ActorSubject == "") == (p.ActorClientID == "")
+}
+
 // ValidateCreation checks the two valid starting states of a grant.
 // A code waits for redemption. Direct issues start active.
 func (g Grant) ValidateCreation() error {
+	if g.GrantType == GrantTypeTokenExchange {
+		if !g.validParent() {
+			return ErrInvalid
+		}
+	} else if g.Parent != (ParentRef{}) {
+		return ErrInvalid
+	}
 	if !g.Standalone && (g.Subject == "" || g.ClientID == "" || g.GrantType == "" || g.Audience == "" || !scopeSubset(g.Scopes, g.Scopes)) {
 		return ErrInvalid
 	}
@@ -67,7 +80,7 @@ func (v Token) ValidateCreation(g Grant) error {
 		}
 		return nil
 	}
-	if g.ID == "" || g.ID != v.GrantID || v.ClientID != "" || v.ClientRevision != "" || v.External || v.Issuer != "" {
+	if g.ID == "" || g.ID != v.GrantID || v.ClientID != "" || v.ClientRevision != "" || v.SecurityEpoch != "" || v.External || v.Issuer != "" {
 		return ErrInvalid
 	}
 	if v.Kind == KindCode {

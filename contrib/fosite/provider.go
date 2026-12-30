@@ -16,17 +16,17 @@ import (
 	jose "github.com/go-jose/go-jose/v4"
 )
 
-func (c Config) checkBinding(ctx context.Context, db ax.Ledger, h Dependencies, hash string, userInfo bool) (string, ax.Access, error) {
+func (c Config) checkBinding(ctx context.Context, db ax.Ledger, h Dependencies, hash string, userInfo bool) (ax.AccessToken, error) {
 	token, err := db.InspectAccessToken(ctx, hash)
 	if err != nil {
-		return "", ax.Access{}, err
+		return ax.AccessToken{}, err
 	}
 	if token.ID == "" || userInfo && (!slices.Contains(token.Scopes, "openid") || token.Audience != c.Audience) {
-		return "", ax.Access{}, ax.ErrDenied
+		return ax.AccessToken{}, ax.ErrDenied
 	}
 	a := token.Access()
 	ref := string(token.SessionRef)
-	return ref, a, h.BoundRefresh(ctx, ref, a, token.OfflineSurvivesLogout)
+	return token, h.BoundRefresh(ctx, ref, a, token.OfflineSurvivesLogout)
 }
 
 // One local issuer. The host supplies login and policy, never protocol routes.
@@ -61,6 +61,8 @@ func New(c Config, h Dependencies, layers ...ax.EndpointMiddleware) (http.Handle
 		return nil, fmt.Errorf("fosite: invalid Device VerificationURI")
 	case h.Extensions.Exchange != nil && h.Extensions.Exchange.Allow == nil:
 		return nil, fmt.Errorf("fosite: missing Exchange.Allow")
+	case h.Extensions.Exchange != nil && !h.Extensions.Exchange.AllowsDepth(1):
+		return nil, fmt.Errorf("fosite: invalid Exchange.MaxChainDepth")
 	case h.Extensions.JAR != nil && h.Extensions.JAR.ClientKeys == nil:
 		return nil, fmt.Errorf("fosite: missing JAR.ClientKeys")
 	}
@@ -173,7 +175,8 @@ func New(c Config, h Dependencies, layers ...ax.EndpointMiddleware) (http.Handle
 			w.WriteHeader(401)
 			return
 		}
-		_, access, err := c.checkBinding(r.Context(), db, h, digest(token), true)
+		verified, err := c.checkBinding(r.Context(), db, h, digest(token), true)
+		access := verified.Access()
 		if err != nil {
 			if ax.IsDenied(err) {
 				w.Header().Set("WWW-Authenticate", `Bearer realm="authxly", error="invalid_token"`)

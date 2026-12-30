@@ -20,11 +20,14 @@ const defaultExchangeAccessTTL = 599 * time.Second
 // TokenExchangeRequest describes a verified RFC 8693 token exchange request
 // passed to the host AllowExchange policy hook.
 type TokenExchangeRequest struct {
-	ClientID           string
-	Subject            string
-	SourceClientID     string
-	SourceAudience     string
-	SourceScopes       []string
+	ClientID        string
+	Subject         string
+	SourceClientID  string
+	SourceAudience  string
+	SourceScopes    []string
+	SourceExpiresAt time.Time
+	// ChainDepth is the depth of the proposed child. The first exchange is 1.
+	ChainDepth         int
 	TargetAudience     string
 	RequestedScopes    []string
 	ActorSubject       string
@@ -37,7 +40,6 @@ type TokenExchangeDecision struct {
 	Audience string
 	Scopes   []string
 	TTL      time.Duration
-	Act      map[string]any
 }
 
 // AllowExchange authorizes an RFC 8693 token exchange request.
@@ -55,6 +57,8 @@ type ExchangeConfig struct {
 	AccessTTL time.Duration
 	// AllowDelegation permits actor_token delegation exchanges when true.
 	AllowDelegation bool
+	// MaxChainDepth defaults to 3. Values above 32 are rejected.
+	MaxChainDepth int
 }
 
 // TokenTTL returns the effective lifetime for an exchanged access token.
@@ -75,6 +79,12 @@ func (h Dependencies) AuthorizeExchange(ctx context.Context, req TokenExchangeRe
 		return TokenExchangeDecision{}, ErrDenied
 	}
 	if req.ClientID == "" || req.Subject == "" || req.TargetAudience == "" {
+		return TokenExchangeDecision{}, ErrDenied
+	}
+	if req.ChainDepth == 0 {
+		req.ChainDepth = 1
+	}
+	if !h.Extensions.Exchange.AllowsDepth(req.ChainDepth) {
 		return TokenExchangeDecision{}, ErrDenied
 	}
 	if req.RequestedTokenType == "" {
@@ -123,13 +133,6 @@ func (h Dependencies) AuthorizeExchange(ctx context.Context, req TokenExchangeRe
 	if ttl <= 0 {
 		ttl = h.Extensions.Exchange.TokenTTL()
 	}
-	var actCopy map[string]any
-	if len(dec.Act) > 0 {
-		actCopy = make(map[string]any, len(dec.Act))
-		for k, v := range dec.Act {
-			actCopy[k] = v
-		}
-	}
 	if err := ctx.Err(); err != nil {
 		return TokenExchangeDecision{}, err
 	}
@@ -137,50 +140,123 @@ func (h Dependencies) AuthorizeExchange(ctx context.Context, req TokenExchangeRe
 		Audience: dec.Audience,
 		Scopes:   outScopes,
 		TTL:      ttl,
-		Act:      actCopy,
 	}, nil
 }
 
-// ExchangeIssue is the authorized target of a token exchange.
-type ExchangeIssue struct {
-	ClientRevision string // Registration used for authentication, if supplied.
-	GrantID        GrantID
-	AccessHash     string
-	SessionRef     SessionRef
-	ClientID       ClientID
-	Subject        SubjectID
-	Audience       string
-	Scopes         []string
-	TTL            time.Duration
+const maxExchangeDepth = 32
+
+// AllowsDepth checks a proposed delegation or exchange depth.
+func (c ExchangeConfig) AllowsDepth(depth int) bool {
+	return allowsDepth(depth, c.MaxChainDepth)
 }
 
-func (l Ledger) PublishExchange(c context.Context, in ExchangeIssue) (bool, error) {
-	grantRef, accessHash, sessionRef, ttl := string(in.GrantID), in.AccessHash, string(in.SessionRef), in.TTL
-	if grantRef == "" || accessHash == "" || sessionRef == "" || ttl <= 0 {
-		return false, ErrDenied
+func allowsDepth(depth, limit int) bool {
+	if limit == 0 {
+		limit = 3
 	}
-	a := Access{ClientRevision: in.ClientRevision, Subject: string(in.Subject), ClientID: string(in.ClientID), Audience: in.Audience, Scopes: in.Scopes}
-	cl, err := l.externalClient(c, a.ClientID)
+	return depth > 0 && depth <= limit && limit <= maxExchangeDepth
+}
+
+// ParentRef links an exchange to the exact source credential. Only the
+// immediate actor is stored. Earlier actors come from the verified lineage.
+type ParentRef struct {
+	GrantID       GrantID
+	FamilyID      FamilyID
+	TokenHash     Digest
+	Depth         int
+	ActorSubject  SubjectID
+	ActorClientID ClientID
+}
+
+// Actor describes delegation for introspection. Older entries are audit data.
+type Actor struct {
+	Subject  SubjectID `json:"sub"`
+	ClientID ClientID  `json:"client_id,omitempty"`
+	Act      *Actor    `json:"act,omitempty"`
+}
+
+// ExchangeIssue binds the policy result to the credential digests that were
+// inspected before calling the policy. No actor claims are supplied by the host.
+type ExchangeIssue struct {
+	ClientRevision                   string
+	GrantID                          GrantID
+	AccessHash                       string
+	SubjectTokenHash, ActorTokenHash string
+	SessionRef                       SessionRef
+	ClientID                         ClientID
+	Subject                          SubjectID
+	Audience                         string
+	Scopes                           []string
+	TTL                              time.Duration
+	MaxChainDepth                    int
+}
+
+type ExchangeResult struct {
+	Issued              bool
+	IssuedAt, ExpiresAt time.Time
+}
+
+// PublishExchange rechecks both credentials in the issuing transaction.
+// External directory calls must complete before taking the write lock.
+func (l Ledger) PublishExchange(ctx context.Context, in ExchangeIssue) (ExchangeResult, error) {
+	if in.GrantID == "" || in.AccessHash == "" || in.SubjectTokenHash == "" || in.SessionRef == "" || in.Subject == "" || in.TTL <= 0 {
+		return ExchangeResult{}, ErrDenied
+	}
+	if l.external() {
+		for _, hash := range []string{in.SubjectTokenHash, in.ActorTokenHash} {
+			if hash == "" {
+				continue
+			}
+			token, err := l.InspectAccessToken(ctx, hash)
+			if err != nil || token.ID == "" {
+				return ExchangeResult{}, err
+			}
+		}
+	}
+	cl, err := l.externalClient(ctx, string(in.ClientID))
 	if err != nil {
-		return false, err
+		return ExchangeResult{}, err
 	}
-	issued := false
-	err = l.Store.Update(c, func(t Tx) error {
-		issued = false
+	var result ExchangeResult
+	err = l.Store.Update(ctx, func(tx Tx) error {
+		result = ExchangeResult{}
 		now := l.now()
-		bind, valid, e := l.bind(c, t, sessionRef, a, "", GrantTypeTokenExchange, cl)
-		if e != nil || !valid {
-			return e
+		source, _, err := l.resolveAccess(ctx, tx, Digest(in.SubjectTokenHash), now)
+		if err != nil || source.ID == "" || source.SessionRef != in.SessionRef || source.Subject != in.Subject {
+			return err
 		}
-		bind.ID = in.GrantID
-		if e = issueDirect(c, t, bind, Digest(accessHash), now, ttl); e != nil {
-			return e
+		if !scopeSubset(in.Scopes, source.Scopes) {
+			return ErrDenied
 		}
-		if e = l.emit(c, t, EventTokenExchanged, accessHash, now); e != nil {
-			return e
+		parent := ParentRef{GrantID: source.ID, FamilyID: source.FamilyID, TokenHash: Digest(in.SubjectTokenHash), Depth: source.Parent.Depth + 1}
+		if !allowsDepth(parent.Depth, in.MaxChainDepth) {
+			return ErrDenied
 		}
-		issued = true
+		if in.ActorTokenHash != "" {
+			actor, _, err := l.resolveAccess(ctx, tx, Digest(in.ActorTokenHash), now)
+			if err != nil || actor.ID == "" || actor.Subject == "" || actor.ClientID == "" {
+				return err
+			}
+			parent.ActorSubject, parent.ActorClientID = actor.Subject, actor.ClientID
+		}
+		a := Access{ClientRevision: in.ClientRevision, Subject: string(source.Subject), ClientID: string(in.ClientID), Audience: in.Audience, Scopes: in.Scopes}
+		grant, valid, err := l.bind(ctx, tx, string(source.SessionRef), a, "", GrantTypeTokenExchange, cl)
+		if err != nil || !valid {
+			return err
+		}
+		grant.ID, grant.Parent = in.GrantID, parent
+		ttl := min(in.TTL, source.Expires.Sub(now))
+		if err := issueDirect(ctx, tx, grant, Digest(in.AccessHash), now, ttl); err != nil {
+			return err
+		}
+		if err := l.emit(ctx, tx, EventTokenExchanged, in.AccessHash, now); err != nil {
+			return err
+		}
+		result = ExchangeResult{Issued: true, IssuedAt: now, ExpiresAt: now.Add(ttl)}
 		return nil
 	})
-	return issued && err == nil, err
+	if err != nil {
+		return ExchangeResult{}, err
+	}
+	return result, nil
 }

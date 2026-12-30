@@ -38,6 +38,7 @@ const (
 	EventGrantRevoked            = "grant.revoked"
 	EventSessionLogoutPending    = "session.logout_pending"
 	EventSessionEnded            = "session.ended"
+	EventClientGrantsRevoked     = "client.grants_revoked"
 	EventClientDisabled          = "client.disabled"
 	EventServiceTokenIssued      = "service_token.issued"
 	EventRefreshIssued           = "refresh_token.issued"

@@ -87,7 +87,7 @@ func TestTokenExchangePolicyAndScopeGuard(t *testing.T) {
 		t.Fatalf("expected ErrDenied when delegation is disabled, got %v", err)
 	}
 
-	// Valid narrowed exchange succeeds with default TTL and defensive Act copy.
+	// Valid narrowed exchange succeeds with default TTL.
 	depsOK := ax.Dependencies{
 		Extensions: ax.Extensions{
 			Exchange: &ax.ExchangeConfig{
@@ -97,7 +97,6 @@ func TestTokenExchangePolicyAndScopeGuard(t *testing.T) {
 					return ax.TokenExchangeDecision{
 						Audience: "api-b",
 						Scopes:   []string{"read"},
-						Act:      map[string]any{"sub": "svc-actor"},
 					}, true, nil
 				},
 			},
@@ -114,7 +113,7 @@ func TestTokenExchangePolicyAndScopeGuard(t *testing.T) {
 	if err != nil {
 		t.Fatalf("valid exchange failed: %v", err)
 	}
-	if dec.Audience != "api-b" || len(dec.Scopes) != 1 || dec.Scopes[0] != "read" || dec.TTL != 3*time.Minute || dec.Act["sub"] != "svc-actor" {
+	if dec.Audience != "api-b" || len(dec.Scopes) != 1 || dec.Scopes[0] != "read" || dec.TTL != 3*time.Minute {
 		t.Fatalf("unexpected decision: %+v", dec)
 	}
 
@@ -156,15 +155,17 @@ func TestLedgerPublishExchangeAndRevocation(t *testing.T) {
 		t.Fatalf("SaveClient: %v", err)
 	}
 
+	issueSource(t, l, "sess-1", "u1", "source1")
+	issueSource(t, l, "sess-2", "u1", "source2")
 	// Disallowed target audience is rejected.
-	ok, err := l.PublishExchange(ctx, ax.ExchangeIssue{GrantID: "xg-bad-aud", AccessHash: "xt-bad-aud", SessionRef: "sess-1", ClientID: "svc-a", Subject: "u1", Audience: "api-other", Scopes: []string{"read"}, TTL: 5 * time.Minute})
-	if err != nil || ok {
+	ok, err := l.PublishExchange(ctx, ax.ExchangeIssue{SubjectTokenHash: "source1", GrantID: "xg-bad-aud", AccessHash: "xt-bad-aud", SessionRef: "sess-1", ClientID: "svc-a", Subject: "u1", Audience: "api-other", Scopes: []string{"read"}, TTL: 5 * time.Minute})
+	if err != nil || ok.Issued {
 		t.Fatalf("expected disallowed audience rejected, ok=%v err=%v", ok, err)
 	}
 
 	// Valid exchange commits and is inspectable via InspectAccessToken.
-	ok, err = l.PublishExchange(ctx, ax.ExchangeIssue{GrantID: "xg-1", AccessHash: "xt-1", SessionRef: "sess-1", ClientID: "svc-a", Subject: "u1", Audience: "api-b", Scopes: []string{"read"}, TTL: 5 * time.Minute})
-	if err != nil || !ok {
+	ok, err = l.PublishExchange(ctx, ax.ExchangeIssue{SubjectTokenHash: "source1", GrantID: "xg-1", AccessHash: "xt-1", SessionRef: "sess-1", ClientID: "svc-a", Subject: "u1", Audience: "api-b", Scopes: []string{"read"}, TTL: 5 * time.Minute})
+	if err != nil || !ok.Issued {
 		t.Fatalf("PublishExchange failed: ok=%v err=%v", ok, err)
 	}
 	token, err := l.InspectAccessToken(ctx, "xt-1")
@@ -181,8 +182,8 @@ func TestLedgerPublishExchangeAndRevocation(t *testing.T) {
 
 	// RevokeSession blocks newly exchanged tokens and invalidates existing ones.
 	now = now.Add(-4 * time.Minute)
-	ok, err = l.PublishExchange(ctx, ax.ExchangeIssue{GrantID: "xg-2", AccessHash: "xt-2", SessionRef: "sess-2", ClientID: "svc-a", Subject: "u1", Audience: "api-b", Scopes: []string{"read"}, TTL: 5 * time.Minute})
-	if err != nil || !ok {
+	ok, err = l.PublishExchange(ctx, ax.ExchangeIssue{SubjectTokenHash: "source2", GrantID: "xg-2", AccessHash: "xt-2", SessionRef: "sess-2", ClientID: "svc-a", Subject: "u1", Audience: "api-b", Scopes: []string{"read"}, TTL: 5 * time.Minute})
+	if err != nil || !ok.Issued {
 		t.Fatalf("PublishExchange 2 failed: ok=%v err=%v", ok, err)
 	}
 	if err := l.RevokeSession(ctx, "sess-2"); err != nil {
@@ -192,8 +193,8 @@ func TestLedgerPublishExchangeAndRevocation(t *testing.T) {
 	if err != nil || token.ID != "" {
 		t.Fatalf("expected exchanged token revoked with session, token=%v err=%v", token, err)
 	}
-	ok, err = l.PublishExchange(ctx, ax.ExchangeIssue{GrantID: "xg-3", AccessHash: "xt-3", SessionRef: "sess-2", ClientID: "svc-a", Subject: "u1", Audience: "api-b", Scopes: []string{"read"}, TTL: 5 * time.Minute})
-	if err != nil || ok {
+	ok, err = l.PublishExchange(ctx, ax.ExchangeIssue{SubjectTokenHash: "source2", GrantID: "xg-3", AccessHash: "xt-3", SessionRef: "sess-2", ClientID: "svc-a", Subject: "u1", Audience: "api-b", Scopes: []string{"read"}, TTL: 5 * time.Minute})
+	if err != nil || ok.Issued {
 		t.Fatalf("expected exchange rejected on revoked session, ok=%v err=%v", ok, err)
 	}
 }
@@ -228,7 +229,8 @@ func TestExchangeCleanupAtScheduledTime(t *testing.T) {
 	now := time.Unix(1700000000, 0)
 	l := ax.Ledger{Store: memory.New(), Now: func() time.Time { return now }}
 	registerTestClient(t, l, "app", ax.GrantTypeTokenExchange)
-	if ok, err := l.PublishExchange(ctx, ax.ExchangeIssue{GrantID: "exchange", AccessHash: "at", SessionRef: "sid", ClientID: "app", Subject: "alice", Audience: "api", Scopes: []string{"read"}, TTL: time.Minute}); err != nil || !ok {
+	issueSource(t, l, "sid", "alice", "source3")
+	if ok, err := l.PublishExchange(ctx, ax.ExchangeIssue{SubjectTokenHash: "source3", GrantID: "exchange", AccessHash: "at", SessionRef: "sid", ClientID: "app", Subject: "alice", Audience: "api", Scopes: []string{"read"}, TTL: time.Minute}); err != nil || !ok.Issued {
 		t.Fatal(err)
 	}
 	now = now.Add(time.Minute + time.Second)
@@ -239,5 +241,18 @@ func TestExchangeCleanupAtScheduledTime(t *testing.T) {
 		if found, err := l.Committed(ctx, kind, key); found || err != nil {
 			t.Errorf("%s not collected: %v", kind, err)
 		}
+	}
+}
+
+func issueSource(t *testing.T, l ax.Ledger, ref, subject, hash string) {
+	t.Helper()
+	ctx := t.Context()
+	registerTestClient(t, l, "origin", ax.GrantTypeAuthorizationCode)
+	a := ax.Access{Subject: subject, ClientID: "origin", Audience: "api", Scopes: []string{"read"}}
+	if ok, err := l.ApproveSilent(ctx, "grant-"+hash, ref, nil, a, "https://app.example/callback"); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	if ok, err := l.Publish(ctx, "grant-"+hash, ref, hash); !ok || err != nil {
+		t.Fatal(ok, err)
 	}
 }

@@ -1,6 +1,7 @@
 package authxly
 
 import (
+	"cmp"
 	"context"
 	"crypto/subtle"
 	"errors"
@@ -26,7 +27,10 @@ const (
 // Client is a versioned registration without credentials. Public selects
 // unauthenticated clients. Confidential clients use client_secret_basic.
 type Client struct {
-	ID, Revision                     string
+	ID, Revision string
+	// SecurityEpoch changes on revocation, disable or client type change.
+	// SaveClient manages it locally. External registries may omit it to use Revision.
+	SecurityEpoch                    string
 	Enabled, Public                  bool
 	GrantTypes                       []GrantType
 	RedirectURIs, LogoutRedirectURIs []string
@@ -42,6 +46,13 @@ type ClientView = Client
 type ClientRegistry interface {
 	Client(context.Context, ClientID) (Client, error)
 	VerifySecret(context.Context, ClientID, string) error
+}
+
+func (v Client) epoch() string { return cmp.Or(v.SecurityEpoch, v.Revision) }
+
+// A pre-epoch credential stays bound to its original registration.
+func (v Client) acceptsEpoch(epoch, revision string) bool {
+	return v.epoch() != "" && v.epoch() == cmp.Or(epoch, revision)
 }
 
 func (v Client) clone() Client {

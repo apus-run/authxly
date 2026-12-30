@@ -303,6 +303,23 @@ func TestClientFullFlowAndSecurityBoundaries(t *testing.T) {
 		return q.Get("state"), bindCookie, q
 	}
 
+	t.Run("abandoned_state_cleanup", func(t *testing.T) {
+		start := clock
+		defer func() { clock = start }()
+		state, _, _ := startFlow(StartOptions{})
+		clock = start.Add(defaultStateTTL - time.Nanosecond)
+		if n, e := client.Cleanup(t.Context(), 1); e != nil || n != 0 {
+			t.Fatal(n, e)
+		}
+		clock = start.Add(defaultStateTTL)
+		if n, e := client.Cleanup(t.Context(), 1); e != nil || n != 1 {
+			t.Fatal(n, e)
+		}
+		if _, e := ax.Get(t.Context(), client.store, stateKey(state)); !errors.Is(e, ax.ErrNotFound) {
+			t.Fatal("retained upstream state", e)
+		}
+	})
+
 	t.Run("state_expires_between_attempts", func(t *testing.T) {
 		state, cookie, _ := startFlow(StartOptions{InteractionID: "retry"})
 		original := client.store

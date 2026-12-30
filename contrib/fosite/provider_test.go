@@ -130,3 +130,17 @@ func TestExchangeOnlyClient(t *testing.T) {
 		t.Fatal("wrong exchange audience", err)
 	}
 }
+
+func TestExchangeDepthConfiguration(t *testing.T) {
+	for _, depth := range []int{-1, 33} {
+		h := Dependencies{Extensions: ax.Extensions{Exchange: &ax.ExchangeConfig{
+			MaxChainDepth: depth,
+			Allow: func(context.Context, ax.TokenExchangeRequest) (ax.TokenExchangeDecision, bool, error) {
+				return ax.TokenExchangeDecision{}, false, nil
+			},
+		}}}
+		if _, err := New(Config{Secret: strings.Repeat("s", 32)}, h); err == nil || !strings.Contains(err.Error(), "MaxChainDepth") {
+			t.Fatal("invalid exchange depth", depth, err)
+		}
+	}
+}

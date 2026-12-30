@@ -535,6 +535,16 @@ func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue,
 			}
 			switch i {
 			case 0:
+				view.Scopes = append(view.Scopes, "more")
+				view, e = management.SaveClient(ctx, view)
+				check(t, e)
+				assertActive(tok, true)
+				if name == "fosite" {
+					if dup, err := cfg.Exchange(ctx, q.Get("code"), oauth2.VerifierOption(v)); err == nil || dup != nil {
+						t.Fatal("code redeemed twice")
+					}
+					assertActive(tok, false)
+				}
 				for range 2 {
 					check(t, management.RevokeGrant(ctx, ax.GrantID(ref)))
 				}

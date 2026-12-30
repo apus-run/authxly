@@ -49,6 +49,10 @@ func AppendEvent(c context.Context, t Tx, e Event) error {
 	if e.ID == "" || e.Kind == "" || e.OccurredAt.IsZero() {
 		return ErrInvalid
 	}
+	var enabled bool
+	if found, err := load(c, t, recordingKey, &enabled); err != nil || found && !enabled {
+		return err
+	}
 	return pushWork(c, t, workEvents, workItem{Event: e})
 }
 
@@ -407,6 +411,26 @@ func (l Ledger) Backfill(c context.Context, kind, id string) error {
 	}
 	return UpdateOnce(c, l.Store, "migration/v1/"+kind+"/"+id, func(t Tx) error {
 		switch kind {
+		case "sp":
+			var sp sessionParticipants
+			found, err := load(c, t, "sp/"+id, &sp)
+			if err != nil {
+				return err
+			}
+			if !found {
+				return ErrNotFound
+			}
+			if !sp.Expires.IsZero() {
+				return nil
+			}
+			sp.Expires, err = participantDeadline(c, t, id, l.now())
+			if err != nil {
+				return err
+			}
+			if err := put(c, t, "sp/"+id, sp); err != nil {
+				return err
+			}
+			return enqueue(c, t, "sp", id, sp.Expires)
 		case "logout":
 			var blockedVal bool
 			ok, e := load(c, t, "f/"+id, &blockedVal)

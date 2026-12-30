@@ -1,6 +1,7 @@
 package authxly_test
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"testing"
@@ -134,7 +135,7 @@ func TestGrantTypesAreExplicit(t *testing.T) {
 	if ok, err := l.Publish(ctx, "code", "sid", "at"); !ok || err != nil {
 		t.Fatal("denied refresh consumed code")
 	}
-	if ok, err := l.PublishExchange(ctx, ax.ExchangeIssue{GrantID: "g", SessionRef: "sid", AccessHash: "ex", ClientID: "app", Subject: "alice", Audience: "api", Scopes: a.Scopes, TTL: time.Minute}); ok || err != nil {
+	if ok, err := l.PublishExchange(ctx, ax.ExchangeIssue{SubjectTokenHash: "at", GrantID: "g", SessionRef: "sid", AccessHash: "ex", ClientID: "app", Subject: "alice", Audience: "api", Scopes: a.Scopes, TTL: time.Minute}); ok.Issued || err != nil {
 		t.Fatal("unauthorized exchange", err)
 	}
 	if ok, err := l.PublishService(ctx, ax.ServiceIssue{AccessHash: "machine", Identity: ax.ServiceIdentity{ClientID: "app", Audience: "api", Scopes: a.Scopes}, TTL: time.Minute}); ok || !errors.Is(err, ax.ErrDenied) {
@@ -145,11 +146,20 @@ func TestGrantTypesAreExplicit(t *testing.T) {
 	}
 }
 
+// Registries that do not supply epochs retain their revision-only behavior.
+type revisionOnly struct{ ax.ClientRegistry }
+
+func (r revisionOnly) Client(ctx context.Context, id ax.ClientID) (ax.Client, error) {
+	v, err := r.ClientRegistry.Client(ctx, id)
+	v.SecurityEpoch = ""
+	return v, err
+}
+
 func TestExternalRegistryRevision(t *testing.T) {
 	ctx := t.Context()
 	dir := ax.Ledger{Store: memory.New()}
 	client := registerTestClient(t, dir, "web", ax.GrantTypeAuthorizationCode, ax.GrantTypeRefreshToken, ax.GrantTypeTokenExchange)
-	db := ax.Ledger{Store: memory.New(), Registry: dir}
+	db := ax.Ledger{Store: memory.New(), Registry: revisionOnly{dir}}
 	now := time.Now()
 	a := ax.Access{ClientID: "web", Subject: "alice", Audience: "api", Scopes: []string{"read"}}
 	const cb = "https://app.example/callback"
@@ -183,9 +193,9 @@ func TestExternalRegistryRevision(t *testing.T) {
 		t.Fatal(err)
 	}
 	if ok, err := db.PublishExchange(ctx, ax.ExchangeIssue{
-		GrantID: "exchange", SessionRef: "sid", ClientID: "web", Subject: "alice",
+		SubjectTokenHash: "at", GrantID: "exchange", SessionRef: "sid", ClientID: "web", Subject: "alice",
 		ClientRevision: client.Revision, Audience: "api", Scopes: a.Scopes, AccessHash: "ex", TTL: time.Minute,
-	}); ok || err != nil {
+	}); ok.Issued || err != nil {
 		t.Fatal("exchange accepted an old registration", err)
 	}
 	if ok, err := db.ApproveSilent(ctx, "old-consent", "sid", nil, a, cb); ok || err != nil {

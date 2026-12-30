@@ -86,26 +86,36 @@ func (c Config) exchangeToken(w http.ResponseWriter, r *http.Request, db ax.Ledg
 		rejectGrant(w, err, "invalid_dpop_proof")
 		return
 	}
-	ref, source, err := c.checkBinding(r.Context(), db, h, digest(subTok), false)
-	var actor ax.Access
+	sourceHash := digest(subTok)
+	source, err := c.checkBinding(r.Context(), db, h, sourceHash, false)
+	var actor ax.AccessToken
+	var actorHash string
 	if err == nil && actorTok != "" {
-		_, actor, err = c.checkBinding(r.Context(), db, h, digest(actorTok), false)
+		actorHash = digest(actorTok)
+		actor, err = c.checkBinding(r.Context(), db, h, actorHash, false)
 	}
 	if err != nil {
 		rejectGrant(w, err, "invalid_grant")
 		return
 	}
 
+	depth := source.Parent.Depth + 1
+	if !h.Extensions.Exchange.AllowsDepth(depth) {
+		reject(400, "invalid_grant")
+		return
+	}
 	dec, err := h.AuthorizeExchange(r.Context(), ax.TokenExchangeRequest{
 		ClientID:           entry.ID,
-		Subject:            source.Subject,
-		SourceClientID:     source.ClientID,
+		Subject:            string(source.Subject),
+		SourceClientID:     string(source.ClientID),
 		SourceAudience:     source.Audience,
 		SourceScopes:       source.Scopes,
+		SourceExpiresAt:    source.Expires,
+		ChainDepth:         depth,
 		TargetAudience:     targetAud,
 		RequestedScopes:    reqScopes,
-		ActorSubject:       actor.Subject,
-		ActorClientID:      actor.ClientID,
+		ActorSubject:       string(actor.Subject),
+		ActorClientID:      string(actor.ClientID),
 		RequestedTokenType: ax.TokenTypeAccessToken,
 	})
 	if err != nil {
@@ -117,15 +127,19 @@ func (c Config) exchangeToken(w http.ResponseWriter, r *http.Request, db ax.Ledg
 		return
 	}
 	newTok := random()
-	issued, err := db.PublishExchange(r.Context(), ax.ExchangeIssue{
-		ClientRevision: entry.Revision, GrantID: ax.GrantID(digest(random())), AccessHash: digest(newTok), SessionRef: ax.SessionRef(ref),
-		ClientID: ax.ClientID(entry.ID), Subject: ax.SubjectID(source.Subject), Audience: dec.Audience, Scopes: dec.Scopes, TTL: dec.TTL,
+	result, err := db.PublishExchange(r.Context(), ax.ExchangeIssue{
+		ClientID: ax.ClientID(entry.ID), ClientRevision: entry.Revision,
+		GrantID: ax.GrantID(digest(random())), AccessHash: digest(newTok),
+		SubjectTokenHash: sourceHash, ActorTokenHash: actorHash,
+		Subject: source.Subject, SessionRef: source.SessionRef,
+		Audience: dec.Audience, Scopes: dec.Scopes, TTL: dec.TTL,
+		MaxChainDepth: h.Extensions.Exchange.MaxChainDepth,
 	})
 	if err != nil {
 		rejectGrant(w, err, "invalid_grant")
 		return
 	}
-	if !issued {
+	if !result.Issued {
 		reject(400, "invalid_grant")
 		return
 	}
@@ -134,7 +148,7 @@ func (c Config) exchangeToken(w http.ResponseWriter, r *http.Request, db ax.Ledg
 		"access_token":      newTok,
 		"issued_token_type": ax.TokenTypeAccessToken,
 		"token_type":        "Bearer",
-		"expires_in":        int64(dec.TTL / time.Second),
+		"expires_in":        int64(result.ExpiresAt.Sub(result.IssuedAt) / time.Second),
 		"scope":             strings.Join(dec.Scopes, " "),
 	})
 }

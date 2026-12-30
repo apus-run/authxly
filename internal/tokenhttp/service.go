@@ -207,6 +207,10 @@ func (s Service) Handler(revoke bool) http.HandlerFunc {
 			}
 			return
 		}
-		write(map[string]any{"active": true, "iss": issuer, "sub": a.Subject, "client_id": a.ClientID, "aud": a.Audience, "scope": strings.Join(a.Scopes, " "), "exp": token.Expires.Unix(), "token_type": kind})
+		out := map[string]any{"active": true, "iss": issuer, "sub": a.Subject, "client_id": a.ClientID, "aud": a.Audience, "scope": strings.Join(a.Scopes, " "), "exp": token.Expires.Unix(), "token_type": kind}
+		if token.Act != nil {
+			out["act"] = token.Act
+		}
+		write(out)
 	}
 }

@@ -27,9 +27,9 @@ type Token struct {
 	UsedAt, RevokedAt                time.Time
 	Payload                          []byte
 	// Service credentials are bound to a registered machine identity.
-	ClientID               ClientID
-	ClientRevision, Issuer string
-	External               bool
+	ClientID                              ClientID
+	ClientRevision, SecurityEpoch, Issuer string
+	External                              bool
 }
 
 // Interaction holds exactly one pending browser step. Its identifier

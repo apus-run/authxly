@@ -18,6 +18,8 @@ type Grant struct {
 	Issuer, Audience, RedirectURI   string
 	Scopes                          []string
 	ClientRevision, SubjectRevision string
+	SecurityEpoch                   string
+	Parent                          ParentRef `json:",omitzero"`
 	CreatedAt                       time.Time
 	// RedeemBy is the deadline of the approval, independent of the grant lifetime.
 	RedeemBy time.Time
@@ -51,6 +53,7 @@ type AccessToken struct {
 	Grant
 	Scopes  []string
 	Expires time.Time
+	Act     *Actor
 }
 
 // Access returns only the permissions issued to this credential.
@@ -127,8 +130,16 @@ func clientAt(ctx context.Context, r Reader, id string, external Client) (Client
 	return v, ok, err
 }
 
-func (g Grant) matches(v Client) bool {
-	return v.ID == string(g.ClientID) && v.Revision == g.ClientRevision &&
+// MatchesClient rechecks the current registration against the original
+// authorization. Unfinished flows also pin the displayed configuration.
+func (g Grant) MatchesClient(v Client) bool {
+	if g.ActivatedAt.IsZero() && v.Revision != g.ClientRevision {
+		return false
+	}
+	if g.FamilyID != "" && !slices.Contains(v.GrantTypes, GrantTypeRefreshToken) {
+		return false
+	}
+	return v.ID == string(g.ClientID) && v.acceptsEpoch(g.SecurityEpoch, g.ClientRevision) &&
 		v.Allows(g.GrantType, g.Audience, g.Scopes) &&
 		(g.GrantType != GrantTypeAuthorizationCode || v.MatchesRedirect(g.RedirectURI))
 }
@@ -144,7 +155,7 @@ func (l Ledger) registered(ctx context.Context, r Reader, b Grant) (bool, error)
 		return true, nil
 	}
 	v, found, err := clientAt(ctx, r, string(b.ClientID), Client{})
-	return found && b.matches(v), err
+	return found && b.MatchesClient(v), err
 }
 
 func (l Ledger) externalGrantCurrent(ctx context.Context, g Grant) (bool, error) {
@@ -152,7 +163,7 @@ func (l Ledger) externalGrantCurrent(ctx context.Context, g Grant) (bool, error)
 		return true, nil
 	}
 	v, found, err := resolveClient(ctx, l.Registry, string(g.ClientID))
-	return found && g.matches(v), err
+	return found && g.MatchesClient(v), err
 }
 
 func (l Ledger) bind(ctx context.Context, t Tx, ref string, a Access, redirect string, kind GrantType, external Client) (Grant, bool, error) {
@@ -184,7 +195,7 @@ func (l Ledger) bind(ctx context.Context, t Tx, ref string, a Access, redirect s
 	}
 	return Grant{External: external.ID != "", Refresh: refresh,
 		Subject: SubjectID(a.Subject), SessionRef: SessionRef(ref), ClientID: ClientID(a.ClientID), GrantType: kind, Issuer: l.Issuer,
-		Audience: a.Audience, Scopes: slices.Clone(a.Scopes), RedirectURI: redirect, ClientRevision: v.Revision, SubjectRevision: sub.Revision,
+		Audience: a.Audience, Scopes: slices.Clone(a.Scopes), RedirectURI: redirect, ClientRevision: v.Revision, SecurityEpoch: v.epoch(), SubjectRevision: sub.Revision,
 	}, true, nil
 }
 

@@ -147,9 +147,10 @@ func (t *mutation) saveToken(ctx context.Context, v ax.Token) error {
 
 // The cached grant, owner indexes and JSON record must agree byte for byte.
 func validGrantText(g ax.Grant) bool {
-	return validText(string(g.ID), string(g.Subject), string(g.ClientID), string(g.SessionRef),
+	p := g.Parent
+	return validText(string(p.GrantID), string(p.FamilyID), string(p.TokenHash), string(p.ActorSubject), string(p.ActorClientID), string(g.ID), string(g.Subject), string(g.ClientID), string(g.SessionRef),
 		string(g.GrantType), string(g.FamilyID), g.Issuer, g.Audience, g.RedirectURI,
-		g.ClientRevision, g.SubjectRevision, g.RevokeReason) && validText(g.Scopes...)
+		g.ClientRevision, g.SecurityEpoch, g.SubjectRevision, g.RevokeReason) && validText(g.Scopes...)
 }
 
 func validText(values ...string) bool {
@@ -215,7 +216,7 @@ func (t *mutation) RevokeGrant(c context.Context, v ax.GrantRevocation) error {
 }
 
 func (t *mutation) CreateToken(c context.Context, v ax.Token) error {
-	if !validText(string(v.Digest), string(v.GrantID), string(v.ClientID), v.ClientRevision, v.Audience, v.Issuer) || !validText(v.Scopes...) {
+	if !validText(string(v.Digest), string(v.GrantID), string(v.ClientID), v.ClientRevision, v.SecurityEpoch, v.Audience, v.Issuer) || !validText(v.Scopes...) {
 		return ax.ErrInvalid
 	}
 	var g ax.Grant

@@ -2,6 +2,7 @@ package authxly
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 
 	"github.com/apus-run/authxly/internal/check"
@@ -40,6 +41,28 @@ func (a *Admin) SaveClient(ctx context.Context, c Client) (Client, error) {
 
 func (a *Admin) SaveClientSecrets(ctx context.Context, id ClientID, secrets []ClientSecret) error {
 	return a.ledger.SaveClientSecrets(ctx, string(id), secrets)
+}
+
+// RevokeClientGrants permanently invalidates a local client's credentials
+// and pending authorizations without scanning the grant index.
+func (a *Admin) RevokeClientGrants(ctx context.Context, id ClientID) error {
+	if id == "" {
+		return ErrInvalid
+	}
+	return a.ledger.Store.Update(ctx, func(tx Tx) error {
+		v, found, err := clientAt(ctx, tx, string(id), Client{})
+		if err != nil {
+			return err
+		}
+		if !found {
+			return ErrNotFound
+		}
+		v.SecurityEpoch, v.Revision = rand.Text(), rand.Text()
+		if err := put(ctx, tx, "client/"+string(id), v); err != nil {
+			return err
+		}
+		return a.ledger.emit(ctx, tx, EventClientGrantsRevoked, string(id), a.ledger.now())
+	})
 }
 
 // RevokeGrant also revokes the associated refresh family.

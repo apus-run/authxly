@@ -71,6 +71,10 @@ func TestRegistryObserverSwitch(t *testing.T) {
 			if _, err := admin.SaveClient(ctx, client); err != nil {
 				t.Fatal(err)
 			}
+			check("fresh", "next", true)
+			if err := admin.RevokeClientGrants(ctx, "web"); err != nil {
+				t.Fatal(err)
+			}
 			check("fresh", "next", false)
 			check("access", "refresh", false)
 		})
@@ -104,6 +108,7 @@ func TestRegistryObserverPreservesStoreBoundaries(t *testing.T) {
 			if id, _, err := l.InspectServiceToken(t.Context(), "machine"); id.ClientID != "web" || err != nil {
 				t.Fatal(id, err)
 			}
+			client.Audiences = []string{"other-api"}
 			if _, err := dir.SaveClient(t.Context(), client); err != nil {
 				t.Fatal(err)
 			}

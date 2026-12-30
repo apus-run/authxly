@@ -43,7 +43,7 @@ func (c Config) rotateRefresh(w http.ResponseWriter, r *http.Request, db ax.Ledg
 		reject(400, "invalid_grant")
 		return
 	}
-	if string(rg.ClientID) != entry.ID || rg.ClientRevision != entry.Revision || rg.Audience != c.Audience {
+	if !rg.MatchesClient(entry) || rg.Audience != c.Audience {
 		reject(400, "invalid_grant")
 		return
 	}

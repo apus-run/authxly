@@ -59,6 +59,7 @@ type BackChannelLogoutClaims struct {
 }
 
 type sessionParticipants struct {
+	Expires time.Time
 	Subject string
 	Clients []string
 }
@@ -74,15 +75,52 @@ func SessionID(issuer, clientID, sessionRef string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func recordSessionParticipant(c context.Context, t Tx, ref, subject, clientID string) error {
+// Only pre-v0.7 records lack a deadline. Rebuild it once from the
+// session index, in the same snapshot as the new participant.
+func participantDeadline(ctx context.Context, r Reader, ref string, until time.Time) (time.Time, error) {
+	q := GrantQuery{SessionRef: SessionRef(ref), Limit: 500}
+	for {
+		page, err := r.Grants(ctx, q)
+		if err != nil {
+			return time.Time{}, err
+		}
+		for _, g := range page.Grants {
+			if end := g.Deadline(); end.After(until) {
+				until = end
+			}
+		}
+		if page.Next == "" {
+			return until, nil
+		}
+		q.Cursor = page.Next
+	}
+}
+
+// Keep a session until the last associated approval or credential expires.
+func recordSessionParticipant(c context.Context, t Tx, g Grant, until time.Time) error {
+	ref, subject, clientID := string(g.SessionRef), string(g.Subject), string(g.ClientID)
 	if ref == "" || clientID == "" {
 		return nil
 	}
 	var sp sessionParticipants
-	if _, e := load(c, t, "sp/"+ref, &sp); e != nil {
-		return e
+	found, err := load(c, t, "sp/"+ref, &sp)
+	if err != nil {
+		return err
+	}
+	if found && sp.Expires.IsZero() {
+		until, err = participantDeadline(c, t, ref, until)
+		if err != nil {
+			return err
+		}
 	}
 	changed := false
+	if until.After(sp.Expires) {
+		sp.Expires = until
+		if err := enqueue(c, t, "sp", ref, until); err != nil {
+			return err
+		}
+		changed = true
+	}
 	if subject != "" && sp.Subject == "" {
 		sp.Subject = subject
 		changed = true

@@ -230,7 +230,7 @@ func (l Ledger) createGrant(c context.Context, t Tx, k, ref string, body []byte,
 		return err
 	}
 	if !g.Standalone && g.ClientID != "" {
-		if err := recordSessionParticipant(c, t, ref, string(g.Subject), string(g.ClientID)); err != nil {
+		if err := recordSessionParticipant(c, t, g, g.RedeemBy); err != nil {
 			return err
 		}
 	}
@@ -317,7 +317,7 @@ func (l Ledger) LookupClient(c context.Context, id string) (ClientView, bool, er
 }
 
 // SaveClient creates with an empty revision or replaces the exact revision read.
-// Each successful write invalidates outstanding grants for this client.
+// Compatible edits preserve grants. The caller cannot choose the epoch.
 // A confidential client without browser or logout routes may omit RedirectURIs.
 // Such a client cannot start an authorization code flow.
 func (l Ledger) SaveClient(c context.Context, v ClientView) (ClientView, error) {
@@ -335,6 +335,10 @@ func (l Ledger) SaveClient(c context.Context, v ClientView) (ClientView, error) 
 		}
 		if found != (expected != "") || old.Revision != expected {
 			return ErrConflict
+		}
+		v.SecurityEpoch = old.epoch()
+		if !found || old.Enabled && !v.Enabled || old.Public != v.Public {
+			v.SecurityEpoch = rand.Text()
 		}
 		if e := put(c, t, "client/"+v.ID, v); e != nil {
 			return e
