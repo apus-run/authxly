@@ -60,7 +60,7 @@ func (c Config) beginDeviceAuth(w http.ResponseWriter, r *http.Request, db ax.Le
 		reject(503, "temporarily_unavailable")
 		return
 	}
-	if err := db.BeginDevice(r.Context(), digest(deviceCode), userCode, entry, c.Audience, scopes, h.Device.Lifetime(), h.Device.PollInterval()); err != nil {
+	if err := db.BeginDevice(r.Context(), digest(deviceCode), userCode, entry, c.Audience, scopes, h.Extensions.Device.Lifetime(), h.Extensions.Device.PollInterval()); err != nil {
 		rejectGrant(w, err, "invalid_request")
 		return
 	}
@@ -68,10 +68,10 @@ func (c Config) beginDeviceAuth(w http.ResponseWriter, r *http.Request, db ax.Le
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"device_code":               deviceCode,
 		"user_code":                 userCode,
-		"verification_uri":          h.Device.VerificationURI,
-		"verification_uri_complete": h.Device.VerificationURI + "?user_code=" + url.QueryEscape(userCode),
-		"expires_in":                int64(h.Device.Lifetime() / time.Second),
-		"interval":                  int64(h.Device.PollInterval() / time.Second),
+		"verification_uri":          h.Extensions.Device.VerificationURI,
+		"verification_uri_complete": h.Extensions.Device.VerificationURI + "?user_code=" + url.QueryEscape(userCode),
+		"expires_in":                int64(h.Extensions.Device.Lifetime() / time.Second),
+		"interval":                  int64(h.Extensions.Device.PollInterval() / time.Second),
 	})
 }
 
@@ -114,7 +114,7 @@ func (c Config) pollDevice(w http.ResponseWriter, r *http.Request, db ax.Ledger,
 		}
 		return h.Bound(r.Context(), string(g.SessionRef), g.Access())
 	}
-	res, err := db.PollDeviceChecked(r.Context(), digest(rawCode), entry.ID, digest(accessTok), h.Device.TokenTTL(), check)
+	res, err := db.PollDeviceChecked(r.Context(), digest(rawCode), entry.ID, digest(accessTok), h.Extensions.Device.TokenTTL(), check)
 	if err != nil {
 		rejectGrant(w, err, denial)
 		return
@@ -126,7 +126,7 @@ func (c Config) pollDevice(w http.ResponseWriter, r *http.Request, db ax.Ledger,
 		jsonout(w, map[string]any{
 			"access_token": accessTok,
 			"token_type":   "Bearer",
-			"expires_in":   int64(h.Device.TokenTTL() / time.Second),
+			"expires_in":   int64(h.Extensions.Device.TokenTTL() / time.Second),
 			"scope":        strings.Join(res.Grant.Scopes, " "),
 		})
 	default:

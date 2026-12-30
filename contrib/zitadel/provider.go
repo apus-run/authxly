@@ -29,7 +29,7 @@ type Provider struct {
 var _ ax.Provider = (*Provider)(nil)
 var _ http.Handler = (*Provider)(nil)
 
-// New uses Dependencies.UI with the ledger adapter. Pass nil for login in that
+// New uses Dependencies.Browser.UI with the ledger adapter. Pass nil for login in that
 // case. A native OP with other storage requires its own /login/ handler.
 func New(p op.OpenIDProvider, login http.Handler) (*Provider, error) {
 	if check.Nil(p) {
@@ -49,7 +49,7 @@ func New(p op.OpenIDProvider, login http.Handler) (*Provider, error) {
 	}
 	if st, ok := p.Storage().(*Storage); ok {
 		if login != nil {
-			return nil, errors.New("zitadel: use Dependencies.UI with ledger storage")
+			return nil, errors.New("zitadel: use Dependencies.Browser.UI with ledger storage")
 		}
 		flow := &ssohttp.Flow{Host: st.deps, Audience: st.audience, Issuer: op.IssuerFromContext, Callback: op.AuthCallbackURL(p)}
 		mux.Handle(routes.Authorize, browser(flow, p))
@@ -70,8 +70,8 @@ func New(p op.OpenIDProvider, login http.Handler) (*Provider, error) {
 		mux.Handle(routes.Token, checked)
 		mux.Handle(routes.UserInfo, checked)
 		intercept := op.NewIssuerInterceptor(p.IssuerFromRequest)
-		enabled := st.deps.ResourceAuth != nil
-		logoutEnabled := st.deps.EndSession != nil
+		enabled := st.deps.Tokens.ResourceAuth != nil
+		logoutEnabled := st.deps.Browser.EndSession != nil
 		mux.Handle("GET "+oidc.DiscoveryEndpoint, intercept.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			m := op.CreateDiscoveryConfig(r.Context(), p, st)
 			// The native defaults include flows the ledger adapter cannot serve.

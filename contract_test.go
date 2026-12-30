@@ -220,9 +220,11 @@ func TestAllOfPolicy(t *testing.T) {
 func TestNotifyGrantIssuedRecoversPanic(t *testing.T) {
 	called := false
 	deps := ax.Dependencies{
-		GrantIssued: func(_ context.Context, _ string, _ ax.Access) {
-			called = true
-			panic("observer exploded")
+		Browser: ax.Browser{
+			GrantIssued: func(_ context.Context, _ string, _ ax.Access) {
+				called = true
+				panic("observer exploded")
+			},
 		},
 	}
 	deps.NotifyGrantIssued(t.Context(), "grant-1", ax.Access{Subject: "alice", ClientID: "web", Audience: "api", Scopes: []string{"openid"}})

@@ -112,24 +112,27 @@ func TestLogoutServiceEndToEnd(t *testing.T) {
 
 	var failEnd atomic.Bool
 	var endedRef atomic.Value
-	deps := ax.Dependencies{ClientRegistry: ledger,
-		Store: store,
-		Login: ax.CurrentFunc(func(r *http.Request) (ax.Identity, error) {
-			c, err := r.Cookie("op")
-			if err != nil || c.Value == "" {
-				return ax.Identity{}, ax.ErrDenied
-			}
-			return ax.Identity{Subject: "alice", SessionRef: c.Value, AuthTime: time.Now().Add(-time.Minute)}, nil
-		}),
-		EndSession: func(_ context.Context, ref string) error {
-			if failEnd.Load() {
-				return context.DeadlineExceeded
-			}
-			endedRef.Store(ref)
-			return nil
-		},
-		Logout: func(w http.ResponseWriter, _ *http.Request, v ax.LogoutConfirmation) {
-			_ = json.NewEncoder(w).Encode(v)
+	deps := ax.Dependencies{
+		ClientRegistry: ledger,
+		Store:          store,
+		Browser: ax.Browser{
+			Login: ax.CurrentFunc(func(r *http.Request) (ax.Identity, error) {
+				c, err := r.Cookie("op")
+				if err != nil || c.Value == "" {
+					return ax.Identity{}, ax.ErrDenied
+				}
+				return ax.Identity{Subject: "alice", SessionRef: c.Value, AuthTime: time.Now().Add(-time.Minute)}, nil
+			}),
+			EndSession: func(_ context.Context, ref string) error {
+				if failEnd.Load() {
+					return context.DeadlineExceeded
+				}
+				endedRef.Store(ref)
+				return nil
+			},
+			Logout: func(w http.ResponseWriter, _ *http.Request, v ax.LogoutConfirmation) {
+				_ = json.NewEncoder(w).Encode(v)
+			},
 		},
 	}
 
@@ -258,7 +261,7 @@ func TestLogoutServiceEndToEnd(t *testing.T) {
 
 	// 7. Retry EndSession succeeds for exact s1.
 	failEnd.Store(false)
-	if err := ledger.RetryLogout(ctx, "s1", deps.EndSession); err != nil {
+	if err := ledger.RetryLogout(ctx, "s1", deps.Browser.EndSession); err != nil {
 		t.Fatalf("retry end: %v", err)
 	}
 	if got, _ := endedRef.Load().(string); got != "s1" {

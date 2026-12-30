@@ -105,19 +105,21 @@ func TestP2M3UpstreamOIDCFederation(t *testing.T) {
 			Scopes: []string{"openid", "profile", "email"},
 		}}},
 	}, ax.Dependencies{
-		Store:  ax.Namespace(sharedStore, "upstream-op"),
-		Login:  upSessions,
-		Status: upSessions,
-		Policy: ax.PolicyFunc(func(_ context.Context, _ ax.Access) (bool, error) { return true, nil }),
-		ReadProfile: func(_ context.Context, sub, _ string, _ []string) (ax.Profile, error) {
+		Store: ax.Namespace(sharedStore, "upstream-op"),
+		Claims: ax.ReadProfile(func(_ context.Context, sub, _ string, _ []string) (ax.Profile, error) {
 			// Both upstream-alice and upstream-bob share the exact same verified email!
 			return ax.Profile{
 				Name:          "User " + sub,
 				Email:         "alice@example.org",
 				EmailVerified: &emailVerified,
 			}, nil
+		}),
+		Browser: ax.Browser{
+			Login:  upSessions,
+			Status: upSessions,
+			Policy: ax.PolicyFunc(func(_ context.Context, _ ax.Access) (bool, error) { return true, nil }),
+			UI:     testUI(nil),
 		},
-		UI: testUI(nil),
 	})
 	check(t, err)
 	upSrv.Config.Handler = upOP
@@ -161,23 +163,24 @@ func TestP2M3UpstreamOIDCFederation(t *testing.T) {
 			Scopes: []string{"openid", "profile"},
 		}}},
 	}, ax.Dependencies{
-		Store:  ax.Namespace(sharedStore, "downstream-op/protocol"),
-		Login:  downSessions,
-		Status: downSessions,
-		Policy: ax.PolicyFunc(func(_ context.Context, a ax.Access) (bool, error) { return a.Subject == "local-alice", nil }),
-
-		ReadProfile: func(_ context.Context, sub, _ string, _ []string) (ax.Profile, error) {
+		Store: ax.Namespace(sharedStore, "downstream-op/protocol"),
+		Claims: ax.ReadProfile(func(_ context.Context, sub, _ string, _ []string) (ax.Profile, error) {
 			return ax.Profile{Name: "Local " + sub}, nil
-		},
-		UI: testUI(func(w http.ResponseWriter, r *http.Request, p ax.Prompt) {
-			if p.Kind != ax.PromptConsent {
-				if _, err := r.Cookie("down_op"); err != nil {
-					upClient.BeginLogin()(w, r, p)
-					return
-				}
-			}
-			_ = json.NewEncoder(w).Encode(p)
 		}),
+		Browser: ax.Browser{
+			Login:  downSessions,
+			Status: downSessions,
+			Policy: ax.PolicyFunc(func(_ context.Context, a ax.Access) (bool, error) { return a.Subject == "local-alice", nil }),
+			UI: testUI(func(w http.ResponseWriter, r *http.Request, p ax.Prompt) {
+				if p.Kind != ax.PromptConsent {
+					if _, err := r.Cookie("down_op"); err != nil {
+						upClient.BeginLogin()(w, r, p)
+						return
+					}
+				}
+				_ = json.NewEncoder(w).Encode(p)
+			}),
+		},
 	})
 	check(t, err)
 

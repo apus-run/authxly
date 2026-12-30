@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	ax "github.com/apus-run/authxly"
-	"github.com/apus-run/authxly/internal/check"
 	"github.com/apus-run/authxly/internal/ssohttp"
 	jose "github.com/go-jose/go-jose/v4"
 )
@@ -78,16 +77,16 @@ func New(c Config, h Dependencies) (*Provider, error) {
 	switch {
 	case len(c.Secret) < 32:
 		return nil, fmt.Errorf("fosite: secret must contain at least 32 bytes")
-	case h.UI == nil:
-		return nil, fmt.Errorf("fosite: missing UI")
-	case h.Device != nil && !ax.ValidRedirectURI(h.Device.VerificationURI, false):
+	case h.KeySet != nil && (len(c.Key) != 0 || len(c.VerificationKeys) != 0):
+		return nil, fmt.Errorf("fosite: choose KeySet or static signing keys")
+	case h.Extensions.Device != nil && !ax.ValidRedirectURI(h.Extensions.Device.VerificationURI, false):
 		return nil, fmt.Errorf("fosite: invalid Device VerificationURI")
-	case h.Exchange != nil && h.Exchange.Allow == nil:
+	case h.Extensions.Exchange != nil && h.Extensions.Exchange.Allow == nil:
 		return nil, fmt.Errorf("fosite: missing Exchange.Allow")
-	case h.JAR != nil && h.JAR.ClientKeys == nil:
+	case h.Extensions.JAR != nil && h.Extensions.JAR.ClientKeys == nil:
 		return nil, fmt.Errorf("fosite: missing JAR.ClientKeys")
 	}
-	if err := check.Host(h.Store, h.Login, h.Status, h.Policy); err != nil {
+	if err := ssohttp.Validate(h); err != nil {
 		return nil, err
 	}
 	if err := c.prepareClients(&h); err != nil {
@@ -149,23 +148,23 @@ func New(c Config, h Dependencies) (*Provider, error) {
 		m["code_challenge_methods_supported"] = []string{"S256"}
 		m["id_token_signing_alg_values_supported"] = signingAlgs
 		m["authorization_response_iss_parameter_supported"] = true
-		if h.Device != nil {
+		if h.Extensions.Device != nil {
 			m["device_authorization_endpoint"] = c.Issuer + "/device/authorize"
 		}
-		if h.PAR != nil {
+		if h.Extensions.PAR != nil {
 			m["pushed_authorization_request_endpoint"] = c.Issuer + "/par"
-			if h.PAR.RequirePAR {
+			if h.Extensions.PAR.RequirePAR {
 				m["require_pushed_authorization_requests"] = true
 			}
 		}
-		if h.JAR != nil {
+		if h.Extensions.JAR != nil {
 			m["request_parameter_supported"] = true
 			m["request_object_signing_alg_values_supported"] = []string{ax.AlgES256, ax.AlgEdDSA, ax.AlgRS256}
-			if h.JAR.RequireJAR {
+			if h.Extensions.JAR.RequireJAR {
 				m["require_signed_request_object"] = true
 			}
 		}
-		if h.EndSession != nil {
+		if h.Browser.EndSession != nil {
 			m["end_session_endpoint"] = c.Issuer + "/logout"
 			if c.BackChannelLogout {
 				m["backchannel_logout_supported"] = true
@@ -189,7 +188,7 @@ func New(c Config, h Dependencies) (*Provider, error) {
 		w.Header().Set("Cache-Control", "public, max-age=300")
 		jsonout(w, keys)
 	})
-	if h.EndSession != nil {
+	if h.Browser.EndSession != nil {
 		logoutSvc := ssohttp.LogoutService{
 			Host:   h,
 			Issuer: func(*http.Request) string { return c.Issuer },
@@ -206,12 +205,12 @@ func New(c Config, h Dependencies) (*Provider, error) {
 		}
 		mux.Handle("/logout", logoutSvc.Handler())
 	}
-	if h.Device != nil {
+	if h.Extensions.Device != nil {
 		mux.HandleFunc("POST /device/authorize", func(w http.ResponseWriter, r *http.Request) {
 			c.beginDeviceAuth(w, r, db, h)
 		})
 	}
-	if h.PAR != nil {
+	if h.Extensions.PAR != nil {
 		mux.HandleFunc("POST /par", func(w http.ResponseWriter, r *http.Request) {
 			c.pushAuthRequest(w, r, db, h)
 		})
@@ -234,39 +233,17 @@ func New(c Config, h Dependencies) (*Provider, error) {
 			w.WriteHeader(503)
 			return
 		}
-		claims, err := h.UserClaims(r.Context(), access.Subject, access.ClientID, access.Scopes)
+		out, err := h.ResolveClaims(r.Context(), ax.ClaimsRequest{
+			Subject: access.Subject, ClientID: access.ClientID, Audience: c.Audience, GrantedScopes: access.Scopes, Target: ax.ClaimsTargetUserInfo,
+		})
 		if err != nil {
-			w.WriteHeader(503)
+			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		out := map[string]any{"sub": access.Subject}
-		if claims.Name != "" {
-			out["name"] = claims.Name
+		if out == nil {
+			out = map[string]any{}
 		}
-		if claims.Email != "" {
-			out["email"] = claims.Email
-		}
-		if claims.EmailVerified != nil {
-			out["email_verified"] = *claims.EmailVerified
-		}
-		if h.ClaimsSource != nil {
-			extra, err := h.CustomClaims(r.Context(), ax.ClaimsRequest{
-				Subject:       access.Subject,
-				ClientID:      access.ClientID,
-				Audience:      c.Audience,
-				GrantedScopes: access.Scopes,
-				Target:        ax.ClaimsTargetUserInfo,
-			})
-			if err != nil {
-				w.WriteHeader(503)
-				return
-			}
-			for ck, cv := range extra {
-				if _, exists := out[ck]; !exists {
-					out[ck] = cv
-				}
-			}
-		}
+		out["sub"] = access.Subject
 		jsonout(w, out)
 	})
 	if err := interaction(mux, db, h, c); err != nil {

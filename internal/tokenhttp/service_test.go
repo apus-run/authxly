@@ -24,23 +24,25 @@ func TestServiceTokenIntrospectAndRevoke(t *testing.T) {
 
 	deps := ax.Dependencies{
 		Store: store,
-		ResourceAuth: func(_ context.Context, id, secret string) (string, error) {
-			if secret != "rs-secret" {
+		Tokens: ax.Tokens{
+			ResourceAuth: func(_ context.Context, id, secret string) (string, error) {
+				if secret != "rs-secret" {
+					return "", ax.ErrDenied
+				}
+				if id == "rs-api" {
+					return "case-api", nil
+				}
+				if id == "rs-other" {
+					return "other-api", nil
+				}
 				return "", ax.ErrDenied
-			}
-			if id == "rs-api" {
-				return "case-api", nil
-			}
-			if id == "rs-other" {
-				return "other-api", nil
-			}
-			return "", ax.ErrDenied
-		},
-		AllowService: func(_ context.Context, id ax.ServiceIdentity) (bool, error) {
-			if allowErr != nil {
-				return false, allowErr
-			}
-			return allow && id.ClientID == "svc-a" && id.Audience == "case-api", nil
+			},
+			AllowService: func(_ context.Context, id ax.ServiceIdentity) (bool, error) {
+				if allowErr != nil {
+					return false, allowErr
+				}
+				return allow && id.ClientID == "svc-a" && id.Audience == "case-api", nil
+			},
 		},
 	}
 

@@ -206,21 +206,27 @@ type host struct {
 func newHost(t *testing.T, l ax.Ledger, state handoff, user string) *host {
 	host := &host{secret: state.Secret, session: "active"}
 	h := ax.Dependencies{
-		Store:   l.Store,
-		Refresh: &ax.RefreshConfig{},
-		Device:  &ax.DeviceConfig{VerificationURI: issuer + "/verify"},
-		PAR:     &ax.PARConfig{},
-		Login: ax.CurrentFunc(func(*http.Request) (ax.Identity, error) {
-			return ax.Identity{Subject: user, SessionRef: host.session, AuthTime: time.Now()}, nil
-		}),
-		Status:       ax.StatusFunc(func(context.Context, string, string) (bool, error) { return true, nil }),
-		Policy:       ax.PolicyFunc(func(context.Context, ax.Access) (bool, error) { return true, nil }),
-		AllowService: func(context.Context, ax.ServiceIdentity) (bool, error) { return true, nil },
-		ResourceAuth: func(_ context.Context, id, secret string) (string, error) {
-			if id == "api" && secret == state.Secret {
-				return "api", nil
-			}
-			return "", ax.ErrDenied
+		Store: l.Store,
+		Browser: ax.Browser{
+			Login: ax.CurrentFunc(func(*http.Request) (ax.Identity, error) {
+				return ax.Identity{Subject: user, SessionRef: host.session, AuthTime: time.Now()}, nil
+			}),
+			Status: ax.StatusFunc(func(context.Context, string, string) (bool, error) { return true, nil }),
+			Policy: ax.PolicyFunc(func(context.Context, ax.Access) (bool, error) { return true, nil }),
+		},
+		Tokens: ax.Tokens{
+			Refresh:      &ax.RefreshConfig{},
+			AllowService: func(context.Context, ax.ServiceIdentity) (bool, error) { return true, nil },
+			ResourceAuth: func(_ context.Context, id, secret string) (string, error) {
+				if id == "api" && secret == state.Secret {
+					return "api", nil
+				}
+				return "", ax.ErrDenied
+			},
+		},
+		Extensions: ax.Extensions{
+			Device: &ax.DeviceConfig{VerificationURI: issuer + "/verify"},
+			PAR:    &ax.PARConfig{},
 		},
 	}
 	configure(l, &h)

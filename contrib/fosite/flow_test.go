@@ -88,7 +88,13 @@ func exchange(in input) result {
 	r.Header.Set("Authorization", in.Auth)
 	w := httptest.NewRecorder()
 	st := probe{pgStore(db), in}
-	d := Dependencies{Store: st, Status: ax.StatusFunc(func(context.Context, string, string) (bool, error) { return true, nil }), Policy: ax.PolicyFunc(func(context.Context, ax.Access) (bool, error) { return true, nil })}
+	d := Dependencies{
+		Store: st,
+		Browser: ax.Browser{
+			Status: ax.StatusFunc(func(context.Context, string, string) (bool, error) { return true, nil }),
+			Policy: ax.PolicyFunc(func(context.Context, ax.Access) (bool, error) { return true, nil }),
+		},
+	}
 	must(c.prepareClients(&d))
 	_, token := c.tokenHandler(ax.Ledger{Store: st, Issuer: c.Issuer, Registry: d.ClientRegistry}, d)
 	token(w, r)
@@ -138,7 +144,18 @@ func runFlow(t *testing.T, db *sql.DB, backend ax.Store) {
 		http.SetCookie(w, &http.Cookie{Name: "op", Value: string(token), Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
 		w.WriteHeader(204)
 	})
-	deps := Dependencies{UI: flowUI, Store: backend, Login: h.login, Status: h, Policy: h.policy, Profile: func(ctx context.Context, sub string) (string, error) { return "Display " + sub, ctx.Err() }}
+	deps := Dependencies{
+		Store: backend,
+		Claims: ax.ReadProfile(func(ctx context.Context, sub, _ string, _ []string) (ax.Profile, error) {
+			return ax.Profile{Name: "Display " + sub}, ctx.Err()
+		}),
+		Browser: ax.Browser{
+			UI:     flowUI,
+			Login:  h.login,
+			Status: h,
+			Policy: h.policy,
+		},
+	}
 	invalid := c
 	invalid.Clients = []Client{c.Clients[0], c.Clients[0]}
 	if _, e := New(invalid, deps); e == nil {

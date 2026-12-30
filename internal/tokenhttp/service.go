@@ -53,7 +53,7 @@ func (s Service) Handler(revoke bool) http.HandlerFunc {
 				if revoke {
 					err = s.Client(c, id, secret)
 				} else {
-					audience, err = s.Host.ResourceAuth(c, id, secret)
+					audience, err = s.Host.Tokens.ResourceAuth(c, id, secret)
 					if err == nil && audience == "" {
 						err = ax.ErrDenied
 					}
@@ -134,10 +134,10 @@ func (s Service) Handler(revoke bool) http.HandlerFunc {
 			if key != "" && !s.ServiceOnly {
 				e = ledger.RevokeToken(c, key, owns)
 			}
-			if e == nil && key != "" && s.Host.AllowService != nil {
+			if e == nil && key != "" && s.Host.Tokens.AllowService != nil {
 				e = ledger.RevokeServiceToken(c, key, ax.ClientID(id))
 			}
-			if e == nil && key != "" && s.Host.Refresh != nil {
+			if e == nil && key != "" && s.Host.Tokens.Refresh != nil {
 				e = ledger.RevokeRefreshToken(c, key, owns)
 			}
 			if e != nil {
@@ -161,7 +161,7 @@ func (s Service) Handler(revoke bool) http.HandlerFunc {
 			down()
 			return
 		}
-		if token.ID == "" && s.Host.AllowService != nil {
+		if token.ID == "" && s.Host.Tokens.AllowService != nil {
 			svc, expiry, err := ledger.InspectServiceToken(c, key)
 			if err != nil {
 				down()
@@ -185,7 +185,7 @@ func (s Service) Handler(revoke bool) http.HandlerFunc {
 			}
 		}
 		kind := "Bearer"
-		if token.ID == "" && s.Host.Refresh != nil && !s.ServiceOnly {
+		if token.ID == "" && s.Host.Tokens.Refresh != nil && !s.ServiceOnly {
 			rg, until, err := ledger.InspectRefreshToken(c, key)
 			if err != nil {
 				down()

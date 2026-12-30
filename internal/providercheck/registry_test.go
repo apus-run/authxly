@@ -39,15 +39,18 @@ func TestRegistryLogoutRecheck(t *testing.T) {
 				var confirm ax.LogoutConfirmation
 				ended := 0
 				deps := ax.Dependencies{
-					Store: store, ClientRegistry: reg,
-					Login: ax.CurrentFunc(func(*http.Request) (ax.Identity, error) {
-						return ax.Identity{Subject: "alice", SessionRef: "s", AuthTime: time.Now()}, nil
-					}),
-					Status:     ax.StatusFunc(func(context.Context, string, string) (bool, error) { return true, nil }),
-					Policy:     ax.PolicyFunc(func(context.Context, ax.Access) (bool, error) { return true, nil }),
-					UI:         testUI(func(http.ResponseWriter, *http.Request, ax.Prompt) { t.Fatal("unexpected consent") }),
-					EndSession: func(context.Context, string) error { ended++; return nil },
-					Logout:     func(_ http.ResponseWriter, _ *http.Request, v ax.LogoutConfirmation) { confirm = v },
+					Store:          store,
+					ClientRegistry: reg,
+					Browser: ax.Browser{
+						Login: ax.CurrentFunc(func(*http.Request) (ax.Identity, error) {
+							return ax.Identity{Subject: "alice", SessionRef: "s", AuthTime: time.Now()}, nil
+						}),
+						Status:     ax.StatusFunc(func(context.Context, string, string) (bool, error) { return true, nil }),
+						Policy:     ax.PolicyFunc(func(context.Context, ax.Access) (bool, error) { return true, nil }),
+						UI:         testUI(func(http.ResponseWriter, *http.Request, ax.Prompt) { t.Fatal("unexpected consent") }),
+						EndSession: func(context.Context, string) error { ended++; return nil },
+						Logout:     func(_ http.ResponseWriter, _ *http.Request, v ax.LogoutConfirmation) { confirm = v },
+					},
 				}
 				h := build(t, engine, issuer, secret, deps)
 				w := httptest.NewRecorder()

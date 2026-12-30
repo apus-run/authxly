@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -21,9 +22,11 @@ func NewService(c Config, h Dependencies) (http.Handler, error) {
 	switch {
 	case check.Nil(h.Store):
 		return nil, fmt.Errorf("fosite: missing Store")
-	case h.AllowService == nil:
+	case h.Tokens.AllowService == nil:
 		return nil, fmt.Errorf("fosite: missing AllowService")
-	case h.UI != nil || h.Refresh != nil || h.Exchange != nil || h.Device != nil || h.PAR != nil || h.JAR != nil || h.EndSession != nil || h.Consents != nil:
+	case !reflect.ValueOf(h.Browser).IsZero() || h.Tokens.Refresh != nil || h.Claims != nil || h.KeySet != nil || c.Secret != "" || len(c.Key) != 0 || len(c.VerificationKeys) != 0:
+		return nil, fmt.Errorf("fosite: NewService cannot enable browser, signing or refresh features")
+	case h.Extensions != (ax.Extensions{DPoP: h.Extensions.DPoP}):
 		return nil, fmt.Errorf("fosite: NewService supports only client_credentials")
 	}
 	c.serviceOnly = true

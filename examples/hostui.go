@@ -99,17 +99,19 @@ func MountFull(
 	status ax.SessionStatus,
 	policy ax.Policy,
 	endSession func(context.Context, string) error,
-	readProfile ax.ReadProfile,
+	readProfile ax.ClaimsSource,
 ) error {
 	op, err := opimpl.New(c, ax.Dependencies{
-		Store:       ax.Namespace(dbstore.New(provider), c.Issuer),
-		Login:       login,
-		Status:      status,
-		Policy:      policy,
-		UI:          InteractionUI,
-		EndSession:  endSession,
-		Logout:      RenderLogout,
-		ReadProfile: readProfile,
+		Store:  ax.Namespace(dbstore.New(provider), c.Issuer),
+		Claims: readProfile,
+		Browser: ax.Browser{
+			Login:      login,
+			Status:     status,
+			Policy:     policy,
+			UI:         InteractionUI,
+			EndSession: endSession,
+			Logout:     RenderLogout,
+		},
 	})
 	if err != nil {
 		return err

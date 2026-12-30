@@ -21,9 +21,14 @@ func TestDiscoveryCapabilities(t *testing.T) {
 	const issuer = "https://op.example"
 	host := makeHost()
 	deps := ax.Dependencies{
-		Store: memory.New(), Login: host.login, Status: host, Policy: host.policy,
+		Store:          memory.New(),
 		ClientRegistry: testClients(t, rand.Text()+rand.Text()),
-		UI:             testUI(func(http.ResponseWriter, *http.Request, ax.Prompt) { t.Fatal("unexpected consent") }),
+		Browser: ax.Browser{
+			Login:  host.login,
+			Status: host,
+			Policy: host.policy,
+			UI:     testUI(func(http.ResponseWriter, *http.Request, ax.Prompt) { t.Fatal("unexpected consent") }),
+		},
 	}
 	read := func(t *testing.T, handler http.Handler) oidc.DiscoveryConfiguration {
 		t.Helper()

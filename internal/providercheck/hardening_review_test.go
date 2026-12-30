@@ -105,40 +105,44 @@ func newHardeningEnv(t *testing.T, withConsents bool) *hardeningEnv {
 
 	deps := ax.Dependencies{
 		Store: ax.Namespace(e.store, e.issuer),
-		Login: e.sessions,
-		Status: ax.StatusFunc(func(ctx context.Context, ref, sub string) (bool, error) {
-			if e.statusFail.Load() {
-				return false, errors.New(leakSentinel)
-			}
-			return e.sessions.Active(ctx, ref, sub)
-		}),
-		Policy: ax.PolicyFunc(func(ctx context.Context, a ax.Access) (bool, error) {
-			if e.policyFail.Load() {
-				return false, errors.New(leakSentinel)
-			}
-			return true, nil
-		}),
-		ResourceAuth: func(_ context.Context, id, sec string) (string, error) {
-			if id == "res-api" && sec == e.resSecret {
-				return "api", nil
-			}
-			return "", ax.ErrDenied
+		Browser: ax.Browser{
+			Login: e.sessions,
+			Status: ax.StatusFunc(func(ctx context.Context, ref, sub string) (bool, error) {
+				if e.statusFail.Load() {
+					return false, errors.New(leakSentinel)
+				}
+				return e.sessions.Active(ctx, ref, sub)
+			}),
+			Policy: ax.PolicyFunc(func(ctx context.Context, a ax.Access) (bool, error) {
+				if e.policyFail.Load() {
+					return false, errors.New(leakSentinel)
+				}
+				return true, nil
+			}),
+			GrantIssued: func(_ context.Context, _ string, _ ax.Access) {
+				e.grantsIssued.Add(1)
+				if e.grantPanics.Load() {
+					panic("observer boom")
+				}
+			},
+			UI: testUI(nil),
 		},
-		Refresh: &ax.RefreshConfig{
-			OnlineTTL:  time.Hour,
-			OfflineTTL: 24 * time.Hour,
+		Tokens: ax.Tokens{
+			ResourceAuth: func(_ context.Context, id, sec string) (string, error) {
+				if id == "res-api" && sec == e.resSecret {
+					return "api", nil
+				}
+				return "", ax.ErrDenied
+			},
+			Refresh: &ax.RefreshConfig{
+				OnlineTTL:  time.Hour,
+				OfflineTTL: 24 * time.Hour,
+			},
 		},
-		GrantIssued: func(_ context.Context, _ string, _ ax.Access) {
-			e.grantsIssued.Add(1)
-			if e.grantPanics.Load() {
-				panic("observer boom")
-			}
-		},
-		UI: testUI(nil),
 	}
 	if withConsents {
 		ledger := ax.Ledger{Store: deps.Store, Issuer: e.issuer}
-		deps.Consents = ledger.ConsentStore()
+		deps.Browser.Consents = ledger.ConsentStore()
 	}
 
 	op, err := f.New(f.Config{

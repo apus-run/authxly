@@ -144,7 +144,13 @@ func TestPolicyChange(t *testing.T) {
 	must(e)
 	a := ax.Access{Subject: id.Subject, ClientID: "web", Audience: "api", Scopes: []string{"openid"}}
 	h.issue()
-	d := Dependencies{Login: h.login, Status: h, Policy: h.policy}
+	d := Dependencies{
+		Browser: ax.Browser{
+			Login:  h.login,
+			Status: h,
+			Policy: h.policy,
+		},
+	}
 	must(d.Bound(r.Context(), id.SessionRef, a))
 	if d.Bound(r.Context(), "different", a) == nil {
 		t.Fatal("session binding lost")

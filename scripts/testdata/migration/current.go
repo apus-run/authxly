@@ -12,7 +12,7 @@ const approvedScope = "read"
 
 func configure(l ax.Ledger, h *ax.Dependencies) {
 	h.ClientRegistry = l
-	h.UI = ax.FormUI("/approve", func(w http.ResponseWriter, _ *http.Request, p ax.Prompt) {
+	h.Browser.UI = ax.FormUI("/approve", func(w http.ResponseWriter, _ *http.Request, p ax.Prompt) {
 		_ = json.NewEncoder(w).Encode(p)
 	})
 }

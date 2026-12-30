@@ -70,22 +70,28 @@ func TestPartialConsent(t *testing.T) {
 			origin := issuer
 			store := memory.New()
 			at := time.Now().UTC().Add(-time.Minute)
-			deps := ax.Dependencies{Store: store, Consents: ax.Ledger{Store: store}.ConsentStore(), ClientRegistry: reg, ResourceAuth: resource,
-				UI: ax.FormUI("/choose", func(w http.ResponseWriter, _ *http.Request, p ax.Prompt) {
-					_ = json.NewEncoder(w).Encode(p)
-				}),
-				Login: ax.CurrentFunc(func(*http.Request) (ax.Identity, error) {
-					return ax.Identity{Subject: "alice", SessionRef: "session", AuthTime: at, ACR: "level2", AMR: []string{"pwd", "otp"}}, nil
-				}),
-				Status: ax.StatusFunc(func(context.Context, string, string) (bool, error) { return true, nil }),
-				Policy: ax.DecisionFunc(func(_ context.Context, a ax.Access) (ax.Decision, error) {
-					return ax.Decision{Scopes: slices.DeleteFunc(a.Scopes, func(s string) bool { return s == denied })}, nil
-				}),
-				GrantIssued: func(_ context.Context, _ string, a ax.Access) { issued = a.Scopes },
-				ReadProfile: func(context.Context, string, string, []string) (ax.Profile, error) {
+			deps := ax.Dependencies{
+				Store:          store,
+				ClientRegistry: reg,
+				Claims: ax.ReadProfile(func(context.Context, string, string, []string) (ax.Profile, error) {
 					t.Fatal("released unapproved claims")
 					return ax.Profile{}, nil
+				}),
+				Browser: ax.Browser{
+					Consents: ax.Ledger{Store: store}.ConsentStore(),
+					UI: ax.FormUI("/choose", func(w http.ResponseWriter, _ *http.Request, p ax.Prompt) {
+						_ = json.NewEncoder(w).Encode(p)
+					}),
+					Login: ax.CurrentFunc(func(*http.Request) (ax.Identity, error) {
+						return ax.Identity{Subject: "alice", SessionRef: "session", AuthTime: at, ACR: "level2", AMR: []string{"pwd", "otp"}}, nil
+					}),
+					Status: ax.StatusFunc(func(context.Context, string, string) (bool, error) { return true, nil }),
+					Policy: ax.DecisionFunc(func(_ context.Context, a ax.Access) (ax.Decision, error) {
+						return ax.Decision{Scopes: slices.DeleteFunc(a.Scopes, func(s string) bool { return s == denied })}, nil
+					}),
+					GrantIssued: func(_ context.Context, _ string, a ax.Access) { issued = a.Scopes },
 				},
+				Tokens: ax.Tokens{ResourceAuth: resource},
 			}
 			h := build(t, engine, issuer, secret, deps)
 			var cookies []*http.Cookie

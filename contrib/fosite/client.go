@@ -49,7 +49,7 @@ func (c *Config) prepareClients(h *Dependencies) error {
 	if c.Audience == "" {
 		return fmt.Errorf("fosite: missing audience")
 	}
-	if c.BackChannelLogout && (c.serviceOnly || h.EndSession == nil) {
+	if c.BackChannelLogout && (c.serviceOnly || h.Browser.EndSession == nil) {
 		return fmt.Errorf("fosite: BackChannelLogout requires EndSession")
 	}
 	if len(c.Clients) > 0 {

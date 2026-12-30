@@ -106,22 +106,24 @@ func runSSOM14(t *testing.T, engine string) {
 	}
 
 	deps := ax.Dependencies{
-		Store:  store,
-		Login:  loginWrapper,
-		Status: h,
-		Policy: h.policy,
-		UI: testUI(func(w http.ResponseWriter, _ *http.Request, p ax.Prompt) {
-			if p.Kind == ax.PromptConsent {
-				consentCalls.Add(1)
-			} else {
-				loginCalls.Add(1)
-				w.WriteHeader(401)
-			}
-			_ = json.NewEncoder(w).Encode(p)
-		}),
-		EndSession: endSession,
-		Logout: func(w http.ResponseWriter, _ *http.Request, v ax.LogoutConfirmation) {
-			_ = json.NewEncoder(w).Encode(v)
+		Store: store,
+		Browser: ax.Browser{
+			Login:  loginWrapper,
+			Status: h,
+			Policy: h.policy,
+			UI: testUI(func(w http.ResponseWriter, _ *http.Request, p ax.Prompt) {
+				if p.Kind == ax.PromptConsent {
+					consentCalls.Add(1)
+				} else {
+					loginCalls.Add(1)
+					w.WriteHeader(401)
+				}
+				_ = json.NewEncoder(w).Encode(p)
+			}),
+			EndSession: endSession,
+			Logout: func(w http.ResponseWriter, _ *http.Request, v ax.LogoutConfirmation) {
+				_ = json.NewEncoder(w).Encode(v)
+			},
 		},
 	}
 

@@ -51,14 +51,18 @@ func TestPublicClientRevokeOwnTokenOnly(t *testing.T) {
 
 	svc := tokenhttp.Service{
 		Host: ax.Dependencies{
-			Store:  store,
-			Status: ax.StatusFunc(func(context.Context, string, string) (bool, error) { return true, nil }),
-			Policy: ax.PolicyFunc(func(context.Context, ax.Access) (bool, error) { return true, nil }),
-			ResourceAuth: func(_ context.Context, id, secret string) (string, error) {
-				if id == "res-orders" && secret == "res-secret" {
-					return "orders-api", nil
-				}
-				return "", ax.ErrDenied
+			Store: store,
+			Browser: ax.Browser{
+				Status: ax.StatusFunc(func(context.Context, string, string) (bool, error) { return true, nil }),
+				Policy: ax.PolicyFunc(func(context.Context, ax.Access) (bool, error) { return true, nil }),
+			},
+			Tokens: ax.Tokens{
+				ResourceAuth: func(_ context.Context, id, secret string) (string, error) {
+					if id == "res-orders" && secret == "res-secret" {
+						return "orders-api", nil
+					}
+					return "", ax.ErrDenied
+				},
 			},
 		},
 		Issuer: func(*http.Request) string { return "https://id.example.org" },

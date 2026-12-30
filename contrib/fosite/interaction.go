@@ -44,7 +44,7 @@ func interaction(mux *http.ServeMux, db ax.Ledger, h Dependencies, c Config) err
 			return
 		}
 		if q.Has("request_uri") {
-			if h.PAR == nil || len(q) != 2 || len(q["request_uri"]) != 1 {
+			if h.Extensions.PAR == nil || len(q) != 2 || len(q["request_uri"]) != 1 {
 				w.WriteHeader(400)
 				return
 			}
@@ -69,11 +69,11 @@ func interaction(mux *http.ServeMux, db ax.Ledger, h Dependencies, c Config) err
 			}
 			r = r.Clone(r.Context())
 			r.URL.RawQuery = rawQuery
-		} else if h.PAR != nil && h.PAR.RequirePAR {
+		} else if h.Extensions.PAR != nil && h.Extensions.PAR.RequirePAR {
 			w.WriteHeader(400)
 			return
 		} else if q.Has("request") {
-			if h.JAR == nil || len(q["request"]) != 1 {
+			if h.Extensions.JAR == nil || len(q["request"]) != 1 {
 				w.WriteHeader(400)
 				return
 			}
@@ -84,7 +84,7 @@ func interaction(mux *http.ServeMux, db ax.Ledger, h Dependencies, c Config) err
 				}
 			}
 			clientID := q.Get("client_id")
-			clientKeys, err := h.JAR.ClientKeys(r.Context(), clientID)
+			clientKeys, err := h.Extensions.JAR.ClientKeys(r.Context(), clientID)
 			if err != nil {
 				w.WriteHeader(503)
 				return
@@ -94,8 +94,8 @@ func interaction(mux *http.ServeMux, db ax.Ledger, h Dependencies, c Config) err
 				ClientID:      clientID,
 				Issuer:        c.Issuer,
 				Keys:          clientKeys,
-				MaxLifetime:   h.JAR.LifetimeLimit(),
-				ClockSkew:     h.JAR.Skew(),
+				MaxLifetime:   h.Extensions.JAR.LifetimeLimit(),
+				ClockSkew:     h.Extensions.JAR.Skew(),
 			})
 			if err != nil {
 				w.WriteHeader(400)
@@ -104,11 +104,11 @@ func interaction(mux *http.ServeMux, db ax.Ledger, h Dependencies, c Config) err
 			q = verified
 			r = r.Clone(r.Context())
 			r.URL.RawQuery = q.Encode()
-		} else if h.JAR != nil && h.JAR.RequireJAR {
+		} else if h.Extensions.JAR != nil && h.Extensions.JAR.RequireJAR {
 			w.WriteHeader(400)
 			return
 		}
-		if err := c.validateRegistration(client, q, h.Refresh); err != nil {
+		if err := c.validateRegistration(client, q, h.Tokens.Refresh); err != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}

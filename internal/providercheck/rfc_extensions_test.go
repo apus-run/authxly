@@ -117,57 +117,63 @@ func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 			}},
 		},
 	}, ax.Dependencies{
-		Store:  scopedStore,
-		Login:  sessions,
-		Status: sessions,
-		Policy: ax.PolicyFunc(func(_ context.Context, a ax.Access) (bool, error) {
-			return a.Subject == "alice" && !(a.ClientID == "tv" && denyDevice.Load()), nil
-		}),
-		UI:           testUI(nil),
-		Refresh:      &ax.RefreshConfig{},
-		AllowService: func(_ context.Context, svc ax.ServiceIdentity) (bool, error) { return svc.ClientID == "fapi", nil },
-		ResourceAuth: func(_ context.Context, id, secret string) (string, error) {
-			if secret == "rs-secret" && (id == "api" || id == "downstream-api") {
-				return id, nil
-			}
-			return "", ax.ErrDenied
+		Store: scopedStore,
+		Browser: ax.Browser{
+			Login:  sessions,
+			Status: sessions,
+			Policy: ax.PolicyFunc(func(_ context.Context, a ax.Access) (bool, error) {
+				return a.Subject == "alice" && !(a.ClientID == "tv" && denyDevice.Load()), nil
+			}),
+			UI: testUI(nil),
 		},
-		Device: &ax.DeviceConfig{
-			VerificationURI: issuer + "/device",
-			TTL:             5 * time.Minute,
-			Interval:        5 * time.Second,
-			AccessTTL:       5 * time.Minute,
-		},
-		Exchange: &ax.ExchangeConfig{
-			Allow: func(_ context.Context, req ax.TokenExchangeRequest) (ax.TokenExchangeDecision, bool, error) {
-				if req.TargetAudience != "downstream-api" {
-					return ax.TokenExchangeDecision{}, false, nil
+		Tokens: ax.Tokens{
+			Refresh:      &ax.RefreshConfig{},
+			AllowService: func(_ context.Context, svc ax.ServiceIdentity) (bool, error) { return svc.ClientID == "fapi", nil },
+			ResourceAuth: func(_ context.Context, id, secret string) (string, error) {
+				if secret == "rs-secret" && (id == "api" || id == "downstream-api") {
+					return id, nil
 				}
-				if !slices.Equal(req.SourceScopes, []string{"read"}) || req.SourceAudience != "api" {
-					t.Error("exchange did not receive the narrowed access grant")
-				}
-				return ax.TokenExchangeDecision{
-					Audience: req.TargetAudience,
-					Scopes:   req.RequestedScopes,
-					TTL:      3 * time.Minute,
-				}, true, nil
+				return "", ax.ErrDenied
 			},
 		},
-		PAR: &ax.PARConfig{
-			TTL:        time.Minute,
-			RequirePAR: true,
-		},
-		DPoP: &ax.DPoPConfig{
-			MaxAge:      time.Minute,
-			RequireDPoP: true,
-		},
-		JAR: &ax.JARConfig{
-			RequireJAR: true,
-			ClientKeys: func(_ context.Context, clientID string) ([]ax.PublicKey, error) {
-				if clientID == "fapi" {
-					return []ax.PublicKey{{ID: "jar-1", Algorithm: ax.AlgES256, Public: &jarKey.PublicKey}}, nil
-				}
-				return nil, nil
+		Extensions: ax.Extensions{
+			Device: &ax.DeviceConfig{
+				VerificationURI: issuer + "/device",
+				TTL:             5 * time.Minute,
+				Interval:        5 * time.Second,
+				AccessTTL:       5 * time.Minute,
+			},
+			Exchange: &ax.ExchangeConfig{
+				Allow: func(_ context.Context, req ax.TokenExchangeRequest) (ax.TokenExchangeDecision, bool, error) {
+					if req.TargetAudience != "downstream-api" {
+						return ax.TokenExchangeDecision{}, false, nil
+					}
+					if !slices.Equal(req.SourceScopes, []string{"read"}) || req.SourceAudience != "api" {
+						t.Error("exchange did not receive the narrowed access grant")
+					}
+					return ax.TokenExchangeDecision{
+						Audience: req.TargetAudience,
+						Scopes:   req.RequestedScopes,
+						TTL:      3 * time.Minute,
+					}, true, nil
+				},
+			},
+			PAR: &ax.PARConfig{
+				TTL:        time.Minute,
+				RequirePAR: true,
+			},
+			DPoP: &ax.DPoPConfig{
+				MaxAge:      time.Minute,
+				RequireDPoP: true,
+			},
+			JAR: &ax.JARConfig{
+				RequireJAR: true,
+				ClientKeys: func(_ context.Context, clientID string) ([]ax.PublicKey, error) {
+					if clientID == "fapi" {
+						return []ax.PublicKey{{ID: "jar-1", Algorithm: ax.AlgES256, Public: &jarKey.PublicKey}}, nil
+					}
+					return nil, nil
+				},
 			},
 		},
 	})

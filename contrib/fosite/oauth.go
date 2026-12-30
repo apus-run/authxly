@@ -28,7 +28,7 @@ func (c Config) mountOAuth(mux *http.ServeMux, db ax.Ledger, h Dependencies) map
 		"grant_types_supported":                 grantTypes,
 		"token_endpoint_auth_methods_supported": methods,
 	}
-	if h.ResourceAuth != nil {
+	if h.Tokens.ResourceAuth != nil {
 		metadata["introspection_endpoint"] = c.Issuer + "/introspect"
 		metadata["revocation_endpoint"] = c.Issuer + "/revoke"
 		metadata["introspection_endpoint_auth_methods_supported"] = []string{"client_secret_basic"}

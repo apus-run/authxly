@@ -136,12 +136,14 @@ func TestAllowMachineValidationAndIsolation(t *testing.T) {
 
 	called := false
 	deps := ax.Dependencies{
-		AllowService: func(_ context.Context, id ax.ServiceIdentity) (bool, error) {
-			called = true
-			if id.ClientID == "down" {
-				return false, errors.New("policy engine down")
-			}
-			return id.ClientID == "svc-a" && id.Audience == "api", nil
+		Tokens: ax.Tokens{
+			AllowService: func(_ context.Context, id ax.ServiceIdentity) (bool, error) {
+				called = true
+				if id.ClientID == "down" {
+					return false, errors.New("policy engine down")
+				}
+				return id.ClientID == "svc-a" && id.Audience == "api", nil
+			},
 		},
 	}
 
@@ -378,9 +380,7 @@ func TestDecoupledClientCredentialsAndDependencies(t *testing.T) {
 	}
 
 	// Wire Dependencies directly with Ledger method values.
-	deps := ax.Dependencies{
-		ClientRegistry: l,
-	}
+	deps := ax.Dependencies{ClientRegistry: l}
 	gotView, found, err := deps.ResolveClient(ctx, "dyn-web")
 	if err != nil || !found || gotView.ID != "dyn-web" {
 		t.Fatalf("ResolveClient = (%+v, %v, %v)", gotView, found, err)

@@ -30,7 +30,7 @@ func (h Dependencies) AllowMachine(ctx context.Context, id ServiceIdentity) erro
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if h.AllowService == nil || id.ClientID == "" || id.Audience == "" || len(id.Scopes) == 0 {
+	if h.Tokens.AllowService == nil || id.ClientID == "" || id.Audience == "" || len(id.Scopes) == 0 {
 		return ErrDenied
 	}
 	seen := make(map[string]bool, len(id.Scopes))
@@ -46,7 +46,7 @@ func (h Dependencies) AllowMachine(ctx context.Context, id ServiceIdentity) erro
 		seen[sc] = true
 		scopes = append(scopes, sc)
 	}
-	ok, err := h.AllowService(ctx, ServiceIdentity{
+	ok, err := h.Tokens.AllowService(ctx, ServiceIdentity{
 		ClientID: id.ClientID,
 		Audience: id.Audience,
 		Scopes:   scopes,

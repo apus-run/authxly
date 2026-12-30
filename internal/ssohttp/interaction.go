@@ -45,10 +45,10 @@ type Approval struct {
 }
 
 func (f *Flow) Mount(mux *http.ServeMux, wrap func(http.Handler) http.Handler) error {
-	if f.Host.UI == nil {
+	if f.Host.Browser.UI == nil {
 		return errors.New("authxly: missing UI")
 	}
-	p, h := f.Host.UI(f)
+	p, h := f.Host.Browser.UI(f)
 	if check.Nil(h) || !strings.HasPrefix(p, "/") || p == "/" || path.Clean(p) != p || strings.ContainsAny(p, "{} ?#%*\\\t\r\n") {
 		return ax.ErrInvalid
 	}
@@ -104,7 +104,7 @@ func (f *Flow) bound(b ax.Binding, method string) (boundRequest, error) {
 }
 
 func (f *Flow) current(r *http.Request) (ax.Identity, error) {
-	i, err := f.Host.Login.Current(r)
+	i, err := f.Host.Browser.Login.Current(r)
 	if err != nil {
 		if errors.Is(err, http.ErrNoCookie) && !errors.Is(err, ax.ErrCommitUnknown) {
 			return ax.Identity{}, ax.ErrDenied
@@ -151,7 +151,7 @@ func (f *Flow) offer(ctx context.Context, cl ax.Client, q url.Values, at time.Ti
 	db := f.Ledger(ctx)
 	scopes := strings.Split(q.Get("scope"), " ")
 	a := ax.Access{Subject: i.Subject, ClientID: cl.ID, ClientRevision: cl.Revision, Audience: f.Audience, Scopes: scopes}
-	d, err := ax.Decide(ctx, ax.WithSession(f.Host.Policy, f.Host.Status, i.SessionRef), a)
+	d, err := ax.Decide(ctx, ax.WithSession(f.Host.Browser.Policy, f.Host.Browser.Status, i.SessionRef), a)
 	if err != nil {
 		return "", "", err
 	}
@@ -162,7 +162,7 @@ func (f *Flow) offer(ctx context.Context, cl ax.Client, q url.Values, at time.Ti
 	q.Set("scope", strings.Join(a.Scopes, " "))
 	_, forceConsent, none, _ := ParsePrompt(q.Get("prompt"))
 	silent := false
-	if !forceConsent && f.Host.Consents != nil && !slices.Contains(a.Scopes, "offline_access") {
+	if !forceConsent && f.Host.Browser.Consents != nil && !slices.Contains(a.Scopes, "offline_access") {
 		_, prev, err := f.rememberedConsent(ctx, i.Subject, cl)
 		if err != nil {
 			return "", "", err
@@ -312,7 +312,7 @@ func (f *Flow) pending(r boundRequest) (Approval, error) {
 }
 
 func (f *Flow) selectScopes(ctx context.Context, a *Approval, d ax.GrantDecision) error {
-	if !d.ValidFor(a.Access.Scopes) || d.Offline && f.Host.Refresh == nil || d.Remember && f.Host.Consents == nil {
+	if !d.ValidFor(a.Access.Scopes) || d.Offline && f.Host.Tokens.Refresh == nil || d.Remember && f.Host.Browser.Consents == nil {
 		return ax.ErrDenied
 	}
 	a.Remember = d.Remember
@@ -370,7 +370,7 @@ func (f *Flow) rememberedConsent(ctx context.Context, subject string, client ax.
 	if err != nil || !ok || key.ClientRevision != client.Revision {
 		return ax.ConsentKey{}, ax.RememberedConsent{}, err
 	}
-	rc, found, err := f.Host.Consents.Find(ctx, key)
+	rc, found, err := f.Host.Browser.Consents.Find(ctx, key)
 	if !found {
 		rc = ax.RememberedConsent{}
 	}
@@ -391,14 +391,14 @@ func (f *Flow) saveRememberedConsent(ctx context.Context, subject string, client
 			}
 		}
 	}
-	_ = f.Host.Consents.Save(ctx, key, ax.RememberedConsent{
+	_ = f.Host.Browser.Consents.Save(ctx, key, ax.RememberedConsent{
 		Scopes:    merged,
 		ExpiresAt: now.Add(f.Host.ConsentDuration()),
 	})
 }
 
 func (f *Flow) Issued(ctx context.Context, code string, a Approval) {
-	if a.Remember && f.Host.Consents != nil {
+	if a.Remember && f.Host.Browser.Consents != nil {
 		f.saveRememberedConsent(ctx, a.Identity.Subject, a.Client, a.Access.Scopes)
 	}
 	f.Host.NotifyGrantIssued(ctx, code, a.Access)

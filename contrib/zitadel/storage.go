@@ -37,8 +37,11 @@ func NewStorage(base op.Storage, h ax.Dependencies, audience string) (*Storage, 
 	if check.Nil(base) || audience == "" {
 		return nil, ax.ErrDenied
 	}
-	if err := check.Host(h.Store, h.Login, h.Status, h.Policy); err != nil {
+	if err := ssohttp.Validate(h); err != nil {
 		return nil, err
+	}
+	if h.Tokens.AllowService != nil || h.Tokens.Refresh != nil || h.KeySet != nil || h.Extensions != (ax.Extensions{}) {
+		return nil, errors.New("zitadel: ledger storage supports code flow with native signing keys only")
 	}
 	if check.Nil(h.ClientRegistry) {
 		return nil, errors.New("zitadel: missing ClientRegistry")
@@ -268,20 +271,7 @@ func (s *Storage) SetUserinfoFromToken(c context.Context, u *oidc.UserInfo, id, 
 }
 func (s *Storage) SetUserinfoFromScopes(c context.Context, u *oidc.UserInfo, sub, client string, scopes []string) error {
 	u.Subject = sub
-	claims, err := s.deps.UserClaims(c, sub, client, scopes)
-	if err != nil {
-		return dependencyError(c, err)
-	}
-	if claims.Name != "" {
-		u.Name = claims.Name
-	}
-	if claims.Email != "" {
-		u.Email = claims.Email
-	}
-	if claims.EmailVerified != nil {
-		u.EmailVerified = oidc.Bool(*claims.EmailVerified)
-	}
-	custom, err := s.deps.CustomClaims(c, ax.ClaimsRequest{
+	custom, err := s.deps.ResolveClaims(c, ax.ClaimsRequest{
 		Subject:       sub,
 		ClientID:      client,
 		Audience:      s.audience,
@@ -291,6 +281,18 @@ func (s *Storage) SetUserinfoFromScopes(c context.Context, u *oidc.UserInfo, sub
 	if err != nil {
 		return dependencyError(c, err)
 	}
+	if name, ok := custom["name"].(string); ok {
+		u.Name = name
+	}
+	if mail, ok := custom["email"].(string); ok {
+		u.Email = mail
+	}
+	if verified, ok := custom["email_verified"].(bool); ok {
+		u.EmailVerified = oidc.Bool(verified)
+	}
+	delete(custom, "name")
+	delete(custom, "email")
+	delete(custom, "email_verified")
 	for k, v := range custom {
 		u.AppendClaims(k, v)
 	}

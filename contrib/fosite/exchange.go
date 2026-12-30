@@ -54,7 +54,7 @@ func (c Config) exchangeToken(w http.ResponseWriter, r *http.Request, db ax.Ledg
 		reject(400, "invalid_request")
 		return
 	}
-	if actorTok != "" && (!h.Exchange.AllowDelegation || actorType != ax.TokenTypeAccessToken) {
+	if actorTok != "" && (!h.Extensions.Exchange.AllowDelegation || actorType != ax.TokenTypeAccessToken) {
 		reject(400, "invalid_request")
 		return
 	}

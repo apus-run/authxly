@@ -24,25 +24,27 @@ func TestLogoutFailure(t *testing.T) {
 	ends := 0
 	deps := ax.Dependencies{
 		Store: memory.New(),
-		Login: ax.CurrentFunc(func(*http.Request) (ax.Identity, error) {
-			if loginErr != nil {
-				return ax.Identity{}, loginErr
-			}
-			return ax.Identity{Subject: "alice", SessionRef: "session", AuthTime: time.Now()}, nil
-		}),
-		Status: ax.StatusFunc(func(context.Context, string, string) (bool, error) { return true, nil }),
-		Policy: ax.PolicyFunc(func(context.Context, ax.Access) (bool, error) { return true, nil }),
-		UI:     func(ax.Interactions) (string, http.Handler) { return "/interaction", http.NotFoundHandler() },
-		Logout: func(_ http.ResponseWriter, _ *http.Request, c ax.LogoutConfirmation) { confirmation = c },
-		EndSession: func(_ context.Context, ref string) error {
-			if ref != "session" {
-				t.Fatal("wrong session")
-			}
-			ends++
-			if ends == 1 {
-				return failure
-			}
-			return nil
+		Browser: ax.Browser{
+			Login: ax.CurrentFunc(func(*http.Request) (ax.Identity, error) {
+				if loginErr != nil {
+					return ax.Identity{}, loginErr
+				}
+				return ax.Identity{Subject: "alice", SessionRef: "session", AuthTime: time.Now()}, nil
+			}),
+			Status: ax.StatusFunc(func(context.Context, string, string) (bool, error) { return true, nil }),
+			Policy: ax.PolicyFunc(func(context.Context, ax.Access) (bool, error) { return true, nil }),
+			UI:     func(ax.Interactions) (string, http.Handler) { return "/interaction", http.NotFoundHandler() },
+			Logout: func(_ http.ResponseWriter, _ *http.Request, c ax.LogoutConfirmation) { confirmation = c },
+			EndSession: func(_ context.Context, ref string) error {
+				if ref != "session" {
+					t.Fatal("wrong session")
+				}
+				ends++
+				if ends == 1 {
+					return failure
+				}
+				return nil
+			},
 		},
 	}
 	clients, err := ax.NewStaticClients(ax.StaticClient{
@@ -110,7 +112,7 @@ func TestLogoutFailure(t *testing.T) {
 	}
 	ledger := ax.Ledger{Store: deps.Store, Issuer: issuer}
 	for range 2 {
-		if err := ledger.RetryLogout(t.Context(), "session", deps.EndSession); err != nil {
+		if err := ledger.RetryLogout(t.Context(), "session", deps.Browser.EndSession); err != nil {
 			t.Fatal(err)
 		}
 	}

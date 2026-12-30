@@ -32,7 +32,10 @@ func TestConsentReadFailure(t *testing.T) {
 	}
 
 	store := &unavailableConsent{}
-	c := Flow{Issuer: func(context.Context) string { return "" }, Audience: "api", Host: ax.Dependencies{Store: db.Store, Consents: store}}
+	c := Flow{Issuer: func(context.Context) string { return "" }, Audience: "api", Host: ax.Dependencies{
+		Store:   db.Store,
+		Browser: ax.Browser{Consents: store},
+	}}
 	if _, _, err := c.rememberedConsent(t.Context(), "alice", client); err != context.DeadlineExceeded {
 		t.Fatalf("missing lookup failure: %v", err)
 	}

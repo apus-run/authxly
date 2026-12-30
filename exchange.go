@@ -71,7 +71,7 @@ func (h Dependencies) AuthorizeExchange(ctx context.Context, req TokenExchangeRe
 	if err := ctx.Err(); err != nil {
 		return TokenExchangeDecision{}, err
 	}
-	if h.Exchange == nil || h.Exchange.Allow == nil {
+	if h.Extensions.Exchange == nil || h.Extensions.Exchange.Allow == nil {
 		return TokenExchangeDecision{}, ErrDenied
 	}
 	if req.ClientID == "" || req.Subject == "" || req.TargetAudience == "" {
@@ -83,7 +83,7 @@ func (h Dependencies) AuthorizeExchange(ctx context.Context, req TokenExchangeRe
 	if req.RequestedTokenType != TokenTypeAccessToken {
 		return TokenExchangeDecision{}, ErrDenied
 	}
-	if (req.ActorSubject != "" || req.ActorClientID != "") && !h.Exchange.AllowDelegation {
+	if (req.ActorSubject != "" || req.ActorClientID != "") && !h.Extensions.Exchange.AllowDelegation {
 		return TokenExchangeDecision{}, ErrDenied
 	}
 	seen := make(map[string]bool, len(req.RequestedScopes))
@@ -97,7 +97,7 @@ func (h Dependencies) AuthorizeExchange(ctx context.Context, req TokenExchangeRe
 	in.SourceScopes = slices.Clone(req.SourceScopes)
 	in.RequestedScopes = slices.Clone(req.RequestedScopes)
 
-	dec, ok, err := h.Exchange.Allow(ctx, in)
+	dec, ok, err := h.Extensions.Exchange.Allow(ctx, in)
 	if err != nil {
 		return TokenExchangeDecision{}, err
 	}
@@ -121,7 +121,7 @@ func (h Dependencies) AuthorizeExchange(ctx context.Context, req TokenExchangeRe
 	}
 	ttl := dec.TTL
 	if ttl <= 0 {
-		ttl = h.Exchange.TokenTTL()
+		ttl = h.Extensions.Exchange.TokenTTL()
 	}
 	var actCopy map[string]any
 	if len(dec.Act) > 0 {

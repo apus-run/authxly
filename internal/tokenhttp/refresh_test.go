@@ -49,18 +49,22 @@ func TestRefreshTokenIntrospectAndRevoke(t *testing.T) {
 	policyAllows := true
 	svc := tokenhttp.Service{
 		Host: ax.Dependencies{
-			Store:   store,
-			Status:  ax.StatusFunc(func(context.Context, string, string) (bool, error) { return sessionAlive, nil }),
-			Policy:  ax.PolicyFunc(func(context.Context, ax.Access) (bool, error) { return policyAllows, nil }),
-			Refresh: &ax.RefreshConfig{OfflineSurvivesLogout: true},
-			ResourceAuth: func(_ context.Context, id, secret string) (string, error) {
-				if id == "res-orders" && secret == "res-secret" {
-					return "orders-api", nil
-				}
-				if id == "res-other" && secret == "res-secret" {
-					return "other-api", nil
-				}
-				return "", ax.ErrDenied
+			Store: store,
+			Browser: ax.Browser{
+				Status: ax.StatusFunc(func(context.Context, string, string) (bool, error) { return sessionAlive, nil }),
+				Policy: ax.PolicyFunc(func(context.Context, ax.Access) (bool, error) { return policyAllows, nil }),
+			},
+			Tokens: ax.Tokens{
+				Refresh: &ax.RefreshConfig{OfflineSurvivesLogout: true},
+				ResourceAuth: func(_ context.Context, id, secret string) (string, error) {
+					if id == "res-orders" && secret == "res-secret" {
+						return "orders-api", nil
+					}
+					if id == "res-other" && secret == "res-secret" {
+						return "other-api", nil
+					}
+					return "", ax.ErrDenied
+				},
 			},
 		},
 		Issuer: func(*http.Request) string { return "https://id.example.org" },

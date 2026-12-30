@@ -54,12 +54,12 @@ func TestReservedClaims19FieldGuard(t *testing.T) {
 	}
 }
 
-func TestDependenciesCustomClaimsAndChain(t *testing.T) {
+func TestDependenciesResolveClaimsAndChain(t *testing.T) {
 	ctx := t.Context()
 
 	// Nil ClaimsSource returns (nil, nil).
 	var empty ax.Dependencies
-	if c, err := empty.CustomClaims(ctx, ax.ClaimsRequest{Subject: "u1"}); err != nil || c != nil {
+	if c, err := empty.ResolveClaims(ctx, ax.ClaimsRequest{Subject: "u1"}); err != nil || c != nil {
 		t.Fatalf("nil ClaimsSource = (%v, %v), want (nil, nil)", c, err)
 	}
 
@@ -85,12 +85,10 @@ func TestDependenciesCustomClaimsAndChain(t *testing.T) {
 		return out, nil
 	})
 
-	deps := ax.Dependencies{
-		ClaimsSource: ax.ChainClaims(nil, layer1, layer2),
-	}
+	deps := ax.Dependencies{Claims: ax.ChainClaims(nil, layer1, layer2)}
 
 	scopes := []string{"openid", "profile"}
-	idClaims, err := deps.CustomClaims(ctx, ax.ClaimsRequest{
+	idClaims, err := deps.ResolveClaims(ctx, ax.ClaimsRequest{
 		Subject:       "alice",
 		ClientID:      "web",
 		Audience:      "api",
@@ -98,7 +96,7 @@ func TestDependenciesCustomClaimsAndChain(t *testing.T) {
 		Target:        ax.ClaimsTargetIDToken,
 	})
 	if err != nil {
-		t.Fatalf("CustomClaims(IDToken): %v", err)
+		t.Fatalf("ResolveClaims(IDToken): %v", err)
 	}
 	if scopes[0] != "openid" {
 		t.Fatal("caller GrantedScopes was mutated")
@@ -107,7 +105,7 @@ func TestDependenciesCustomClaimsAndChain(t *testing.T) {
 		t.Fatalf("unexpected IDToken claims: %+v", idClaims)
 	}
 
-	uiClaims, err := deps.CustomClaims(ctx, ax.ClaimsRequest{
+	uiClaims, err := deps.ResolveClaims(ctx, ax.ClaimsRequest{
 		Subject:       "alice",
 		ClientID:      "web",
 		Audience:      "api",
@@ -115,7 +113,7 @@ func TestDependenciesCustomClaimsAndChain(t *testing.T) {
 		Target:        ax.ClaimsTargetUserInfo,
 	})
 	if err != nil {
-		t.Fatalf("CustomClaims(UserInfo): %v", err)
+		t.Fatalf("ResolveClaims(UserInfo): %v", err)
 	}
 	if len(uiClaims) != 3 || uiClaims["locale"] != "zh-CN" {
 		t.Fatalf("unexpected UserInfo claims: %+v", uiClaims)
@@ -125,7 +123,7 @@ func TestDependenciesCustomClaimsAndChain(t *testing.T) {
 	boom := errors.New("profile service down")
 	calledAfter := false
 	failing := ax.Dependencies{
-		ClaimsSource: ax.ChainClaims(
+		Claims: ax.ChainClaims(
 			ax.ClaimsSourceFunc(func(context.Context, ax.ClaimsRequest) (map[string]any, error) {
 				return nil, boom
 			}),
@@ -135,14 +133,45 @@ func TestDependenciesCustomClaimsAndChain(t *testing.T) {
 			}),
 		),
 	}
-	if _, err := failing.CustomClaims(ctx, ax.ClaimsRequest{Subject: "alice"}); !errors.Is(err, boom) || calledAfter {
+	if _, err := failing.ResolveClaims(ctx, ax.ClaimsRequest{Subject: "alice"}); !errors.Is(err, boom) || calledAfter {
 		t.Fatalf("expected short-circuit boom error: err=%v calledAfter=%v", err, calledAfter)
 	}
 
 	// Cancelled context fails fast.
 	cctx, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, err := deps.CustomClaims(cctx, ax.ClaimsRequest{Subject: "alice"}); !errors.Is(err, context.Canceled) {
+	if _, err := deps.ResolveClaims(cctx, ax.ClaimsRequest{Subject: "alice"}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled context: got %v, want context.Canceled", err)
+	}
+}
+
+func TestScopeGatedClaims(t *testing.T) {
+	calls := 0
+	verified := true
+	profile := ax.ReadProfile(func(_ context.Context, subject, client string, scopes []string) (ax.Profile, error) {
+		if subject != "alice" || client != "web" {
+			t.Fatal(subject, client)
+		}
+		calls++
+		scopes[0] = "changed"
+		return ax.Profile{Name: "Alice", Email: "alice@example.org", EmailVerified: &verified}, nil
+	})
+	h := ax.Dependencies{Claims: profile}
+	for _, scopes := range [][]string{{"openid"}, {"openid", "profile"}, {"openid", "email"}, {"openid", "profile", "email"}} {
+		claims, err := h.ResolveClaims(t.Context(), ax.ClaimsRequest{Subject: "alice", ClientID: "web", GrantedScopes: scopes, Target: ax.ClaimsTargetUserInfo})
+		if err != nil || scopes[0] != "openid" || (claims["name"] == "Alice") != slices.Contains(scopes, "profile") || (claims["email"] == "alice@example.org") != slices.Contains(scopes, "email") || (claims["email_verified"] == true) != slices.Contains(scopes, "email") {
+			t.Fatal(err, scopes, claims)
+		}
+	}
+	if calls != 3 {
+		t.Fatal(calls)
+	}
+	h.Claims = ax.ClaimsSourceFunc(func(_ context.Context, r ax.ClaimsRequest) (map[string]any, error) {
+		r.GrantedScopes[0] = "email"
+		return map[string]any{"name": "Alice", "email": "private", "email_verified": true, "tenant": "ok", "sub": "wrong"}, nil
+	})
+	claims, err := h.ResolveClaims(t.Context(), ax.ClaimsRequest{GrantedScopes: []string{"openid"}, Target: ax.ClaimsTargetIDToken})
+	if err != nil || len(claims) != 1 || claims["tenant"] != "ok" {
+		t.Fatal(err, claims)
 	}
 }

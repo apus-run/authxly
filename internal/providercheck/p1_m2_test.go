@@ -97,39 +97,45 @@ func TestP1M2FositeEndToEnd(t *testing.T) {
 
 	var consentCalls atomic.Int64
 	deps := ax.Dependencies{
-		Store:  store,
-		Login:  h.login,
-		Status: h,
-		Policy: ax.DecisionFunc(func(ctx context.Context, a ax.Access) (ax.Decision, error) {
-			if a.ClientID == "spa" && a.Subject == "alice" && a.Audience == "api" {
-				return ax.Decision{Scopes: a.Scopes}, nil
-			}
-			return h.policy.Decide(ctx, a)
+		Store: store,
+		Claims: ax.ReadProfile(func(context.Context, string, string, []string) (ax.Profile, error) {
+			return ax.Profile{Name: "Alice"}, nil
 		}),
-		Profile:  func(context.Context, string) (string, error) { return "Alice", nil },
-		Consents: admin.ConsentStore(),
-		Refresh:  &ax.RefreshConfig{OnlineTTL: 10 * time.Minute, OfflineTTL: 24 * time.Hour},
-		AllowService: func(_ context.Context, svc ax.ServiceIdentity) (bool, error) {
-			return svc.ClientID == "svc" && svc.Audience == "api", nil
+		Browser: ax.Browser{
+			Login:  h.login,
+			Status: h,
+			Policy: ax.DecisionFunc(func(ctx context.Context, a ax.Access) (ax.Decision, error) {
+				if a.ClientID == "spa" && a.Subject == "alice" && a.Audience == "api" {
+					return ax.Decision{Scopes: a.Scopes}, nil
+				}
+				return h.policy.Decide(ctx, a)
+			}),
+			Consents: admin.ConsentStore(),
+			UI: testUI(func(w http.ResponseWriter, _ *http.Request, v ax.Prompt) {
+				consentCalls.Add(1)
+				_ = json.NewEncoder(w).Encode(v)
+			}),
+			EndSession: func(ctx context.Context, ref string) error {
+				if raw, ok := tokenBySession.Load(ref); ok {
+					return h.manager.Logout(ctx, raw.(n.TokenValue))
+				}
+				return nil
+			},
+			Logout: func(w http.ResponseWriter, _ *http.Request, v ax.LogoutConfirmation) {
+				_ = json.NewEncoder(w).Encode(v)
+			},
 		},
-		ResourceAuth: func(_ context.Context, id, secret string) (string, error) {
-			if id == "res" && secret == resSecret {
-				return "api", nil
-			}
-			return "", ax.ErrDenied
-		},
-		UI: testUI(func(w http.ResponseWriter, _ *http.Request, v ax.Prompt) {
-			consentCalls.Add(1)
-			_ = json.NewEncoder(w).Encode(v)
-		}),
-		EndSession: func(ctx context.Context, ref string) error {
-			if raw, ok := tokenBySession.Load(ref); ok {
-				return h.manager.Logout(ctx, raw.(n.TokenValue))
-			}
-			return nil
-		},
-		Logout: func(w http.ResponseWriter, _ *http.Request, v ax.LogoutConfirmation) {
-			_ = json.NewEncoder(w).Encode(v)
+		Tokens: ax.Tokens{
+			Refresh: &ax.RefreshConfig{OnlineTTL: 10 * time.Minute, OfflineTTL: 24 * time.Hour},
+			AllowService: func(_ context.Context, svc ax.ServiceIdentity) (bool, error) {
+				return svc.ClientID == "svc" && svc.Audience == "api", nil
+			},
+			ResourceAuth: func(_ context.Context, id, secret string) (string, error) {
+				if id == "res" && secret == resSecret {
+					return "api", nil
+				}
+				return "", ax.ErrDenied
+			},
 		},
 	}
 
@@ -495,8 +501,13 @@ func verifyRS256LogoutToken(t *testing.T, rawJWT string, pub *rsa.PublicKey, iss
 func TestFositeDefaultGrants(t *testing.T) {
 	host := makeHost()
 	op := build(t, "fosite", "https://op.example", oauth2.GenerateVerifier(), ax.Dependencies{
-		Store: memory.New(), Login: host.login, Status: host, Policy: host.policy,
-		UI: testUI(func(http.ResponseWriter, *http.Request, ax.Prompt) { t.Fatal("unexpected consent") }),
+		Store: memory.New(),
+		Browser: ax.Browser{
+			Login:  host.login,
+			Status: host,
+			Policy: host.policy,
+			UI:     testUI(func(http.ResponseWriter, *http.Request, ax.Prompt) { t.Fatal("unexpected consent") }),
+		},
 	})
 	w := httptest.NewRecorder()
 	op.ServeHTTP(w, httptest.NewRequest("GET", "/.well-known/openid-configuration", nil))

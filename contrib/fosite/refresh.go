@@ -51,7 +51,7 @@ func (c Config) rotateRefresh(w http.ResponseWriter, r *http.Request, db ax.Ledg
 		return
 	}
 	newRefresh, newAccess := random(), random()
-	rotation := ax.Rotation{ClientID: rg.ClientID, RefreshHash: oldHash, NextRefreshHash: digest(newRefresh), AccessHash: digest(newAccess), TTL: h.Refresh.TTL(rg.Offline)}
+	rotation := ax.Rotation{ClientID: rg.ClientID, RefreshHash: oldHash, NextRefreshHash: digest(newRefresh), AccessHash: digest(newAccess), TTL: h.Tokens.Refresh.TTL(rg.Offline)}
 	if reused {
 		_, _, err := db.RotateRefresh(r.Context(), rotation)
 		if err != nil {

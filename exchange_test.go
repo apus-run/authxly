@@ -23,12 +23,14 @@ func TestTokenExchangePolicyAndScopeGuard(t *testing.T) {
 
 	// Scope escalation guard: policy cannot return scope not in RequestedScopes.
 	deps := ax.Dependencies{
-		Exchange: &ax.ExchangeConfig{
-			Allow: func(context.Context, ax.TokenExchangeRequest) (ax.TokenExchangeDecision, bool, error) {
-				return ax.TokenExchangeDecision{
-					Audience: "api-b",
-					Scopes:   []string{"read", "admin"},
-				}, true, nil
+		Extensions: ax.Extensions{
+			Exchange: &ax.ExchangeConfig{
+				Allow: func(context.Context, ax.TokenExchangeRequest) (ax.TokenExchangeDecision, bool, error) {
+					return ax.TokenExchangeDecision{
+						Audience: "api-b",
+						Scopes:   []string{"read", "admin"},
+					}, true, nil
+				},
 			},
 		},
 	}
@@ -45,12 +47,14 @@ func TestTokenExchangePolicyAndScopeGuard(t *testing.T) {
 
 	// Prevent minting openid when source token lacked openid.
 	depsOpenID := ax.Dependencies{
-		Exchange: &ax.ExchangeConfig{
-			Allow: func(context.Context, ax.TokenExchangeRequest) (ax.TokenExchangeDecision, bool, error) {
-				return ax.TokenExchangeDecision{
-					Audience: "api-b",
-					Scopes:   []string{"openid"},
-				}, true, nil
+		Extensions: ax.Extensions{
+			Exchange: &ax.ExchangeConfig{
+				Allow: func(context.Context, ax.TokenExchangeRequest) (ax.TokenExchangeDecision, bool, error) {
+					return ax.TokenExchangeDecision{
+						Audience: "api-b",
+						Scopes:   []string{"openid"},
+					}, true, nil
+				},
 			},
 		},
 	}
@@ -65,10 +69,12 @@ func TestTokenExchangePolicyAndScopeGuard(t *testing.T) {
 
 	// Delegation rejected when AllowDelegation is false.
 	depsNoDel := ax.Dependencies{
-		Exchange: &ax.ExchangeConfig{
-			AllowDelegation: false,
-			Allow: func(context.Context, ax.TokenExchangeRequest) (ax.TokenExchangeDecision, bool, error) {
-				return ax.TokenExchangeDecision{Audience: "api-b", Scopes: []string{"read"}}, true, nil
+		Extensions: ax.Extensions{
+			Exchange: &ax.ExchangeConfig{
+				AllowDelegation: false,
+				Allow: func(context.Context, ax.TokenExchangeRequest) (ax.TokenExchangeDecision, bool, error) {
+					return ax.TokenExchangeDecision{Audience: "api-b", Scopes: []string{"read"}}, true, nil
+				},
 			},
 		},
 	}
@@ -83,15 +89,17 @@ func TestTokenExchangePolicyAndScopeGuard(t *testing.T) {
 
 	// Valid narrowed exchange succeeds with default TTL and defensive Act copy.
 	depsOK := ax.Dependencies{
-		Exchange: &ax.ExchangeConfig{
-			AllowDelegation: true,
-			AccessTTL:       3 * time.Minute,
-			Allow: func(context.Context, ax.TokenExchangeRequest) (ax.TokenExchangeDecision, bool, error) {
-				return ax.TokenExchangeDecision{
-					Audience: "api-b",
-					Scopes:   []string{"read"},
-					Act:      map[string]any{"sub": "svc-actor"},
-				}, true, nil
+		Extensions: ax.Extensions{
+			Exchange: &ax.ExchangeConfig{
+				AllowDelegation: true,
+				AccessTTL:       3 * time.Minute,
+				Allow: func(context.Context, ax.TokenExchangeRequest) (ax.TokenExchangeDecision, bool, error) {
+					return ax.TokenExchangeDecision{
+						Audience: "api-b",
+						Scopes:   []string{"read"},
+						Act:      map[string]any{"sub": "svc-actor"},
+					}, true, nil
+				},
 			},
 		},
 	}
@@ -113,9 +121,11 @@ func TestTokenExchangePolicyAndScopeGuard(t *testing.T) {
 	// Operational error propagates without being masked as ErrDenied.
 	boom := errors.New("policy backend down")
 	depsErr := ax.Dependencies{
-		Exchange: &ax.ExchangeConfig{
-			Allow: func(context.Context, ax.TokenExchangeRequest) (ax.TokenExchangeDecision, bool, error) {
-				return ax.TokenExchangeDecision{}, false, boom
+		Extensions: ax.Extensions{
+			Exchange: &ax.ExchangeConfig{
+				Allow: func(context.Context, ax.TokenExchangeRequest) (ax.TokenExchangeDecision, bool, error) {
+					return ax.TokenExchangeDecision{}, false, boom
+				},
 			},
 		},
 	}
@@ -198,9 +208,13 @@ func TestExchangeDecisionBounds(t *testing.T) {
 		{"duplicate", "reports", "read", []string{"read", "read"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := ax.Dependencies{Exchange: &ax.ExchangeConfig{Allow: func(context.Context, ax.TokenExchangeRequest) (ax.TokenExchangeDecision, bool, error) {
-				return ax.TokenExchangeDecision{Audience: tc.audience, Scopes: []string{tc.scope}}, true, nil
-			}}}
+			h := ax.Dependencies{
+				Extensions: ax.Extensions{
+					Exchange: &ax.ExchangeConfig{Allow: func(context.Context, ax.TokenExchangeRequest) (ax.TokenExchangeDecision, bool, error) {
+						return ax.TokenExchangeDecision{Audience: tc.audience, Scopes: []string{tc.scope}}, true, nil
+					}},
+				},
+			}
 			_, err := h.AuthorizeExchange(t.Context(), ax.TokenExchangeRequest{ClientID: "app", Subject: "alice", TargetAudience: "reports", SourceScopes: []string{"read"}, RequestedScopes: tc.requested})
 			if !errors.Is(err, ax.ErrDenied) {
 				t.Fatalf("expected denial, got %v", err)

@@ -24,14 +24,16 @@ func TestServiceOnly(t *testing.T) {
 	}}
 	deps := ax.Dependencies{
 		Store: memory.New(),
-		AllowService: func(_ context.Context, s ax.ServiceIdentity) (bool, error) {
-			return s.ClientID == "worker" && s.Audience == "orders" && slices.Equal(s.Scopes, []string{"read"}), nil
-		},
-		ResourceAuth: func(_ context.Context, id, key string) (string, error) {
-			if id == "api" && key == secret {
-				return "orders", nil
-			}
-			return "", ax.ErrDenied
+		Tokens: ax.Tokens{
+			AllowService: func(_ context.Context, s ax.ServiceIdentity) (bool, error) {
+				return s.ClientID == "worker" && s.Audience == "orders" && slices.Equal(s.Scopes, []string{"read"}), nil
+			},
+			ResourceAuth: func(_ context.Context, id, key string) (string, error) {
+				if id == "api" && key == secret {
+					return "orders", nil
+				}
+				return "", ax.ErrDenied
+			},
 		},
 	}
 	if _, err := fosite.New(cfg, deps); err == nil {
@@ -170,8 +172,17 @@ func TestServiceRequirements(t *testing.T) {
 	allow := func(context.Context, ax.ServiceIdentity) (bool, error) { return true, nil }
 	var missing *memory.Store
 	for _, deps := range []ax.Dependencies{
-		{Store: memory.New()}, {AllowService: allow, Store: missing},
-		{AllowService: allow, Store: memory.New(), Refresh: &ax.RefreshConfig{}},
+		{Store: memory.New()}, {
+			Store:  missing,
+			Tokens: ax.Tokens{AllowService: allow},
+		},
+		{
+			Store: memory.New(),
+			Tokens: ax.Tokens{
+				AllowService: allow,
+				Refresh:      &ax.RefreshConfig{},
+			},
+		},
 	} {
 		if h, err := fosite.NewService(cfg, deps); err == nil || h != nil {
 			t.Fatal("accepted incomplete or incompatible service configuration")
@@ -179,7 +190,10 @@ func TestServiceRequirements(t *testing.T) {
 	}
 	cfg.Clients[0].Public = true
 	cfg.Clients[0].Secret = ""
-	if _, err := fosite.NewService(cfg, ax.Dependencies{Store: memory.New(), AllowService: allow}); err == nil {
+	if _, err := fosite.NewService(cfg, ax.Dependencies{
+		Store:  memory.New(),
+		Tokens: ax.Tokens{AllowService: allow},
+	}); err == nil {
 		t.Fatal("accepted public client")
 	}
 }
@@ -190,11 +204,13 @@ func TestDynamicServiceClient(t *testing.T) {
 	view := ax.ClientView{ID: "batch", Revision: "v1", GrantTypes: []ax.GrantType{ax.GrantTypeClientCredentials}, Enabled: true, Scopes: []string{"read"}, Audiences: []string{"orders"}}
 	deps := ax.Dependencies{
 		Store: memory.New(),
-		AllowService: func(_ context.Context, svc ax.ServiceIdentity) (bool, error) {
-			if updateDuringPolicy {
-				view.Revision = "v2"
-			}
-			return svc.ClientID == "batch", nil
+		Tokens: ax.Tokens{
+			AllowService: func(_ context.Context, svc ax.ServiceIdentity) (bool, error) {
+				if updateDuringPolicy {
+					view.Revision = "v2"
+				}
+				return svc.ClientID == "batch", nil
+			},
 		},
 	}
 	if _, err := fosite.NewService(cfg, deps); err == nil {
@@ -272,8 +288,8 @@ func TestServiceUnknownCommit(t *testing.T) {
 	cfg := fosite.Config{Issuer: "https://op.example", Audience: "api",
 		Clients: []fosite.Client{{Secret: strings.Repeat("s", 32), Client: ax.Client{Revision: "v1", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeClientCredentials}, Audiences: []string{"api"}, ID: "worker", Scopes: []string{"read"}}}}}
 	h, err := fosite.NewService(cfg, ax.Dependencies{
-		Store:        store,
-		AllowService: func(context.Context, ax.ServiceIdentity) (bool, error) { return true, nil },
+		Store:  store,
+		Tokens: ax.Tokens{AllowService: func(context.Context, ax.ServiceIdentity) (bool, error) { return true, nil }},
 	})
 	if err != nil {
 		t.Fatal(err)

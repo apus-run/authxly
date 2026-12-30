@@ -175,8 +175,8 @@ func (c Config) redeem(w http.ResponseWriter, r *http.Request, db ax.Ledger, h D
 	oidcReq := rec.OIDC.restore(client, g)
 	oidcSess := oidcReq.Session.(*openid.DefaultSession)
 	oidcSess.IDTokenHeaders().Add("kid", kid)
-	if open && h.ClaimsSource != nil {
-		extra, err := h.CustomClaims(ctx, ax.ClaimsRequest{
+	if open && h.Claims != nil {
+		extra, err := h.ResolveClaims(ctx, ax.ClaimsRequest{
 			Subject:       access.Subject,
 			ClientID:      access.ClientID,
 			Audience:      c.Audience,
@@ -225,13 +225,13 @@ func (c Config) redeem(w http.ResponseWriter, r *http.Request, db ax.Ledger, h D
 	}
 	var ok bool
 	var refreshTok string
-	if h.Refresh != nil && slices.Contains(entry.GrantTypes, ax.GrantTypeRefreshToken) {
+	if h.Tokens.Refresh != nil && slices.Contains(entry.GrantTypes, ax.GrantTypeRefreshToken) {
 		refreshTok = random()
 		offline := slices.Contains(access.Scopes, "offline_access")
 		ok, e = db.PublishWithRefresh(ctx, ax.RefreshIssue{
 			GrantID: g.ID, SessionRef: g.SessionRef, FamilyID: ax.FamilyID(random()),
 			AccessHash: digest(res.GetAccessToken()), RefreshHash: digest(refreshTok),
-			Offline: offline, OfflineSurvivesLogout: h.Refresh.OfflineSurvivesLogout, TTL: h.Refresh.TTL(offline),
+			Offline: offline, OfflineSurvivesLogout: h.Tokens.Refresh.OfflineSurvivesLogout, TTL: h.Tokens.Refresh.TTL(offline),
 		})
 	} else {
 		ok, e = db.Publish(ctx, k, ref, digest(res.GetAccessToken()))

@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// DefaultConsentTTL is used when Dependencies.Consents is enabled and ConsentTTL is unset.
+// DefaultConsentTTL is used when Dependencies.Browser.Consents is enabled and ConsentTTL is unset.
 const DefaultConsentTTL = 30 * 24 * time.Hour
 
 // ConsentKey identifies one remembered consent scope set bound to a specific

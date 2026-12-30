@@ -114,43 +114,47 @@ func TestDependencyOutages(t *testing.T) {
 func outageProvider(t *testing.T, engine, issuer, secret string, fail func(string) bool) http.Handler {
 	t.Helper()
 	deps := ax.Dependencies{
-		Store: memory.New(),
-		Login: ax.CurrentFunc(func(*http.Request) (ax.Identity, error) {
-			if fail("login") {
-				return ax.Identity{}, unavailable
-			}
-			return ax.Identity{Subject: "alice", SessionRef: "sid", AuthTime: time.Now().UTC()}, nil
-		}),
-		Status: ax.StatusFunc(func(context.Context, string, string) (bool, error) {
-			if fail("status") {
-				return false, unavailable
-			}
-			return true, nil
-		}),
-		Policy: ax.PolicyFunc(func(context.Context, ax.Access) (bool, error) {
-			if fail("policy") {
-				return false, unavailable
-			}
-			return true, nil
-		}),
+		Store:          memory.New(),
 		ClientRegistry: outageClients{testClients(t, secret), fail},
-		ResourceAuth: func(ctx context.Context, id, pass string) (string, error) {
-			if fail("resource") {
-				return "", unavailable
-			}
-			return resource(ctx, id, pass)
-		},
-		ReadProfile: func(context.Context, string, string, []string) (ax.Profile, error) {
+		Claims: ax.ReadProfile(func(context.Context, string, string, []string) (ax.Profile, error) {
 			if fail("profile") {
 				return ax.Profile{}, unavailable
 			}
 			return ax.Profile{Name: "Alice"}, nil
+		}),
+		Browser: ax.Browser{
+			Login: ax.CurrentFunc(func(*http.Request) (ax.Identity, error) {
+				if fail("login") {
+					return ax.Identity{}, unavailable
+				}
+				return ax.Identity{Subject: "alice", SessionRef: "sid", AuthTime: time.Now().UTC()}, nil
+			}),
+			Status: ax.StatusFunc(func(context.Context, string, string) (bool, error) {
+				if fail("status") {
+					return false, unavailable
+				}
+				return true, nil
+			}),
+			Policy: ax.PolicyFunc(func(context.Context, ax.Access) (bool, error) {
+				if fail("policy") {
+					return false, unavailable
+				}
+				return true, nil
+			}),
+			UI: testUI(nil),
+			Logout: func(w http.ResponseWriter, _ *http.Request, c ax.LogoutConfirmation) {
+				_ = json.NewEncoder(w).Encode(c)
+			},
+			EndSession: func(context.Context, string) error { t.Fatal("unexpected logout"); return nil },
 		},
-		UI: testUI(nil),
-		Logout: func(w http.ResponseWriter, _ *http.Request, c ax.LogoutConfirmation) {
-			_ = json.NewEncoder(w).Encode(c)
+		Tokens: ax.Tokens{
+			ResourceAuth: func(ctx context.Context, id, pass string) (string, error) {
+				if fail("resource") {
+					return "", unavailable
+				}
+				return resource(ctx, id, pass)
+			},
 		},
-		EndSession: func(context.Context, string) error { t.Fatal("unexpected logout"); return nil },
 	}
 	if engine == "zitadel" {
 		deps.Store = faultStore{deps.Store, func(key string) bool {
@@ -160,7 +164,7 @@ func outageProvider(t *testing.T, engine, issuer, secret string, fail func(strin
 		base := s.NewStorageWithClients(s.NewUserStore(issuer), map[string]*s.Client{"web": s.WebClient("web", secret, callback)})
 		return buildZitadel(t, issuer, failingOP{base, fail}, deps)
 	}
-	deps.Consents = ax.Ledger{Store: deps.Store}.ConsentStore()
+	deps.Browser.Consents = ax.Ledger{Store: deps.Store}.ConsentStore()
 	priv, err := rsa.GenerateKey(rand.Reader, 2048)
 	check(t, err)
 	ks, err := ax.NewRotatingKeySet(ax.SigningKey{ID: "key", Algorithm: ax.AlgRS256, Signer: priv})

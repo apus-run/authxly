@@ -188,9 +188,17 @@ func shared(t *testing.T, db ax.Store) {
 	}
 }
 func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue, db ax.Store, probes *[]func() error) {
-	deps := ax.Dependencies{Store: ax.Namespace(db, name), Login: host.login, Status: host, Policy: host.policy, UI: testUI(nil)}
+	deps := ax.Dependencies{
+		Store: ax.Namespace(db, name),
+		Browser: ax.Browser{
+			Login:  host.login,
+			Status: host,
+			Policy: host.policy,
+			UI:     testUI(nil),
+		},
+	}
 	if mode == "services" || mode == "manage" {
-		deps.ResourceAuth = resource
+		deps.Tokens.ResourceAuth = resource
 	}
 	admin := ax.Ledger{Store: deps.Store}
 	if mode == "external-revision" {
@@ -209,7 +217,7 @@ func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue,
 		deps.Store = storetest.RetryOnce(deps.Store, func() error { retries.Add(1); return nil })
 	}
 	if mode == "retry" || mode == "manage" || mode == "revision" || mode == "lost-ack-consent" {
-		deps.GrantIssued = func(_ context.Context, k string, _ ax.Access) { refs <- k }
+		deps.Browser.GrantIssued = func(_ context.Context, k string, _ ax.Access) { refs <- k }
 	}
 	if mode == "manage" || mode == "revision" {
 		var err error

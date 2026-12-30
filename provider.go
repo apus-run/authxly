@@ -33,136 +33,72 @@ type Provider interface {
 	OIDCProvider
 }
 
+// Dependencies groups host services shared by the protocol adapters.
+// Zero optional fields disable the corresponding capability.
 type Dependencies struct {
-	// GrantIssued receives an internal grant reference after commit. Never expose it to the RP.
-	GrantIssued func(context.Context, string, Access)
-	UI          UI
-	// EndSession terminates the exact host session identified by sessionRef.
-	// Setting EndSession enables the RP-Initiated logout endpoint and advertises
-	// end_session_endpoint in discovery.
-	EndSession EndSession
-	// Logout renders the logout confirmation page. If nil when EndSession is set,
-	// a minimal safe confirmation form is rendered.
-	Logout  func(http.ResponseWriter, *http.Request, LogoutConfirmation)
-	Store   Store
-	Login   Current
-	Status  SessionStatus
-	Policy  Policy
-	Profile ProfileFunc
-	// ReadProfile optionally supersedes Profile to supply name, email, and email_verified
-	// claims gated strictly by grantedScopes ("profile" and "email").
-	ReadProfile ReadProfile
-	// ResourceAuth enables introspection and revocation together. Return the authenticated
-	// resource audience, ErrDenied for invalid credentials, or an operational error.
-	ResourceAuth func(ctx context.Context, id, secret string) (string, error)
-	// AllowService optionally enables machine-to-machine client_credentials token issuance.
-	// When nil, client_credentials is disabled and omitted from discovery metadata.
-	AllowService AllowService
-	// Refresh optionally enables refresh_token issuance, single-use rotation, and family
-	// revocation. When nil, refresh_token is disabled and omitted from discovery metadata.
-	Refresh *RefreshConfig
-	// Consents optionally enables remembered user consent so repeat authorization
-	// requests whose scopes are already covered by a valid, unexpired consent for
-	// the current client revision can skip re-prompting (and allow prompt=none to
-	// succeed). When nil, every authorization requires interactive consent.
-	Consents ConsentStore
-	// ConsentTTL controls how long newly approved consents are remembered when
-	// Consents is non-nil. Defaults to DefaultConsentTTL (30 days) when <= 0.
-	ConsentTTL time.Duration
-	// KeySet optionally supplies a dynamic crypto.Signer-backed signing and
-	// verification key set for zero-restart key rotation (KMS/HSM compatible).
-	KeySet KeySet
-	// ClaimsSource optionally supplies custom claims for ID Tokens and UserInfo.
-	// All 19 OIDC/OAuth2 protocol-reserved claims are automatically stripped.
-	ClaimsSource   ClaimsSource
+	Store          Store
 	ClientRegistry ClientRegistry
-	// Device optionally enables the RFC 8628 Device Authorization Grant.
-	// When nil, device endpoints and grant_type are disabled and omitted from
-	// discovery metadata.
-	Device *DeviceConfig
-	// Exchange optionally enables the RFC 8693 OAuth 2.0 Token Exchange grant.
-	// When nil, token exchange is disabled and omitted from discovery metadata.
+	Browser        Browser
+	Tokens         Tokens
+	Extensions     Extensions
+	Claims         ClaimsSource
+	KeySet         KeySet
+}
+
+// Browser configures login, consent and session termination.
+type Browser struct {
+	Login      Current
+	Status     SessionStatus
+	Policy     Policy
+	UI         UI
+	Consents   ConsentStore
+	ConsentTTL time.Duration
+	EndSession EndSession
+	Logout     func(http.ResponseWriter, *http.Request, LogoutConfirmation)
+	// GrantIssued receives an internal grant reference after commit. Never send it to an RP.
+	GrantIssued func(context.Context, string, Access)
+}
+
+// Tokens enables service accounts, resource endpoints and refresh rotation.
+type Tokens struct {
+	AllowService AllowService
+	// ResourceAuth authenticates a resource server and returns its audience.
+	// Setting it enables introspection and revocation together.
+	ResourceAuth func(ctx context.Context, id, secret string) (string, error)
+	Refresh      *RefreshConfig
+}
+
+// Extensions contains the optional Fosite protocol extensions.
+type Extensions struct {
+	Device   *DeviceConfig
 	Exchange *ExchangeConfig
-	// PAR optionally enables RFC 9126 Pushed Authorization Requests.
-	// When nil, the /par endpoint is disabled and omitted from discovery metadata.
-	PAR *PARConfig
-	// DPoP enables proof validation and replay checks at the Fosite token
-	// endpoint only. Tokens remain Bearer and are not bound to a DPoP key.
+	PAR      *PARConfig
+	JAR      *JARConfig
+	// DPoP checks token endpoint proofs only. Tokens remain Bearer.
 	DPoP *DPoPConfig
-	// JAR optionally enables RFC 9101 JWT-Secured Authorization Requests.
-	// When nil, signed request objects are rejected and omitted from discovery.
-	JAR *JARConfig
 }
 
 // ConsentDuration returns the effective TTL for newly remembered consents.
 func (h Dependencies) ConsentDuration() time.Duration {
-	if h.ConsentTTL > 0 {
-		return h.ConsentTTL
+	if h.Browser.ConsentTTL > 0 {
+		return h.Browser.ConsentTTL
 	}
 	return DefaultConsentTTL
 }
 
 func (h Dependencies) Bound(ctx context.Context, ref string, a Access) error {
-	return Check(ctx, WithSession(h.Policy, h.Status, ref), a)
+	return Check(ctx, WithSession(h.Browser.Policy, h.Browser.Status, ref), a)
 }
 
 // NotifyGrantIssued invokes GrantIssued if configured, isolating any panic
 // so an external observer failure cannot abort an already-committed grant flow.
 func (h Dependencies) NotifyGrantIssued(ctx context.Context, grantRef string, a Access) {
-	if h.GrantIssued == nil {
+	if h.Browser.GrantIssued == nil {
 		return
 	}
 	a.Scopes = append([]string(nil), a.Scopes...)
 	defer func() { _ = recover() }()
-	h.GrantIssued(ctx, grantRef, a)
-}
-
-// UserClaims resolves optional identity claims strictly filtered by grantedScopes.
-// Only "profile" releases Name, and only "email" releases Email and EmailVerified.
-func (h Dependencies) UserClaims(ctx context.Context, subject, clientID string, grantedScopes []string) (Profile, error) {
-	if err := ctx.Err(); err != nil {
-		return Profile{}, err
-	}
-	wantProfile := false
-	wantEmail := false
-	for _, s := range grantedScopes {
-		switch s {
-		case "profile":
-			wantProfile = true
-		case "email":
-			wantEmail = true
-		}
-	}
-	if !wantProfile && !wantEmail {
-		return Profile{}, nil
-	}
-	if h.ReadProfile != nil {
-		scopesCopy := append([]string(nil), grantedScopes...)
-		raw, err := h.ReadProfile(ctx, subject, clientID, scopesCopy)
-		if err != nil {
-			return Profile{}, err
-		}
-		var out Profile
-		if wantProfile {
-			out.Name = raw.Name
-		}
-		if wantEmail {
-			out.Email = raw.Email
-			if raw.EmailVerified != nil {
-				v := *raw.EmailVerified
-				out.EmailVerified = &v
-			}
-		}
-		return out, nil
-	}
-	if wantProfile && h.Profile != nil {
-		name, err := h.Profile(ctx, subject)
-		if err != nil {
-			return Profile{}, err
-		}
-		return Profile{Name: name}, nil
-	}
-	return Profile{}, nil
+	h.Browser.GrantIssued(ctx, grantRef, a)
 }
 
 func Wrap(h http.Handler, outerToInner ...Middleware) http.Handler {

@@ -90,11 +90,11 @@ func (l Ledger) familyActive(c context.Context, r Reader, rf refreshFamily, now 
 // BoundRefresh checks authorization for a refresh token or its derived access token.
 // Online tokens always verify both host session liveness and policy.
 // Offline tokens skip the browser session liveness check only when
-// Dependencies.Refresh.OfflineSurvivesLogout is explicitly enabled, while still
+// Dependencies.Tokens.Refresh.OfflineSurvivesLogout is explicitly enabled, while still
 // enforcing policy, subject/client revisions, and grant/family revocations.
 func (h Dependencies) BoundRefresh(ctx context.Context, ref string, a Access, offline bool) error {
-	if offline && h.Refresh != nil && h.Refresh.OfflineSurvivesLogout {
-		return Check(ctx, h.Policy, a)
+	if offline && h.Tokens.Refresh != nil && h.Tokens.Refresh.OfflineSurvivesLogout {
+		return Check(ctx, h.Browser.Policy, a)
 	}
 	return h.Bound(ctx, ref, a)
 }

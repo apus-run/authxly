@@ -30,8 +30,10 @@ func Example_service() {
 		}},
 	}, ax.Dependencies{
 		Store: memory.New(),
-		AllowService: func(_ context.Context, s ax.ServiceIdentity) (bool, error) {
-			return s.ClientID == "worker" && s.Audience == "orders" && slices.Equal(s.Scopes, []string{"orders.read"}), nil
+		Tokens: ax.Tokens{
+			AllowService: func(_ context.Context, s ax.ServiceIdentity) (bool, error) {
+				return s.ClientID == "worker" && s.Audience == "orders" && slices.Equal(s.Scopes, []string{"orders.read"}), nil
+			},
 		},
 	})
 	if err != nil {

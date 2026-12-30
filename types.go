@@ -128,16 +128,6 @@ func (f StatusFunc) Active(ctx context.Context, ref, sub string) (bool, error) {
 	return f(ctx, ref, sub)
 }
 
-type SessionEnder interface {
-	End(http.ResponseWriter, *http.Request, string) error
-}
-
-type SessionSource interface {
-	Current
-	SessionStatus
-	SessionEnder
-}
-
 // Access describes an authorization decision tuple.
 type Access struct {
 	// ClientRevision pins a previously checked registration when supplied.
@@ -180,9 +170,6 @@ func (f PolicyFunc) Decide(c context.Context, a Access) (Decision, error) {
 	}
 	return Decision{Scopes: scopes}, nil
 }
-
-// ProfileFunc returns the name permitted by the profile scope.
-type ProfileFunc func(context.Context, string) (string, error)
 
 // Profile holds optional OIDC identity claims released according to granted scopes.
 // Protocol-reserved claims (such as sub) are always controlled by the provider.

@@ -13,7 +13,15 @@ import (
 var _ ax.Store = (*dbstore.Store)(nil)
 
 func Mount(mux *http.ServeMux, provider galadb.Provider, c opimpl.Config, login ax.Current, status ax.SessionStatus, policy ax.Policy) error {
-	op, e := opimpl.New(c, ax.Dependencies{Store: ax.Namespace(dbstore.New(provider), c.Issuer), Login: login, Status: status, Policy: policy, UI: InteractionUI})
+	op, e := opimpl.New(c, ax.Dependencies{
+		Store: ax.Namespace(dbstore.New(provider), c.Issuer),
+		Browser: ax.Browser{
+			Login:  login,
+			Status: status,
+			Policy: policy,
+			UI:     InteractionUI,
+		},
+	})
 	if e != nil {
 		return e
 	}

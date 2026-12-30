@@ -181,9 +181,11 @@ func TestRefreshOnlineVsOfflineCentralLogout(t *testing.T) {
 
 	// Dependencies.BoundRefresh skips dead session for offlineSurvivesLogout, while still enforcing Policy.
 	deps := ax.Dependencies{
-		Status:  ax.StatusFunc(func(context.Context, string, string) (bool, error) { return false, nil }),
-		Policy:  ax.PolicyFunc(func(context.Context, ax.Access) (bool, error) { return true, nil }),
-		Refresh: &ax.RefreshConfig{OfflineSurvivesLogout: true},
+		Browser: ax.Browser{
+			Status: ax.StatusFunc(func(context.Context, string, string) (bool, error) { return false, nil }),
+			Policy: ax.PolicyFunc(func(context.Context, ax.Access) (bool, error) { return true, nil }),
+		},
+		Tokens: ax.Tokens{Refresh: &ax.RefreshConfig{OfflineSurvivesLogout: true}},
 	}
 	acc := ax.Access{Subject: "u1", ClientID: "app-a", Audience: "api", Scopes: []string{"case.read"}}
 	if err := deps.BoundRefresh(ctx, "sess1", acc, false); !errors.Is(err, ax.ErrDenied) {
@@ -192,7 +194,7 @@ func TestRefreshOnlineVsOfflineCentralLogout(t *testing.T) {
 	if err := deps.BoundRefresh(ctx, "sess1", acc, true); err != nil {
 		t.Fatalf("offline BoundRefresh with surviving config should pass: %v", err)
 	}
-	deps.Policy = ax.PolicyFunc(func(context.Context, ax.Access) (bool, error) { return false, nil })
+	deps.Browser.Policy = ax.PolicyFunc(func(context.Context, ax.Access) (bool, error) { return false, nil })
 	if err := deps.BoundRefresh(ctx, "sess1", acc, true); !errors.Is(err, ax.ErrDenied) {
 		t.Fatalf("offline BoundRefresh must still enforce Policy: %v", err)
 	}

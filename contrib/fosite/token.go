@@ -23,16 +23,16 @@ func (c Config) tokenHandler(db ax.Ledger, h Dependencies) ([]string, http.Handl
 	if !c.serviceOnly {
 		add(ax.GrantTypeAuthorizationCode, c.redeem)
 	}
-	if h.Refresh != nil {
+	if h.Tokens.Refresh != nil {
 		add(ax.GrantTypeRefreshToken, c.rotateRefresh)
 	}
-	if h.AllowService != nil {
+	if h.Tokens.AllowService != nil {
 		add(ax.GrantTypeClientCredentials, c.issueServiceToken)
 	}
-	if h.Device != nil {
+	if h.Extensions.Device != nil {
 		add(ax.GrantTypeDeviceCode, c.pollDevice)
 	}
-	if h.Exchange != nil {
+	if h.Extensions.Exchange != nil {
 		add(ax.GrantTypeTokenExchange, c.exchangeToken)
 	}
 
@@ -40,9 +40,9 @@ func (c Config) tokenHandler(db ax.Ledger, h Dependencies) ([]string, http.Handl
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Pragma", "no-cache")
 		reject := oauthErrorWriter(w)
-		if h.DPoP != nil {
+		if h.Extensions.DPoP != nil {
 			proofs := r.Header.Values("DPoP")
-			if len(proofs) > 1 || (len(proofs) == 0 && h.DPoP.RequireDPoP) {
+			if len(proofs) > 1 || (len(proofs) == 0 && h.Extensions.DPoP.RequireDPoP) {
 				reject(400, "invalid_dpop_proof")
 				return
 			}
@@ -64,12 +64,12 @@ func (c Config) tokenHandler(db ax.Ledger, h Dependencies) ([]string, http.Handl
 // Record a proof only after the grant handler has authenticated the client.
 // Header cardinality and required-proof checks are shared by tokenHandler.
 func (c Config) consumeProof(r *http.Request, db ax.Ledger, h Dependencies) error {
-	if h.DPoP == nil || len(r.Header.Values("DPoP")) == 0 {
+	if h.Extensions.DPoP == nil || len(r.Header.Values("DPoP")) == 0 {
 		return nil
 	}
 	_, err := db.ConsumeDPoP(r.Context(), ax.DPoPVerifyInput{
 		Proof: r.Header.Get("DPoP"), Method: r.Method, URI: c.Issuer + tokenPath,
-		MaxAge: h.DPoP.ProofMaxAge(), ClockSkew: h.DPoP.Skew(),
+		MaxAge: h.Extensions.DPoP.ProofMaxAge(), ClockSkew: h.Extensions.DPoP.Skew(),
 	})
 	return err
 }

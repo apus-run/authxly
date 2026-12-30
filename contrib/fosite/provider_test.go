@@ -66,7 +66,13 @@ func TestGrantRegistration(t *testing.T) {
 				t.Fatal(err)
 			}
 			registry := &changingClient{Ledger: dir, client: client}
-			h := Dependencies{ClientRegistry: registry, PAR: &ax.PARConfig{}, Device: &ax.DeviceConfig{VerificationURI: "https://id.example/device"}}
+			h := Dependencies{
+				ClientRegistry: registry,
+				Extensions: ax.Extensions{
+					PAR:    &ax.PARConfig{},
+					Device: &ax.DeviceConfig{VerificationURI: "https://id.example/device"},
+				},
+			}
 			c := Config{Issuer: "https://id.example", Audience: "api"}
 			if err := c.prepareClients(&h); err != nil {
 				t.Fatal(err)

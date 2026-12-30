@@ -214,7 +214,7 @@ func (s LogoutService) Handler() http.Handler {
 
 // A missing session is a normal logout outcome. A lookup failure is not.
 func (s LogoutService) current(r *http.Request) (ax.Identity, error) {
-	id, err := s.Host.Login.Current(r)
+	id, err := s.Host.Browser.Login.Current(r)
 	if ax.IsDenied(err) || errors.Is(err, http.ErrNoCookie) {
 		return ax.Identity{}, nil
 	}
@@ -295,8 +295,8 @@ func (s LogoutService) renderConfirm(w http.ResponseWriter, r *http.Request, db 
 		PostLogoutRedirectURI: redirectURI,
 		State:                 state,
 	}
-	if s.Host.Logout != nil {
-		s.Host.Logout(w, r, conf)
+	if s.Host.Browser.Logout != nil {
+		s.Host.Browser.Logout(w, r, conf)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -380,7 +380,7 @@ func (s LogoutService) executeConfirm(w http.ResponseWriter, r *http.Request, db
 		return
 	}
 
-	if err := s.Host.EndSession(r.Context(), st.SessionRef); err != nil {
+	if err := s.Host.Browser.EndSession(r.Context(), st.SessionRef); err != nil {
 		// Barrier f/<ref> and logout_pending/<ref> remain intact for safe retry (A18).
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(http.StatusServiceUnavailable)
