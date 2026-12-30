@@ -147,8 +147,27 @@ def run(go, env, core, stable, current):
         transfer(root, "old", "new", "retired", maintenance)
         exercise("new", "new", "live")
         exercise("old", "old", "reject-stale")
+        # Older workers would ignore RetryAt or overlook the dead-letter queue.
+        # Leave the known-good recovery source untouched during refusal tests.
+        for state in ("deferred", "dead"):
+            with closing(sqlite3.connect((root / "new.db").as_uri() + "?mode=ro", uri=True)) as src:
+                with closing(sqlite3.connect(root / f"{state}.db")) as dst:
+                    src.backup(dst)
+            exercise("new", state, state)
+            try:
+                transfer(root, state, "recovered", "new-frozen", maintenance)
+            except PendingDelivery as err:
+                if str(err) != state or (root / "recovered.db").exists():
+                    raise
+                print("BLOCKED downgrade before import:", state, flush=True)
+            else:
+                raise RuntimeError(f"downgrade accepted {state} event")
         transfer(root, "new", "recovered", "new-frozen", maintenance)
         exercise("old", "recovered", "recover")
+
+
+class PendingDelivery(RuntimeError):
+    """The previous worker cannot preserve this delivery state."""
 
 
 def transfer(root, source, target, checkpoint, maintenance):
@@ -159,6 +178,15 @@ def transfer(root, source, target, checkpoint, maintenance):
         rows = dict(src.execute("select k, v from authxly_kv"))
     if rows.get("checkpoint") != checkpoint.encode():
         raise RuntimeError("unexpected checkpoint")
+    if target == "recovered":
+        for key, value in rows.items():
+            prefix, _, index = key.rpartition("/")
+            if not index.isdecimal():
+                continue
+            if prefix == "work/dead":
+                raise PendingDelivery("dead")
+            if prefix == "work/event" and json.loads(value).get("RetryAt"):
+                raise PendingDelivery("deferred")
     keep = ("client/", "csec/", "link/", "subject/", "f/", "archive/", "receipt/", "effect/",
             "work/", "logout/", "logout_pending/", "sp/", "bcl/", "e/logout/", "dpop/", "expiry/dpop/")
     data = {k: v for k, v in rows.items() if k.startswith(keep)}

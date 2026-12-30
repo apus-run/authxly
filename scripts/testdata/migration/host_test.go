@@ -66,6 +66,27 @@ func TestCutover(t *testing.T) {
 		check(t, s.Migrate(ctx))
 	}
 	l := ax.Ledger{Store: s, Issuer: issuer}
+	// Only exercise these on disposable copies of the frozen new partition.
+	if phase == "deferred" || phase == "dead" {
+		check(t, ax.Ready(ctx, s, "new-frozen"))
+		admin, err := ax.NewAdmin(issuer, s)
+		check(t, err)
+		policy := ax.RetryPolicy{InitialDelay: time.Minute}
+		if phase == "dead" {
+			policy.MaxAttempts = 1
+		}
+		failed := errors.New("temporary consumer failure")
+		w, err := admin.Worker(ax.WorkerConfig{BatchSize: 1, Retry: policy,
+			Deliver: func(context.Context, ax.Event) error { return failed },
+		})
+		check(t, err)
+		report, err := w.RunOnce(ctx)
+		if !errors.Is(err, failed) || report.Events != 0 || report.Retried+report.Dead != 1 ||
+			(phase == "dead") != (report.Dead == 1) {
+			t.Fatalf("unexpected %s outcome: %+v %v", phase, report, err)
+		}
+		return
+	}
 	if phase == "reject-stale" {
 		if !errors.Is(ax.Ready(ctx, s, "new-frozen"), ax.ErrConflict) {
 			t.Fatal("stale partition passed readiness")

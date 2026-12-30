@@ -2,7 +2,9 @@
 
 All notable changes to `authxly` are documented in this file.
 
-## Unreleased (v0.5.0)
+## [0.5.0] - 2026-12-30
+
+- Upgrade the root and all imported Authxly modules to `v0.5.0` together. Before downgrading, resolve or separately archive deferred events and dead letters. See the [migration guide](tasks/spec-authxly-api-migration.md#v050-接入与回退).
 
 - Worker retries failed outbox events with persistent backoff and isolates dead letters. Requeue preserves the event ID. Consumers requiring strict ordering can keep Ledger.DeliverEvents.
 - Add structured endpoint, store and worker observations with a standard slog adapter.

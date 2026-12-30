@@ -2,7 +2,7 @@
 
 Authxly 是可嵌入 Go 应用的 OAuth 2.0、OpenID Connect 和 SSO 协议库。宿主提供账号、会话、授权策略和页面。根模块只使用 Go 标准库，协议引擎和持久存储按需引入。
 
-> **v0.5.0 开发分支**　此分支新增事件退避与死信、可观测性、远程签名和路径型 issuer。使用仓库 `go.work` 联调。下方安装命令对应 [v0.4.0 正式版](https://github.com/apus-run/authxly/tree/v0.4.0)，暂不能用于构建开发版示例。
+> **v0.5.0 已发布。** 请同步升级根模块和所有使用的子模块。Worker 现在允许后续事件先完成，需要严格顺序时保留 Ledger.DeliverEvents。切换 issuer 或回退旧版本前请阅读[迁移说明](tasks/spec-authxly-api-migration.md#v050-接入与回退)。
 
 Fosite 和 ZITADEL 账本适配器共用 [Interactions](interaction.go) 和[同一套宿主页](examples/hostui.go)。策略先裁剪可选范围，用户再选择批准范围。记忆同意和离线授权均需显式选择。
 
@@ -12,12 +12,12 @@ Fosite 和 ZITADEL 账本适配器共用 [Interactions](interaction.go) 和[同�
 
 ```sh
 # 保护业务 API，或只使用协议核心
-go get github.com/apus-run/authxly@v0.4.0
+go get github.com/apus-run/authxly@v0.5.0
 
 # 按需安装提供方或上游 OIDC 客户端
-go get github.com/apus-run/authxly/contrib/fosite@v0.4.0
-go get github.com/apus-run/authxly/contrib/zitadel@v0.4.0
-go get github.com/apus-run/authxly/contrib/oidcclient@v0.4.0
+go get github.com/apus-run/authxly/contrib/fosite@v0.5.0
+go get github.com/apus-run/authxly/contrib/zitadel@v0.5.0
+go get github.com/apus-run/authxly/contrib/oidcclient@v0.5.0
 ```
 
 | 业务需求 | 从这里开始 |
@@ -89,7 +89,8 @@ mux.Handle("/", h)
 ```sh
 ./verify.sh --root-only
 ./verify.sh --workspace
-python3 scripts/check_consumer.py --preview
+GOPROXY=direct python3 scripts/check_consumer.py --released
+GOPROXY=direct python3 scripts/check_consumer.py --migration
 ```
 
 - [协议规格](docs/SPEC.md)说明路由、交互、存储和恢复契约。[轻量接入决策](tasks/spec-authxly-kiss.md)记录参考项目与取舍。

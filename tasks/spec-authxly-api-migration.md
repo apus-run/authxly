@@ -1,11 +1,11 @@
 # Authxly 破坏性 API 改版与迁移方案
 
-> **正式版为 v0.4.0。** 开发分支的变化见 [v0.5.0 接入说明](#v050-开发版接入)。从 v0.3.0 升级请看[第四阶段必改项](#第四阶段必改项)。从 v0.2.0 升级还需完成[交互改造](#第三阶段必改项)。从 v0.1.x 升级时先迁移[客户端和存储](#v020-必改项)。参见[正式版本安装](../docs/RELEASE_CANDIDATE.md#53-正式版本安装验收)和[迁移回退演练](../docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)。
+> **正式版为 v0.5.0。** 从 v0.4.0 升级请先看[接入与回退](#v050-接入与回退)。从 v0.3.0 升级请看[第四阶段必改项](#第四阶段必改项)。从 v0.2.0 升级还需完成[交互改造](#第三阶段必改项)。从 v0.1.x 升级时先迁移[客户端和存储](#v020-必改项)。参见[正式版本安装](../docs/RELEASE_CANDIDATE.md#53-正式版本安装验收)和[迁移回退演练](../docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)。
 
-## v0.5.0 开发版接入
+## v0.5.0 接入与回退
 
-1. 根模块和适配器使用同一份开发源码，编译时启用仓库 go.work。新接口见[开发验证](../docs/RELEASE_CANDIDATE.md#v050-开发验证)。v0.4.0 的公开模块清单不包含新增接口。
-2. 对事件投递选择调度方式。Worker 会把失败事件移至队尾，允许后来的事件先完成。业务依赖严格顺序时使用 Ledger.DeliverEvents。禁止两个调度器混用同一队列。切换或回退前冻结工作，核对 work/event/、work/dead/、回执和未过期租约，死信须先处理或单独封存。旧代码不识别延期字段和死信。
+1. 按[旧宿主升级顺序](#旧宿主升级顺序)将根模块和已使用的子模块一起升级到 v0.5.0。v0.4.0 的示例宿主可沿用分组配置。新能力见[版本验收](../docs/RELEASE_CANDIDATE.md#v050-功能验收)。
+2. 对事件投递选择调度方式。Worker 会把失败事件移至队尾，允许后来的事件先完成。业务依赖严格顺序时使用 Ledger.DeliverEvents。禁止两个调度器混用同一队列。切换或回退前冻结工作，核对 work/event/、work/dead/、回执和未过期租约，死信须先处理或单独封存。旧代码不识别延期字段和死信。演练脚本会在写入回退分区前检查这两种状态并拒绝导入。生产迁移工具需要对实际存储执行等价核对。
 3. 启用远程签名时先发布验证公钥，再切换活跃密钥。ZITADEL 账本模式配置 Dependencies.KeySet 后接管签名与 JWKS。保留旧验证公钥，按[签名约定](../docs/SPEC.md#71-接入-kms)验证故障恢复。
 4. 增加路径会改变 issuer 标识。为新 issuer 使用新命名空间，逐个更新 RP 发现地址、资源端配置、表单 action、上游账号绑定和路由。不能把相同主机名视作同一租户，也不能将旧凭据直接搬入新分区。
 5. 使用 Observer 时，HTTP、Admin 与本地目录必须复用同一份包装后的存储。日志和指标回调保持短小，避免把业务数据写入标签。
@@ -153,7 +153,7 @@ type Store interface {
 
 ```sh
 export GOWORK=off
-version=v0.4.0
+version=v0.5.0
 base=github.com/apus-run/authxly
 go get "$base@$version" "$base/storage/db@$version" "$base/storage/rdb@$version" \
   "$base/contrib/authnly@$version" "$base/contrib/authzly@$version" \
@@ -236,7 +236,7 @@ go test -mod=readonly -race ./...
 
 ### 演练结果与复跑
 
-在 v0.4.0 源码中执行 `GOPROXY=direct python3 scripts/check_consumer.py --migration`。脚本按 Go 实际选择的模块版本验证三条路径，在关闭工作区且无本地替换的情况下分别构建维护版、v0.2.0、v0.3.0 和 v0.4.0 宿主，交接前检查退出待办，恢复后核对完成事件与业务效果均为一次。结果、依赖条件和边界见[验收记录 §5.5](../docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)。演练仅操作临时测试数据。生产环境必须单独确认数据清单、密钥、检查点和切流授权。
+在 v0.5.0 源码中执行 `GOPROXY=direct python3 scripts/check_consumer.py --migration`。脚本按 Go 实际选择的模块版本验证四条路径，在关闭工作区且无本地替换的情况下分别构建维护版、v0.2.0、v0.3.0、v0.4.0 和 v0.5.0 宿主，交接前检查退出待办，恢复后核对完成事件与业务效果均为一次。结果、依赖条件和边界见[验收记录 §5.5](../docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)。演练仅操作临时测试数据。生产环境必须单独确认数据清单、密钥、检查点和切流授权。
 
 ### 模块发布顺序
 
