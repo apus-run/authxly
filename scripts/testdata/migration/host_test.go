@@ -147,7 +147,7 @@ func loadState(t *testing.T, l ax.Ledger, phase string) (handoff, string) {
 		key, err := rsa.GenerateKey(rand.Reader, 2048)
 		check(t, err)
 		state.SigningKey = x509.MarshalPKCS1PrivateKey(key)
-		web, err := l.SaveClient(ctx, ax.ClientView{ID: "web", Enabled: true, RedirectURIs: []string{callback}, Scopes: []string{"read"}, Audiences: []string{"api"}})
+		web, err := l.SaveClient(ctx, registration())
 		check(t, err)
 		state.Revision = web.Revision
 		hash, err := ax.HashClientSecret(state.Secret)
@@ -254,7 +254,7 @@ func (h *host) issue(t *testing.T) credentials {
 	var c credentials
 	c.Verifier = oauth2.GenerateVerifier()
 	q := url.Values{
-		"client_id": {"web"}, "redirect_uri": {callback}, "scope": {"read"},
+		"client_id": {"web"}, "redirect_uri": {callback}, "scope": {"read write"},
 		"response_type": {"code"}, "state": {rand.Text()}, "code_challenge_method": {"S256"},
 		"code_challenge": {oauth2.S256ChallengeFromVerifier(c.Verifier)},
 	}
@@ -273,11 +273,22 @@ func (h *host) issue(t *testing.T) credentials {
 			w = httptest.NewRecorder()
 			h.ServeHTTP(w, r)
 		}
-		var prompt struct{ ID, CSRF string }
+		var prompt struct {
+			ID, CSRF string
+			Scopes   []string
+		}
 		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &prompt) != nil || prompt.ID == "" {
 			t.Fatalf("authorize %d", w.Code)
 		}
+		if strings.Join(prompt.Scopes, " ") != "read write" {
+			t.Fatal("unexpected scopes on consent page")
+		}
 		form := url.Values{"id": {prompt.ID}, "csrf": {prompt.CSRF}}
+		// Only the new UI accepts a partial selection.
+		if approvedScope == "read" {
+			form.Set("decision", "approve")
+			form.Set("scope", "read")
+		}
 		r := httptest.NewRequest("POST", issuer+"/approve", strings.NewReader(form.Encode()))
 		r.Header.Set("Origin", issuer)
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -307,11 +318,19 @@ func (h *host) issue(t *testing.T) credentials {
 
 func (h *host) active(t *testing.T, c credentials, want bool) {
 	t.Helper()
-	for _, raw := range []string{c.Access, c.Refresh, c.Machine} {
-		var info struct{ Active *bool }
-		h.post(t, "/introspect", url.Values{"token": {raw}}, 200, &info)
+	for _, token := range []struct{ raw, scope string }{
+		{c.Access, approvedScope}, {c.Refresh, approvedScope}, {c.Machine, "read"},
+	} {
+		var info struct {
+			Active *bool
+			Scope  string
+		}
+		h.post(t, "/introspect", url.Values{"token": {token.raw}}, 200, &info)
 		if info.Active == nil || *info.Active != want {
 			t.Fatalf("unexpected token state, want active=%v", want)
+		}
+		if want && info.Scope != token.scope {
+			t.Fatalf("introspected scope %q, want %q", info.Scope, token.scope)
 		}
 	}
 }

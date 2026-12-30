@@ -1,12 +1,15 @@
 package authxly_test
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/browser"
 )
 
 func TestInteractionBinding(t *testing.T) {
@@ -37,5 +40,81 @@ func TestInteractionBinding(t *testing.T) {
 	ax.Redirect{}.ServeHTTP(w, httptest.NewRequest(http.MethodGet, page, nil))
 	if w.Code != http.StatusForbidden || w.Header().Get("Location") != "" {
 		t.Fatal("empty redirect delivered")
+	}
+}
+
+type formActions struct {
+	action string
+	choice ax.GrantDecision
+}
+
+func (a *formActions) Get(ax.Binding) (ax.Prompt, error) {
+	a.action = "get"
+	return ax.Prompt{ID: "one"}, nil
+}
+func (a *formActions) Resume(ax.Binding) (ax.Redirect, error) {
+	a.action = "resume"
+	return browser.To("/next"), nil
+}
+func (a *formActions) Deny(ax.Binding) (ax.Redirect, error) {
+	a.action = "deny"
+	return ax.Redirect{}, errors.Join(ax.ErrDenied, ax.ErrCommitUnknown)
+}
+func (a *formActions) Approve(_ ax.Binding, d ax.GrantDecision) (ax.Redirect, error) {
+	a.action, a.choice = "approve", d
+	return browser.To("/next"), nil
+}
+
+func TestFormUI(t *testing.T) {
+	if ax.FormUI("/choose", nil) != nil {
+		t.Fatal("missing renderer enabled UI")
+	}
+	for _, tc := range []struct {
+		form, action string
+		status       int
+	}{
+		{"", "get", 200},
+		{"decision=resume", "resume", 303},
+		{"decision=deny", "deny", 503},
+		{"decision=approve&scope=read&offline=yes&remember=yes", "approve", 303},
+		{"scope=read", "", 403},
+		{"decision=unknown", "", 403},
+		{"decision=approve&decision=deny", "", 403},
+		{"decision=approve&scope=offline_access", "", 403},
+		{"decision=approve&offline=no", "", 403},
+		{"decision=approve&remember=yes&remember=yes", "", 403},
+	} {
+		t.Run(tc.form, func(t *testing.T) {
+			a := new(formActions)
+			path, h := ax.FormUI("/choose", func(w http.ResponseWriter, r *http.Request, p ax.Prompt) {
+				if r.Method != "GET" || p.ID != "one" {
+					t.Fatal("unexpected prompt")
+				}
+				_, _ = w.Write([]byte(p.ID))
+			})(a)
+			if path != "/choose" {
+				t.Fatal(path)
+			}
+			r := httptest.NewRequest("GET", path+"?id=one", nil)
+			if tc.form != "" {
+				r = httptest.NewRequest("POST", path, strings.NewReader("id=one&csrf=proof&"+tc.form))
+				r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				r.Header.Set("Origin", "https://id.example")
+			}
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != tc.status || a.action != tc.action {
+				t.Fatalf("HTTP %d action %q", w.Code, a.action)
+			}
+			if (w.Header().Get("Location") == "/next") != (tc.status == 303) || (tc.status >= 400 && w.Body.Len() != 0) {
+				t.Fatal("unexpected response")
+			}
+			if tc.action == "get" && w.Body.String() != "one" {
+				t.Fatal("missing prompt")
+			}
+			if tc.action == "approve" && (!a.choice.Offline || !a.choice.Remember || !slices.Equal(a.choice.Scopes, []string{"read", "offline_access"})) {
+				t.Fatalf("choice %+v", a.choice)
+			}
+		})
 	}
 }

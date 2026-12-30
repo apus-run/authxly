@@ -1,7 +1,6 @@
 package authxly
 
 import (
-	"context"
 	"mime"
 	"net/http"
 	"net/url"
@@ -11,16 +10,16 @@ import (
 	"github.com/apus-run/authxly/internal/browser"
 )
 
-type InteractionID string
-
 // UI is called once at assembly. Return a local path and its GET/POST handler.
 type UI func(Interactions) (string, http.Handler)
 
+// Interactions uses the request context and interaction ID captured by Bind.
+// Use Get on GET and one of Resume, Approve or Deny on POST.
 type Interactions interface {
-	Get(context.Context, InteractionID, Binding) (Prompt, error)
-	Resume(context.Context, InteractionID, Binding) (Redirect, error)
-	Approve(context.Context, InteractionID, Binding, GrantDecision) (Redirect, error)
-	Deny(context.Context, InteractionID, Binding) (Redirect, error)
+	Get(Binding) (Prompt, error)
+	Resume(Binding) (Redirect, error)
+	Approve(Binding, GrantDecision) (Redirect, error)
+	Deny(Binding) (Redirect, error)
 }
 
 type PromptKind string
@@ -90,4 +89,75 @@ func Bind(r *http.Request) (Binding, error) {
 		return Binding{}, ErrDenied
 	}
 	return browser.Bind(r, r.Form.Get("id"), r.Form.Get("csrf")), nil
+}
+
+// FormUI serves a standard interaction form at path. The host renders the GET
+// prompt, including hidden id and csrf fields. POST decision is resume, deny or
+// approve. Approval uses repeated scope fields and optional remember=yes and
+// offline=yes checkboxes. Only the separate offline checkbox adds offline_access.
+// For a custom form protocol, implement UI directly.
+func FormUI(path string, render func(http.ResponseWriter, *http.Request, Prompt)) UI {
+	if render == nil {
+		return nil
+	}
+	return func(ui Interactions) (string, http.Handler) {
+		return path, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			b, err := Bind(r)
+			if err != nil {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			if r.Method == http.MethodGet {
+				p, err := ui.Get(b)
+				if err != nil {
+					interactionError(w, err)
+					return
+				}
+				render(w, r, p)
+				return
+			}
+			next, err := submitInteraction(ui, b, r.PostForm)
+			if err != nil {
+				interactionError(w, err)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+func interactionError(w http.ResponseWriter, err error) {
+	if IsDenied(err) {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	w.WriteHeader(http.StatusServiceUnavailable)
+}
+
+func submitInteraction(ui Interactions, b Binding, form url.Values) (Redirect, error) {
+	if len(form["decision"]) != 1 {
+		return Redirect{}, ErrDenied
+	}
+	switch form.Get("decision") {
+	case "resume":
+		return ui.Resume(b)
+	case "deny":
+		return ui.Deny(b)
+	case "approve":
+		for _, key := range []string{"remember", "offline"} {
+			if form.Has(key) && (len(form[key]) != 1 || form.Get(key) != "yes") {
+				return Redirect{}, ErrDenied
+			}
+		}
+		d := GrantDecision{Scopes: slices.Clone(form["scope"]), Remember: form.Has("remember"), Offline: form.Has("offline")}
+		if slices.Contains(d.Scopes, "offline_access") {
+			return Redirect{}, ErrDenied
+		}
+		if d.Offline {
+			d.Scopes = append(d.Scopes, "offline_access")
+		}
+		return ui.Approve(b, d)
+	default:
+		return Redirect{}, ErrDenied
+	}
 }

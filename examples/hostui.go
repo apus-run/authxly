@@ -70,52 +70,9 @@ func setSafeHTMLHeaders(w http.ResponseWriter) {
 
 // InteractionUI is shared by both providers. The host authenticates at /login
 // with its own CSRF protection and returns to /interaction?id=… after login.
-func InteractionUI(ui ax.Interactions) (string, http.Handler) {
-	return "/interaction", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		setSafeHTMLHeaders(w)
-		b, err := ax.Bind(r)
-		if err != nil {
-			w.WriteHeader(403)
-			return
-		}
-		id := ax.InteractionID(r.Form.Get("id"))
-		var next ax.Redirect
-		if r.Method == "GET" {
-			var p ax.Prompt
-			p, err = ui.Get(r.Context(), id, b)
-			if err == nil {
-				renderPrompt(w, p)
-				return
-			}
-		} else if len(r.PostForm["decision"]) == 1 {
-			switch r.PostForm.Get("decision") {
-			case "resume":
-				next, err = ui.Resume(r.Context(), id, b)
-			case "deny":
-				next, err = ui.Deny(r.Context(), id, b)
-			case "approve":
-				d := ax.GrantDecision{Scopes: r.PostForm["scope"], Offline: r.PostForm.Get("offline") == "yes"}
-				if d.Offline {
-					d.Scopes = append(d.Scopes, "offline_access")
-				}
-				next, err = ui.Approve(r.Context(), id, b, d)
-			default:
-				err = ax.ErrDenied
-			}
-		} else {
-			err = ax.ErrDenied
-		}
-		if err != nil {
-			if ax.IsDenied(err) {
-				w.WriteHeader(403)
-			} else {
-				w.WriteHeader(503)
-			}
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
-}
+var InteractionUI = ax.FormUI("/interaction", func(w http.ResponseWriter, _ *http.Request, p ax.Prompt) {
+	renderPrompt(w, p)
+})
 
 func renderPrompt(w http.ResponseWriter, p ax.Prompt) {
 	setSafeHTMLHeaders(w)

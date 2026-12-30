@@ -2,9 +2,9 @@
 
 Authxly 是可嵌入 Go 应用的 OAuth 2.0、OpenID Connect 和 SSO 协议库。宿主提供账号、会话、授权策略和页面。根模块只使用 Go 标准库，协议引擎和持久存储按需引入。
 
-> **v0.2.0 是破坏性升级。** 根模块和所用子模块请同步升级。从维护版迁移时须[切换存储分区并重新授权](docs/SPEC.md#62-第一阶段迁移边界)。ZITADEL 接入 Authxly 账本时，发现文档只声明授权码、Basic 客户端认证和实际启用的可选端点。
+> **v0.3.0 是破坏性升级。** 请同步升级根模块和所用子模块。v0.2.0 宿主按[交互迁移表](tasks/spec-authxly-api-migration.md#第三阶段必改项)更新页面和策略。v0.1.x 宿主还须[切换存储分区并重新授权](docs/SPEC.md#62-第一阶段迁移边界)。
 
-**开发分支**　Fosite 和 ZITADEL 账本适配器共用 [Interactions](interaction.go) 和[同一套宿主页](examples/hostui.go)，支持策略裁剪和用户部分授权。见[迁移说明](tasks/spec-authxly-api-migration.md#第三阶段必改项)。这些接口尚未发布，下方安装命令对应 [v0.2.0 的代码和示例](https://github.com/apus-run/authxly/tree/v0.2.0)。
+Fosite 和 ZITADEL 账本适配器共用 [Interactions](interaction.go) 和[同一套宿主页](examples/hostui.go)。策略先裁剪可选范围，用户再选择批准范围。记忆同意和离线授权均需显式选择。
 
 ## 安装与能力范围
 
@@ -12,12 +12,12 @@ Authxly 是可嵌入 Go 应用的 OAuth 2.0、OpenID Connect 和 SSO 协议库�
 
 ```sh
 # 保护业务 API，或只使用协议核心
-go get github.com/apus-run/authxly@v0.2.0
+go get github.com/apus-run/authxly@v0.3.0
 
 # 按需安装提供方或上游 OIDC 客户端
-go get github.com/apus-run/authxly/contrib/fosite@v0.2.0
-go get github.com/apus-run/authxly/contrib/zitadel@v0.2.0
-go get github.com/apus-run/authxly/contrib/oidcclient@v0.2.0
+go get github.com/apus-run/authxly/contrib/fosite@v0.3.0
+go get github.com/apus-run/authxly/contrib/zitadel@v0.3.0
+go get github.com/apus-run/authxly/contrib/oidcclient@v0.3.0
 ```
 
 | 业务需求 | 从这里开始 |
@@ -28,11 +28,15 @@ go get github.com/apus-run/authxly/contrib/oidcclient@v0.2.0
 | 用户授权、SSO 或混合授权 | [`fosite.New`](examples/mount.go) 装配提供方，登录、同意和退出页面见[宿主示例](examples/hostui.go) |
 | 复用已有 ZITADEL OP | [`zitadel.New`](contrib/zitadel/provider.go) 保留原生路由。接入 Authxly 授权状态时，按[装配顺序](docs/SPEC.md#22-zitadel)接入存储和浏览器绑定 |
 
-迁移时按[旧入口替换表](tasks/spec-authxly-api-migration.md#6-旧入口替换表)更新客户端登记和存储实现。请勿在同一宿主混用 `v0.1.x` 和 `v0.2.0` 模块。设备批准使用 `(*fosite.Provider).ApproveDevice`。
+迁移时按[旧入口替换表](tasks/spec-authxly-api-migration.md#6-旧入口替换表)更新客户端登记和存储实现。请勿混用不同次版本的模块。设备批准使用 `(*fosite.Provider).ApproveDevice`。
 
 启用退出时，登录查询故障返回 503，原确认仍可使用。若 `EndSession` 失败，改由宿主[重试结束会话](docs/SPEC.md#9-撤权与退出)。
 
 两个引擎的可选能力不同，选型时请查看[能力矩阵](docs/RELEASE_CANDIDATE.md#2-提供方能力矩阵)。Fosite 的 DPoP 开关只校验令牌请求的证明并防重放。访问令牌仍为 Bearer，未绑定证明密钥。
+
+## 接入登录与同意页面
+
+两个提供方都可以使用 `deps.UI = ax.FormUI("/interaction", render)`。宿主[渲染登录和同意页面](examples/hostui.go)，库处理浏览器绑定、表单提交和跳转。使用自己的表单协议时，按[自定义交互说明](docs/SPEC.md#42-浏览器授权)直接调用 `Interactions`。
 
 ## 运行机器授权示例
 

@@ -24,11 +24,10 @@ func testUI(render func(http.ResponseWriter, *http.Request, ax.Prompt)) ax.UI {
 			b, err := ax.Bind(r)
 			var next ax.Redirect
 			if err == nil {
-				id := ax.InteractionID(r.Form.Get("id"))
 				switch {
 				case r.Method == "GET":
 					var prompt ax.Prompt
-					prompt, err = ui.Get(r.Context(), id, b)
+					prompt, err = ui.Get(b)
 					if err == nil {
 						if render != nil {
 							render(w, r, prompt)
@@ -38,11 +37,11 @@ func testUI(render func(http.ResponseWriter, *http.Request, ax.Prompt)) ax.UI {
 						return
 					}
 				case r.PostForm.Get("action") == "resume":
-					next, err = ui.Resume(r.Context(), id, b)
+					next, err = ui.Resume(b)
 				case r.PostForm.Get("decision") == "deny":
-					next, err = ui.Deny(r.Context(), id, b)
+					next, err = ui.Deny(b)
 				default:
-					next, err = ui.Approve(r.Context(), id, b, ax.GrantDecision{Scopes: r.PostForm["scope"], Remember: r.PostForm.Get("remember") == "true", Offline: r.PostForm.Get("offline_access") == "approve"})
+					next, err = ui.Approve(b, ax.GrantDecision{Scopes: r.PostForm["scope"], Remember: r.PostForm.Get("remember") == "true", Offline: r.PostForm.Get("offline_access") == "approve"})
 				}
 			}
 			if err != nil {
@@ -71,7 +70,10 @@ func TestPartialConsent(t *testing.T) {
 			origin := issuer
 			store := memory.New()
 			at := time.Now().UTC().Add(-time.Minute)
-			deps := ax.Dependencies{Store: store, Consents: ax.Ledger{Store: store}.ConsentStore(), ClientRegistry: reg, UI: testUI(nil), ResourceAuth: resource,
+			deps := ax.Dependencies{Store: store, Consents: ax.Ledger{Store: store}.ConsentStore(), ClientRegistry: reg, ResourceAuth: resource,
+				UI: ax.FormUI("/choose", func(w http.ResponseWriter, _ *http.Request, p ax.Prompt) {
+					_ = json.NewEncoder(w).Encode(p)
+				}),
 				Login: ax.CurrentFunc(func(*http.Request) (ax.Identity, error) {
 					return ax.Identity{Subject: "alice", SessionRef: "session", AuthTime: at, ACR: "level2", AMR: []string{"pwd", "otp"}}, nil
 				}),
@@ -140,7 +142,7 @@ func TestPartialConsent(t *testing.T) {
 				t.Fatalf("prompt scopes %v", p.Scopes)
 			}
 			post := func(selected ...string) *httptest.ResponseRecorder {
-				return call(issuer+"/choose", url.Values{"id": {p.ID}, "csrf": {p.CSRF}, "scope": selected, "remember": {"true"}}, "")
+				return call(issuer+"/choose", url.Values{"id": {p.ID}, "csrf": {p.CSRF}, "scope": selected, "remember": {"yes"}, "decision": {"approve"}}, "")
 			}
 			for _, invalid := range [][]string{nil, {"profile"}, {"openid", "openid"}, {"openid", "email"}} {
 				if w := post(invalid...); w.Code != 403 || w.Header().Get("Location") != "" || issued != nil {

@@ -1,7 +1,7 @@
 filippo.io/edwards25519 v1.2.0 h1:crnVqOiS4jqYleHd9vaKZ+HKtHfllngJIiOpNpoJsjo=
 filippo.io/edwards25519 v1.2.0/go.mod h1:xzAOLCNug/yB62zG1bQ8uziwrIqIuxhctzJT18Q77mc=
-github.com/apus-run/authxly v0.2.0 h1:kGNlxBQek1t0yAQxkQgFhuo+cWxcxeoKjr3gIB+R8dU=
-github.com/apus-run/authxly v0.2.0/go.mod h1:2ULcSkfiBGq8DYd5IW0Jjo1/PWBidQT+9mAl9C2c3KE=
+github.com/apus-run/authxly v0.3.0 h1:zPFyiNAF29BUugXWE89Ih0Dk9zBWIfl+B1shYv9cSCg=
+github.com/apus-run/authxly v0.3.0/go.mod h1:2ULcSkfiBGq8DYd5IW0Jjo1/PWBidQT+9mAl9C2c3KE=
 github.com/apus-run/gala/components/db v0.21.3 h1:MuzZva0XMUGvlQ8a0iXUcvjMla0viWq3ZWvXN9ecaYY=
 github.com/apus-run/gala/components/db v0.21.3/go.mod h1:EXVfQZ8KET3aip2t98v1nA4afi4WYwqTzTcUsgoRcrI=
 github.com/apus-run/gala/components/db/page v0.18.1 h1:DwvOztesusDABGLQ5Awio714KgOjNU56LRZPajcm7Kg=

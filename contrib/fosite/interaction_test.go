@@ -52,9 +52,8 @@ func flowUI(ui ax.Interactions) (string, http.Handler) {
 			w.WriteHeader(403)
 			return
 		}
-		id := ax.InteractionID(r.Form.Get("id"))
 		if r.Method == "GET" {
-			p, err := ui.Get(r.Context(), id, b)
+			p, err := ui.Get(b)
 			if err != nil {
 				w.WriteHeader(403)
 				return
@@ -62,7 +61,7 @@ func flowUI(ui ax.Interactions) (string, http.Handler) {
 			_ = json.NewEncoder(w).Encode(p)
 			return
 		}
-		dest, err := ui.Approve(r.Context(), id, b, ax.GrantDecision{Scopes: r.PostForm["scope"]})
+		dest, err := ui.Approve(b, ax.GrantDecision{Scopes: r.PostForm["scope"]})
 		if err != nil {
 			if ax.IsDenied(err) {
 				w.WriteHeader(403)

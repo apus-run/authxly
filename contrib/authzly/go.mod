@@ -3,7 +3,7 @@ module github.com/apus-run/authxly/contrib/authzly
 go 1.27.5
 
 require (
-	github.com/apus-run/authxly v0.2.0
+	github.com/apus-run/authxly v0.3.0
 	github.com/apus-run/authzly v1.0.0
 )
 

@@ -81,20 +81,26 @@ func consentProof(proof, subject string) string { return Digest(proof + ":" + su
 
 func csrf(id, proof string) string { return Digest("csrf:" + id + ":" + proof) }
 
-func (f *Flow) bound(ctx context.Context, id ax.InteractionID, b ax.Binding, method string) (*http.Request, string, error) {
-	r, token := browser.Request(b, string(id))
-	if r == nil || r.Method != method || f.Issuer(ctx) == "" {
-		return nil, "", ax.ErrDenied
+type boundRequest struct {
+	*http.Request
+	id, proof string
+}
+
+func (f *Flow) bound(b ax.Binding, method string) (boundRequest, error) {
+	r, id, token := browser.Request(b)
+	if r == nil || id == "" || r.Method != method || f.Issuer(r.Context()) == "" {
+		return boundRequest{}, ax.ErrDenied
 	}
 	cookie, ok := ReadBrowserCookie(r)
 	if !ok {
-		return nil, "", ax.ErrDenied
+		return boundRequest{}, ax.ErrDenied
 	}
+	ctx := r.Context()
 	proof := f.proof(ctx, cookie)
-	if method == "POST" && (r.Header.Get("Origin") != f.Issuer(ctx) || subtle.ConstantTimeCompare([]byte(token), []byte(csrf(string(id), proof))) != 1) {
-		return nil, "", ax.ErrDenied
+	if method == "POST" && (r.Header.Get("Origin") != f.Issuer(ctx) || subtle.ConstantTimeCompare([]byte(token), []byte(csrf(id, proof))) != 1) {
+		return boundRequest{}, ax.ErrDenied
 	}
-	return r.WithContext(ctx), proof, ctx.Err()
+	return boundRequest{r, id, proof}, ctx.Err()
 }
 
 func (f *Flow) current(r *http.Request) (ax.Identity, error) {
@@ -195,16 +201,17 @@ func (f *Flow) offer(ctx context.Context, cl ax.Client, q url.Values, at time.Ti
 	return id, f.path + "?id=" + id, nil
 }
 
-func (f *Flow) Get(ctx context.Context, id ax.InteractionID, b ax.Binding) (ax.Prompt, error) {
-	r, proof, err := f.bound(ctx, id, b, "GET")
+func (f *Flow) Get(b ax.Binding) (ax.Prompt, error) {
+	r, err := f.bound(b, "GET")
 	if err != nil {
 		return ax.Prompt{}, err
 	}
-	st, found, err := f.Ledger(ctx).PeekLogin(ctx, Digest(string(id)), proof)
+	ctx := r.Context()
+	st, found, err := f.Ledger(ctx).PeekLogin(ctx, Digest(r.id), r.proof)
 	if err != nil {
 		return ax.Prompt{}, err
 	}
-	p := ax.Prompt{ID: string(id), CSRF: csrf(string(id), proof)}
+	p := ax.Prompt{ID: r.id, CSRF: csrf(r.id, r.proof)}
 	if found {
 		p.Kind = ax.PromptLogin
 		if st.Force || st.MaxAge != nil {
@@ -214,13 +221,13 @@ func (f *Flow) Get(ctx context.Context, id ax.InteractionID, b ax.Binding) (ax.P
 		return p, nil
 	}
 	if f.Callback != nil {
-		if _, err := ax.Get(ctx, f.Host.Store, "confirmed/"+Digest(string(id))); err == nil {
+		if _, err := ax.Get(ctx, f.Host.Store, "confirmed/"+Digest(r.id)); err == nil {
 			return ax.Prompt{}, ax.ErrDenied
 		} else if !errors.Is(err, ax.ErrNotFound) {
 			return ax.Prompt{}, err
 		}
 	}
-	a, err := f.pending(r, string(id), proof)
+	a, err := f.pending(r)
 	if err != nil {
 		return ax.Prompt{}, err
 	}
@@ -228,24 +235,25 @@ func (f *Flow) Get(ctx context.Context, id ax.InteractionID, b ax.Binding) (ax.P
 	return p, nil
 }
 
-func (f *Flow) Resume(ctx context.Context, id ax.InteractionID, b ax.Binding) (ax.Redirect, error) {
-	r, proof, err := f.bound(ctx, id, b, "POST")
+func (f *Flow) Resume(b ax.Binding) (ax.Redirect, error) {
+	r, err := f.bound(b, "POST")
 	if err != nil {
 		return ax.Redirect{}, err
 	}
-	key := Digest(string(id))
-	st, found, err := f.Ledger(ctx).PeekLogin(ctx, key, proof)
+	ctx := r.Context()
+	key := Digest(r.id)
+	st, found, err := f.Ledger(ctx).PeekLogin(ctx, key, r.proof)
 	if err != nil {
 		return ax.Redirect{}, err
 	}
 	if !found {
 		return ax.Redirect{}, ax.ErrDenied
 	}
-	i, err := f.current(r)
+	i, err := f.current(r.Request)
 	if err != nil {
 		return ax.Redirect{}, err
 	}
-	if !i.SatisfiesAuth(string(id), st.Force, st.MaxAge, time.Now()) {
+	if !i.SatisfiesAuth(r.id, st.Force, st.MaxAge, time.Now()) {
 		return ax.Redirect{}, ax.ErrDenied
 	}
 	q, err := url.ParseQuery(st.Query)
@@ -259,7 +267,7 @@ func (f *Flow) Resume(ctx context.Context, id ax.InteractionID, b ax.Binding) (a
 	if cl.Revision != st.ClientRevision {
 		return ax.Redirect{}, ax.ErrDenied
 	}
-	_, dest, err := f.offer(ctx, cl, q, st.At, i, key, proof)
+	_, dest, err := f.offer(ctx, cl, q, st.At, i, key, r.proof)
 	if err != nil {
 		return ax.Redirect{}, err
 	}
@@ -277,14 +285,14 @@ func (f *Flow) client(ctx context.Context, q url.Values) (ax.Client, error) {
 	return cl, nil
 }
 
-func (f *Flow) pending(r *http.Request, id, proof string) (Approval, error) {
+func (f *Flow) pending(r boundRequest) (Approval, error) {
 	ctx := r.Context()
-	i, err := f.current(r)
+	i, err := f.current(r.Request)
 	if err != nil {
 		return Approval{}, err
 	}
-	key := Digest(id)
-	raw, at, err := f.Ledger(ctx).Pending(ctx, key, i.SessionRef, consentProof(proof, i.Subject))
+	key := Digest(r.id)
+	raw, at, err := f.Ledger(ctx).Pending(ctx, key, i.SessionRef, consentProof(r.proof, i.Subject))
 	if err != nil {
 		return Approval{}, err
 	}
@@ -300,7 +308,7 @@ func (f *Flow) pending(r *http.Request, id, proof string) (Approval, error) {
 	if err := f.Host.Bound(ctx, i.SessionRef, a); err != nil {
 		return Approval{}, err
 	}
-	return Approval{ID: id, Query: q, At: at, Client: cl, Identity: i, Access: a}, nil
+	return Approval{ID: r.id, Query: q, At: at, Client: cl, Identity: i, Access: a}, nil
 }
 
 func (f *Flow) selectScopes(ctx context.Context, a *Approval, d ax.GrantDecision) error {
@@ -315,12 +323,13 @@ func (f *Flow) selectScopes(ctx context.Context, a *Approval, d ax.GrantDecision
 	return f.Host.Bound(ctx, a.Identity.SessionRef, a.Access)
 }
 
-func (f *Flow) Approve(ctx context.Context, id ax.InteractionID, b ax.Binding, d ax.GrantDecision) (ax.Redirect, error) {
-	r, proof, err := f.bound(ctx, id, b, "POST")
+func (f *Flow) Approve(b ax.Binding, d ax.GrantDecision) (ax.Redirect, error) {
+	r, err := f.bound(b, "POST")
 	if err != nil {
 		return ax.Redirect{}, err
 	}
-	a, err := f.pending(r, string(id), proof)
+	ctx := r.Context()
+	a, err := f.pending(r)
 	if err != nil {
 		return ax.Redirect{}, err
 	}
@@ -334,16 +343,17 @@ func (f *Flow) Approve(ctx context.Context, id ax.InteractionID, b ax.Binding, d
 	return browser.To(dest), nil
 }
 
-func (f *Flow) Deny(ctx context.Context, id ax.InteractionID, b ax.Binding) (ax.Redirect, error) {
-	r, proof, err := f.bound(ctx, id, b, "POST")
+func (f *Flow) Deny(b ax.Binding) (ax.Redirect, error) {
+	r, err := f.bound(b, "POST")
 	if err != nil {
 		return ax.Redirect{}, err
 	}
-	a, err := f.pending(r, string(id), proof)
+	ctx := r.Context()
+	a, err := f.pending(r)
 	if err != nil {
 		return ax.Redirect{}, err
 	}
-	dest, err := f.Ledger(ctx).Deny(ctx, Digest(string(id)), a.Identity.SessionRef, consentProof(proof, a.Identity.Subject), a.Query.Get("redirect_uri"), a.Query.Get("state"))
+	dest, err := f.Ledger(ctx).Deny(ctx, Digest(r.id), a.Identity.SessionRef, consentProof(r.proof, a.Identity.Subject), a.Query.Get("redirect_uri"), a.Query.Get("state"))
 	if err != nil {
 		return ax.Redirect{}, err
 	}
@@ -447,7 +457,7 @@ func (f *Flow) Confirmed(r *http.Request, id string) (Approval, error) {
 	if json.Unmarshal(data, &m) != nil {
 		return Approval{}, ax.ErrDenied
 	}
-	a, err := f.pending(r, id, f.proof(ctx, cookie))
+	a, err := f.pending(boundRequest{r, id, f.proof(ctx, cookie)})
 	if err != nil {
 		return Approval{}, err
 	}

@@ -2,7 +2,7 @@
 
 本文说明当前实现的输入、状态变化和失败语义。[README](../README.md)提供安装与示例，[轻量接入决策](../tasks/spec-authxly-kiss.md)记录取舍，[发布记录](RELEASE_CANDIDATE.md)维护版本、引擎差异和测试证据。公开签名以 [Go 源码](../provider.go) 和[根模块 API 快照](../PUBLIC-API.txt)为准。
 
-> **第三阶段开发规格，尚未发布。** 本分支从 [v0.2.0](https://github.com/apus-run/authxly/tree/v0.2.0) 升级双引擎交互和策略。通过仓库 `go.work` 联调。正式模块仍使用[此前的宿主接口](https://github.com/apus-run/authxly/blob/v0.2.0/docs/SPEC.md)。迁移动作见[第三阶段替换表](../tasks/spec-authxly-api-migration.md#第三阶段必改项)。第四阶段的 HTTP 组合、管理与任务调度保持原状。
+> **v0.3.0** 更新双引擎交互和策略。迁移 [v0.2.0 宿主](https://github.com/apus-run/authxly/blob/v0.2.0/docs/SPEC.md)时，按[第三阶段替换表](../tasks/spec-authxly-api-migration.md#第三阶段必改项)重新接入交互，停止处理旧请求。HTTP 组合、管理与任务调度保持原状。
 
 ## 1. 角色与扩展
 
@@ -109,7 +109,9 @@
 | `Approve` | 同源 POST，`GrantDecision.Scopes` 必须是展示范围的非空无重复子集。OIDC 保留 `openid`。离线访问必须同时选择 `offline_access`、单独确认 `Offline`、启用刷新并得到客户端许可。可以放弃离线范围继续在线授权 |
 | `Deny` | 同源 POST 拒绝待确认授权，向已验证回调返回 `access_denied` 和原 `state`。确认与拒绝互斥 |
 
-**绑定与交付**　宿主在读取请求表单前调用 `ax.Bind(r)`，从解析后的 `r.Form` 读取 `id`。POST 只接受不带查询串的 URL 编码表单，上限 16 KiB，必须有唯一的 `id` 和 `csrf`。库核对方法、Origin、浏览器绑定 Cookie、交互 ID、有效期、主体、会话与登记版本。Cookie `__Host-ax_bind` 使用 Secure、HttpOnly 和 SameSite=Lax。页面自行定义选择控件，不能从表单读取身份、回调或受众。成功后调用 `Redirect.ServeHTTP(w,r)`。Fosite 直达 RP，ZITADEL 先经原生回调。零值绑定和跳转均无效。明确拒绝可用 `IsDenied` 判断，依赖故障或提交结果未知返回 503，不泄露底层错误。
+**标准表单**　用 `ax.FormUI("/interaction", render)` 装配。渲染函数接收 `http.ResponseWriter`、`*http.Request` 和 `ax.Prompt`。将提示中的 `id`、`csrf` 放入隐藏字段，同源 POST 提交唯一的 `decision`，取值为 `resume`、`approve` 或 `deny`。批准时每个选中范围提交一个 `scope`。离线访问只能通过 `offline=yes` 单独选择，库自动补入 `offline_access`。勾选 `remember=yes` 表示记忆同意，未勾选时省略该字段。处理器负责绑定、分派、错误映射和跳转。
+
+**自定义交互**　宿主在读取请求表单前调用 `b, err := ax.Bind(r)`。绑定对象携带原始请求上下文和已解析的交互 ID，无需从表单再次取值。调用 `ui.Get(b)`、`ui.Resume(b)`、`ui.Approve(b, decision)` 或 `ui.Deny(b)`。POST 只接受不带查询串的 URL 编码表单，上限 16 KiB，必须有唯一的 `id` 和 `csrf`。库核对方法、Origin、浏览器绑定 Cookie、交互 ID、有效期、主体、会话与登记版本。Cookie `__Host-ax_bind` 使用 Secure、HttpOnly 和 SameSite=Lax。页面自行定义选择控件，不能从表单读取身份、回调或受众。成功后调用 `Redirect.ServeHTTP(w,r)`。Fosite 直达 RP，ZITADEL 先经原生回调。零值绑定和跳转均无效。明确拒绝可用 `IsDenied` 判断，依赖故障或提交结果未知返回 503，不泄露底层错误。
 
 **记忆同意**　两端仅在启用 `Consents` 且用户明确选择 `Remember` 时，签发成功后将实际批准范围合入未过期的历史记录。读取失败不覆盖原记录。静默授权须匹配主体、客户端、登记版本、受众和当前允许的全部范围。原生公共客户端和请求离线访问时要求交互。`prompt=consent` 强制确认，`prompt=none` 不展示页面，缺少登录或同意分别返回 `login_required` 或 `consent_required`。
 
@@ -213,6 +215,8 @@ err := store.Update(ctx, func(tx authxly.Tx) error {
 
 先按[宿主升级顺序](../tasks/spec-authxly-api-migration.md#旧宿主升级顺序)对齐根模块和所用子模块。Go 会选取依赖图要求的较高版本；仅把宿主的根模块写回维护版不能降级整组依赖。跨版本编译结果与回退条件见[验收记录](RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)。
 
+从 v0.2.0 升级时保留已审核的客户端版本与授权类型，重新发起待处理的登录和同意。仓库演练采用新分区和重新授权，未验证原库滚动升级。
+
 从维护版升级时新建隔离命名空间并重新授权。旧记录没有完整的类型、范围、受众或版本信息时，禁止用协议快照补齐。移交长期登记、主体状态、撤销记录、账号绑定和待办的步骤见[迁移方案](../tasks/spec-authxly-api-migration.md#7-数据交接切流与回退)。本阶段不提供自动数据迁移、双写或兼容读取。
 
 ## 7. 签名密钥与声明
@@ -284,7 +288,7 @@ Fosite 的[后通道退出](../contrib/fosite/logout.go)由宿主驱动投递。
 
 `ReadyHandler` 检查存储可读性和宿主追加的检查。需要防止旧备份回滚时，在停止写入后用 `Checkpoint` 推进检查点，在备份之外保存预期值，恢复时用 `Ready` 比对。不要在启动时自动重建检查点。保留撤销状态和仍需验证的公钥。
 
-**仅适用于 v0.1.x 维护版升级**　使用[维护版清单](RELEASE_CANDIDATE.md#54-维护版迁移基线)中的根模块和 Fosite 版本。维护线保留旧接口。升级到 `v0.2.0` 须按 [§6.2](#62-第一阶段迁移边界) 切换。部署前按下列顺序处理存量授权，避免新旧节点同时签发或刷新。
+**仅适用于 v0.1.x 维护版升级**　使用[维护版清单](RELEASE_CANDIDATE.md#54-维护版迁移基线)中的根模块和 Fosite 版本。维护线保留旧接口。升级到 `v0.2.0` 或 `v0.3.0` 须按 [§6.2](#62-第一阶段迁移边界) 切换。部署前按下列顺序处理存量授权，避免新旧节点同时签发或刷新。
 
 1. 核对交换策略。返回的目标受众须与请求一致，范围不得超出源令牌和客户端登记。设备批准改用 `(*fosite.Provider).ApproveDevice`，由适配器构造批准记录。
 2. 对旧版未记录实际收窄范围的访问令牌，切换前撤销受影响的令牌或刷新族。无法识别单枚令牌时，按可确认的授权范围撤销并重新授权。升级不会补写历史权限。

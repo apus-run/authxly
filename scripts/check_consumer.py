@@ -13,7 +13,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 source = parser.add_mutually_exclusive_group()
 source.add_argument("--released", action="store_true", help="test the coordinated stable release pinned by the adapters")
 source.add_argument("--candidate", action="store_true", help="test the coordinated RC pinned by the adapters, including storetest and both engines")
-source.add_argument("--migration", action="store_true", help="check mixed versions and rehearse migration from the maintenance line")
+source.add_argument("--migration", action="store_true", help="check mixed versions and rehearse migration from v0.1.x and v0.2.0")
 source.add_argument("--version", help="override the version for all selected modules")
 parser.add_argument("modules", nargs="*", help="module directories (default: all submodules, plus the root for --released or --candidate)")
 args = parser.parse_args()
@@ -54,7 +54,7 @@ if coordinated or args.migration:
 if args.migration:
     from migration import run
 
-    # The old host always uses the maintenance table, even after a new stable release.
+    # The maintenance line used per-module versions. The next release was coordinated.
     report = (root / "docs/RELEASE_CANDIDATE.md").read_text(encoding="utf-8")
     legacy = {}
     for mod in modules:
@@ -63,7 +63,9 @@ if args.migration:
         if len(versions) != 1:
             parser.error(f"expected one maintenance version for {path}")
         legacy[manifest_at(mod.parent)["Module"]["Path"]] = versions[0]
-    run(go, base, core_name, legacy, target)
+    for baseline in (legacy, dict.fromkeys(legacy, "v0.2.0")):
+        print("Migration", baseline[core_name], "->", target, flush=True)
+        run(go, base, core_name, baseline, target)
     raise SystemExit(0)
 
 
@@ -167,4 +169,5 @@ if coordinated and not args.modules:
         subprocess.run([go, "list", "-mod=mod", "-deps", "-test", "."], cwd=work, env=base,
                        stdout=subprocess.DEVNULL, check=True)
         verify(work, base, "-mod=readonly", expected, ["TestCompare", "TestPartialConsent", "TestSSOM14", "TestDiscoveryCapabilities", "TestDependencyOutages",
+               "TestOfflineConsentSelection", "TestP2M3UpstreamOIDCFederation",
                "TestRegistryLogoutRecheck", "TestP1M2FositeEndToEnd", "TestP2RFCExtensionsFositeEndToEnd"])

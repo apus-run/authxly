@@ -2,8 +2,11 @@
 
 All notable changes to `authxly` are documented in this file.
 
-## Unreleased
+## [0.3.0] - 2026-12-30
 
+- **Breaking**. Upgrade the root and all imported Authxly modules to v0.3.0 together. Replace the previous login and consent callbacks with `Dependencies.UI`, implement `Policy.Decide` for custom policies and restart pending interactions. Follow the [upgrade and rollback guide](tasks/spec-authxly-api-migration.md).
+
+- Use `FormUI(path, render)` for HTML forms. Custom UIs pass the binding from `Bind(r)` directly to interaction methods.
 - Fosite and the ZITADEL ledger adapter share a host-provided UI and the [Interactions API](interaction.go). Login recovery uses a same-origin POST. Approval requires selected scopes, with explicit opt-in for remembered and offline consent.
 - Policies can narrow the offer. Existing boolean functions work through `PolicyFunc`. Both engines use the approved scopes and forward trusted authentication facts to ID tokens. See the [migration guide](tasks/spec-authxly-api-migration.md#第三阶段必改项).
 

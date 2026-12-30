@@ -1,6 +1,6 @@
 # Authxly 破坏性 API 改版与迁移方案
 
-> **`v0.2.0` 只包含第一、二阶段。** 以 [main 438d787](https://github.com/apus-run/authxly/commit/438d78757e2b14ece9c23ec159b4682bd2fe2f35) 为基线，联调[授权与客户端](../docs/SPEC.md#3-客户端会话与策略)和[闭包式存储接口](../docs/SPEC.md#6-事务与存储)。当前开发分支基于 [main 14cce5d](https://github.com/apus-run/authxly/commit/14cce5dd0a2deb989999f173e4984cbc3188fd33) 实施第三阶段，第四阶段暂缓。[正式版安装](../docs/RELEASE_CANDIDATE.md#53-正式版本安装验收)与[旧宿主迁移演练](../docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)分开验收。正式版包含管理端退出事件修复及 ZITADEL 发现文档修复。
+> **目标版本为 v0.3.0。** 从 v0.2.0 升级时，先看[第三阶段必改项](#第三阶段必改项)。从 v0.1.x 直接升级还需完成[客户端和存储迁移](#v020-必改项)。第四阶段暂缓。参见[独立安装](../docs/RELEASE_CANDIDATE.md#53-正式版本安装验收)及[两条迁移路径的验收](../docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)。
 
 ## 1. 先决定如何切换
 
@@ -27,9 +27,9 @@
 |---|---|---|
 | 1 授权与客户端 | 纳入 | 强类型授权、统一目录与显式授权类型白名单。令牌实际范围、受众、版本及撤销按[工作区用例](../docs/RELEASE_CANDIDATE.md#12-第一阶段工作区验收)核对 |
 | 2 存储 | 纳入 | [存储契约](../docs/RELEASE_CANDIDATE.md#13-第二阶段存储验收)覆盖所有内置实现和包装。双引擎在回滚重试及提交结果未知时符合交付规则 |
-| 3 交互与策略 | 开发分支 | [统一交互和部分授权](../docs/RELEASE_CANDIDATE.md#14-第三阶段交互验收)覆盖宿主页面、策略裁剪、实际范围、登录恢复与认证事实 |
+| 3 交互与策略 | v0.3.0 | [统一交互和部分授权](../docs/RELEASE_CANDIDATE.md#14-第三阶段交互验收)覆盖宿主页面、策略裁剪、实际范围、登录恢复与认证事实 |
 | 4 HTTP 与管理 | 暂缓 | 保留提供方接口、路由、装饰器、`Ledger` 及宿主调度。命名中间件、管理服务和 Worker 留待单独评审 |
-| 5 发布与切换 | 前两阶段验收后推进 | 盘点宿主入口、模块版本和租户分区，确认迁移负责人及中断窗口。完成正式版独立安装、切换前回退及切换后恢复演练 |
+| 5 发布与切换 | 按发布版本验收 | 盘点宿主入口、模块版本和租户分区，确认迁移负责人及中断窗口。完成正式版独立安装、切换前回退及切换后恢复演练 |
 
 ## 3. 授权和客户端各有一个权威来源
 
@@ -117,11 +117,11 @@ type Store interface {
 
 ### 第三阶段必改项
 
-当前只在工作区联调。已发布的 `v0.2.0` 不含以下接口。停止旧交互并重新发起授权，不能让两个版本处理同一待确认请求。
+从 `v0.2.0` 升级时保留当前登记版本、授权类型及存储实现。参考[旧宿主](../scripts/testdata/migration/v020.go)和[新宿主](../scripts/testdata/migration/current.go)。停止旧交互并重新发起授权，不能让两个版本处理同一待确认请求。
 
-| v0.2.0 入口 | 开发分支迁移动作 |
+| v0.2.0 入口 | v0.3.0 迁移动作 |
 |---|---|
-| `Dependencies.BeginLogin`、`Consent`、`/authorize/resume`、`/approve` | 配置一次 `UI`。先 `Bind`，GET 调 `Get`，登录成功后以同源 POST 调 `Resume`，确认页显式提交所选范围或调用 `Deny`。记忆同意改为显式选择。设备确认继续单独处理 |
+| `Dependencies.BeginLogin`、`Consent`、`/authorize/resume`、`/approve` | 配置 `FormUI(path, render)`。若自定义表单协议，先 `Bind`，GET 调 `Get`，登录成功后以同源 POST 调 `Resume`，确认页显式提交所选范围或调用 `Deny`。记忆同意改为显式选择。设备确认继续单独处理 |
 | ZITADEL 的 `InspectLogin`、`CompleteLogin`、`Inspect`、`Confirm`、`Deny` 和 `Storage.Browser` | 使用相同 UI。使用账本时传 `zitadel.New(p, nil)`，由库绑定请求并构造回调。其他原生 OP 仍使用自有登录处理器 |
 | `LoginRequest` 与上游登录 | `oidcclient.BeginLogin()` 接收 `Prompt`。上游回调完成账号绑定并建立会话，再读取原提示并提交恢复表单 |
 | 自定义 `Policy.Allow` | 现有布尔函数可直接用 `PolicyFunc` 包装。自定义策略实现 `Decide` 并返回 `Decision`。检查已有令牌时使用 `Check`。可信会话可提供 `ACR`、`AMR` |
@@ -145,7 +145,7 @@ type Store interface {
 
 ```sh
 export GOWORK=off
-version=v0.2.0
+version=v0.3.0
 base=github.com/apus-run/authxly
 go get "$base@$version" "$base/storage/db@$version" "$base/storage/rdb@$version" \
   "$base/contrib/authnly@$version" "$base/contrib/authzly@$version" \
@@ -226,14 +226,14 @@ go test -mod=readonly -race ./...
 
 ### 演练结果与复跑
 
-在对应发布版本的源码中执行 `python3 scripts/check_consumer.py --migration`。脚本按实际 Go 模块选择验证两代依赖，在关闭工作区且无本地替换的情况下分别构建维护版宿主和新版宿主，交接前检查退出待办，恢复后核对完成事件与业务效果均为一次。结果、依赖条件和边界见[验收记录 §5.5](../docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)。演练仅操作临时测试数据。生产环境必须单独确认数据清单、密钥、检查点和切流授权。
+在对应发布版本的源码中执行 `python3 scripts/check_consumer.py --migration`。脚本按实际 Go 模块选择验证两条升级路径，在关闭工作区且无本地替换的情况下分别构建维护版、v0.2.0 和 v0.3.0 宿主，交接前检查退出待办，恢复后核对完成事件与业务效果均为一次。结果、依赖条件和边界见[验收记录 §5.5](../docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)。演练仅操作临时测试数据。生产环境必须单独确认数据清单、密钥、检查点和切流授权。
 
 ### 模块发布顺序
 
 1. 保持现有模块路径，采用同一破坏性次版本系列。一个宿主构建中统一选择同一代根模块，不依赖两个同路径版本在同一进程共存。先发布根模块，含 `resource`、`storage/memory` 和 `storetest`。
 2. 更新 `storage/db` 和 `storage/rdb` 的事务实现。更新 `contrib/oidcclient` 的状态与账号存储，核对 `contrib/authnly` 与 `contrib/authzly` 的现有接口。随后更新 `contrib/fosite` 和 `contrib/zitadel`。每个公开子模块独立打标签并引用可解析的依赖版本。
 3. 最后迁移 `examples` 和 `internal/providercheck` 的装配与依赖引用。保留其本地测试用途。使用[独立安装脚本](../scripts/check_consumer.py)的 `--released` 选项复验各模块、两个引擎、静态与外部目录及存储契约。
-4. 使用 `--migration` 复验维护版与正式版的混装、宿主升级及回退。确认远端标签和校验和与预演相符，向消费方提供整组锁定版本、升级说明和回退边界。
+4. 使用 `--migration` 复验维护版和 v0.2.0 分别与 v0.3.0 的混装、宿主升级及回退。确认远端标签和校验和与预演相符，向消费方提供整组锁定版本、升级说明和回退边界。
 
 ## 9. 取舍与后续范围
 

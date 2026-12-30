@@ -1,6 +1,6 @@
 # Authxly 发布与验收记录
 
-[v0.2.0 正式版](#53-正式版本安装验收)包含[授权与客户端](#12-第一阶段工作区验收)和[闭包式存储](#13-第二阶段存储验收)。[第三阶段](#14-第三阶段交互验收)只在当前工作区验证，尚未发布。第四阶段暂缓。维护版的八个独立版本保留在[迁移基线](#54-维护版迁移基线)，用于复跑升级与回退。
+[v0.3.0](#53-正式版本安装验收) 在 [v0.2.0](https://github.com/apus-run/authxly/blob/14cce5dd0a2deb989999f173e4984cbc3188fd33/docs/RELEASE_CANDIDATE.md) 的授权和事务接口上加入[统一交互与部分授权](#14-第三阶段交互验收)。[升级和回退演练](#55-旧宿主迁移与回退演练)覆盖 v0.1.x 和 v0.2.0 两条路径。第四阶段暂缓。
 
 ## 1. 核心验收矩阵
 
@@ -75,11 +75,11 @@
 
 ### 1.4 第三阶段交互验收
 
-本节使用当前分支源码和 `go.work`。宿主通过同一个 [UI 工厂](../internal/providercheck/interaction_test.go) 完成登录、恢复、批准和拒绝。发布前仍须按 §5.2 更新模块版本，在独立宿主中复验。
+两个提供方使用同一个 [UI 工厂](../internal/providercheck/interaction_test.go) 完成登录、恢复、批准和拒绝。工作区和独立宿主使用相同的行为测试。
 
 | 行为 | 工作区验收 |
 |---|---|
-| 部分授权 | [TestPartialConsent](../internal/providercheck/interaction_test.go) 请求 `openid profile email`，策略移除 `email`，用户只选 `openid`。核对通知、换码范围、ID Token 的认证事实、内省和 UserInfo。两端都只记住选择的范围。策略放宽不能追加未展示范围，策略撤回后旧令牌失效 |
+| 部分授权 | [TestPartialConsent](../internal/providercheck/interaction_test.go) 使用同一个 `FormUI` 请求 `openid profile email`，策略移除 `email`，用户只选 `openid`。核对通知、换码范围、ID Token 的认证事实、内省和 UserInfo。两端都只记住选择的范围。策略放宽不能追加未展示范围，策略撤回后旧令牌失效 |
 | 范围上限 | [TestPolicyScopeIntersection](../provider_test.go) 检查交集、越界与既有令牌的完整权限要求。[TestApproveScopes](../registry_test.go) 检查账本拒绝空、重复、越界及缺少 `openid` 的选择。Fosite 的 [TestOfflineConsentSelection](../internal/providercheck/hardening_review_test.go) 检查单独离线同意及刷新不能恢复未选范围 |
 | 浏览器与恢复 | [TestSSOM14](../internal/providercheck/sso_test.go) 验证登录、强制重新认证、错误 CSRF、重复恢复、新旧交互隔离与跨浏览器拒绝。[TestP2M3UpstreamOIDCFederation](../internal/providercheck/m3_upstream_test.go) 走上游回调与同源恢复。[TestInteractionBinding](../interaction_test.go) 拒绝重复字段、多个 Origin、超限表单和零值跳转 |
 | 原生回调 | [TestCompare](../internal/providercheck/compare_test.go) 覆盖自定义 OP 路径。双引擎的 `lost-ack-consent` 检查确认已提交但回执丢失时不跳转、不通知、不可再提交。ZITADEL 先确认后签发，确认后不可再次展示或提交。未接入账本的原生 OP 保留独立登录处理器 |
@@ -91,7 +91,7 @@ go test -race -count=3 ./internal/providercheck -run 'TestPartialConsent|TestSSO
 go test -race -count=3 ./internal/providercheck -run '^TestCompare$/^(fosite|zitadel)$/^lost-ack-consent$'
 ```
 
-**本地演练**　以维护版组合编译旧宿主，以工作区源码编译新宿主，使用临时 SQLite 分区完成 §5.5 的六步流程。两个方向分别交接 38 和 53 条长期记录，重复导入一致。恢复后退出完成事件和业务效果各一次。未对第三阶段执行远端安装、生产切流或正式发布。
+**迁移验证**　见 [§5.5](#55-旧宿主迁移与回退演练)。工作区的本地替换不参与独立宿主测试。
 
 ## 2. 提供方能力矩阵
 
@@ -141,7 +141,7 @@ DPoP 校验成功后仍签发 Bearer。完整的发送方约束不在上述能�
 
 ### 5.1 自动化验收复跑
 
-从仓库根目录执行。普通 `go test ./...` 只遍历当前 Go 模块。[verify.sh](../verify.sh) 始终关闭工作区检查根模块零依赖。当前分支用 `--workspace` 联调子模块并逐模块运行只读 `go vet` 和竞态测试。子模块清单仍引用正式版根模块，未发布的交互 API 只能在工作区联调。独立宿主验证见 §5.3。全量运行需备齐对应 Go 工具链和依赖，SQLite 测试需要 CGO 与 C 编译器。
+从仓库根目录执行。普通 `go test ./...` 只遍历当前 Go 模块。[verify.sh](../verify.sh) 始终关闭工作区检查根模块零依赖。当前分支用 `--workspace` 联调子模块并逐模块运行只读 `go vet` 和竞态测试。运行 `./verify.sh` 可关闭工作区复核模块清单。独立宿主验证见 §5.3。全量运行需备齐对应 Go 工具链和依赖，SQLite 测试需要 CGO 与 C 编译器。
 
 ```sh
 ./verify.sh --root-only
@@ -174,23 +174,23 @@ AUTHXLY_PG=1 ./verify.sh --workspace
 
 ### 5.3 正式版本安装验收
 
-根模块与七个公开子模块统一使用 `v0.2.0`，例如数据库适配器标签为 `storage/db/v0.2.0`。脚本从 [Fosite 清单](../contrib/fosite/go.mod)读取目标根版本并检查各模块的内部依赖。§5.3 和 §5.5 的命令须在[对应发布源码](https://github.com/apus-run/authxly/tree/v0.2.0)中运行。开发分支的交互测试无法与旧版模块混用。不带模块参数时包含双引擎验收。
+根模块与七个公开子模块统一使用 `v0.3.0`，例如数据库适配器标签为 `storage/db/v0.3.0`。脚本从 [Fosite 清单](../contrib/fosite/go.mod)读取目标根版本并检查各模块的内部依赖。§5.3 和 §5.5 使用[对应发布源码](https://github.com/apus-run/authxly/tree/v0.3.0)复跑。
 
 ```sh
 GOPROXY=direct python3 scripts/check_consumer.py --released
 ```
 
 - 每个模块在独立空项目执行 `go get`、只读竞态测试、版本核对和 `go mod verify`。根模块运行 [storetest](../scripts/testdata/store_test.go)，两个提供方运行退出故障测试，Fosite 另运行机器授权示例。
-- 第九个项目使用公开 API 复跑双引擎对照、A22、内省、撤销、退出、授权扩展、重试和提交结果未知等场景。所有独立项目关闭工作区，不复制仓库的模块清单、校验文件或本地替换。
+- 第九个项目使用公开 API 复跑双引擎对照、部分授权、离线同意、上游登录、A22、内省、撤销、退出、授权扩展、重试和提交结果未知等场景。所有独立项目关闭工作区，不复制仓库的模块清单、校验文件或本地替换。
 - 仅复验指定模块可追加目录，如 `. contrib/zitadel`。候选版使用其对应源码和 `--candidate`，历史结果见 [RC.2 记录](https://github.com/apus-run/authxly/blob/2faddc30a4426bd55aae7fa0b6ef3da544fa1772/docs/RELEASE_CANDIDATE.md#54-候选版安装验收)。
 
-**远端验收通过**　2026-12-30，macOS arm64。根模块与七个子模块的正式标签均指向 [`b9ff4a2`](https://github.com/apus-run/authxly/commit/b9ff4a2410a98fc1d9e8fa47032420c0f75483d7)。通过 `GOPROXY=direct` 核对 Git 来源与版本，八个源码包及其 `go.mod` 校验和均与隔离预演一致。
+**发布预演**　2026-12-30，macOS arm64。使用隔离文件代理和独立模块缓存，验证以下安装路径。发布后的远端校验记录另见[发布分支](https://github.com/apus-run/authxly/blob/release/v0.3.0/docs/RELEASE_CANDIDATE.md#53-正式版本安装验收)。
 
 | 环境 | 结果 |
 |---|---|
-| Go 1.25.8 | 独立根模块宿主通过 `storetest.Run` 七组测试，模块列表仅包含宿主和 Authxly 根模块 |
-| Go 1.27.5 | 八个安装项目和第九个双引擎项目均通过。A22 覆盖默认能力、ZITADEL 自定义配置及原生 OP。通过退出故障、授权扩展、事务重试和提交结果未知等回归 |
-| 存储与仓库 | 正式包的 SQLite 和 miniredis 测试通过。发布前工作区与关闭工作区的全量检查均通过，包含 PostgreSQL 主备、竞态测试及 Fosite 独立模式。仓库内十个项目通过模块校验及 `go mod tidy -diff` |
+| Go 1.25.8 | 根模块不依赖第三方包，检查公开 API 快照和根模块竞态测试 |
+| Go 1.27.5 | 八个独立安装项目和第九个双引擎项目。确认部分授权、独立离线同意、上游登录、发现文档、退出故障、事务重试及提交结果未知 |
+| 存储与仓库 | SQLite、miniredis、PostgreSQL 主备和 Fosite 独立模式。通过各模块的只读构建、竞态检查与依赖校验 |
 
 Fosite 安装仍提示 §5.4 所述 Ristretto 撤回警告。本次未更改第三方版本。以上结果不代表所有第三方代理已完成同步。
 
@@ -224,31 +224,32 @@ Fosite 安装仍提示 §5.4 所述 Ristretto 撤回警告。本次未更改第�
 
 ### 5.5 旧宿主迁移与回退演练
 
-2026-12-30，macOS arm64，Go 1.27.5。使用 §5.4 的维护版组合和 §5.3 的正式版，版本清单分别取自维护版清单及 Fosite 的根模块依赖。复跑时使用对应正式版的测试源码。需要维护版根模块的本地标签、SQLite 所需的 CGO 工具链及 Python 的 `sqlite3` 模块。
+2026-12-30，macOS arm64，Go 1.27.5。基线分别为 [§5.4](#54-维护版迁移基线) 的维护版组合及全套 v0.2.0。目标版本取自 Fosite 的根模块依赖。复跑时需本地 Git 标签 `v0.1.3` 和 `v0.2.0`、SQLite 所需的 CGO 工具链及 Python 的 `sqlite3` 模块。
 
 ```sh
 python3 scripts/check_consumer.py --migration
 ```
 
-[检查脚本](../scripts/migration.py)在临时目录里创建独立 Go 项目。维护版和正式版均关闭工作区，不使用 `replace`。脚本实际编译并核对 Go 选中的模块版本。只有匹配预期接口错误的混装失败才通过检查，下载或环境故障不能算作兼容性结论。
+[检查脚本](../scripts/migration.py)在临时目录里创建独立 Go 项目。所有宿主均关闭工作区，不使用 `replace`。脚本实际编译并核对 Go 选中的模块版本。只有匹配预期接口错误的混装失败才通过检查，下载或环境故障不能算作兼容性结论。
 
 | 组合 | 实测结果 |
 |---|---|
-| 正式版根模块与七个旧子模块分别配对 | Authnly、Authzly 两组可编译。旧 Fosite 依赖旧目录回调，旧 ZITADEL、OIDC 客户端和两个存储模块依赖旧事务接口，五组编译失败 |
-| 维护版根模块与七个正式版子模块分别配对 | 七组均可编译，Go 实际将根模块提升到正式版本，未验证旧根模块能运行新适配器 |
+| v0.3.0 根模块与维护版子模块 | 仅 Authnly 可编译。Authzly 缺少 Decide，另五个子模块依赖旧目录或存储接口 |
+| v0.3.0 根模块与 v0.2.0 子模块 | Authnly 和两个存储模块可编译。Authzly、Fosite、ZITADEL 和 OIDC 客户端依赖旧策略或交互接口，编译失败 |
+| 两套旧根模块分别与新子模块组合 | 每套七组均可编译。Go 实际将根模块提升到 v0.3.0 |
 | 旧 Fosite 与正式版数据库模块 | 数据库依赖提升根模块，旧 Fosite 编译失败 |
 | 正式版 Fosite 与旧数据库模块 | Go 同时提升数据库和根模块到正式版本，编译通过 |
 
-隔离预演和远端正式版复验均完成 16 组混装检查及六步回退演练。可编译仅表示包级构建通过。建议按[旧宿主升级顺序](../tasks/spec-authxly-api-migration.md#旧宿主升级顺序)整组对齐。旧应用只改依赖时，旧目录回调和包级事务调用无法编译。切换到 `ClientRegistry`、`Store.Update` 和显式授权类型后重新构建。两代宿主均通过模块校验、机器授权示例和 ZITADEL 退出故障用例。
+每条路径包含 16 组混装检查和六步回退演练。可编译仅表示包级构建通过。按[旧宿主升级顺序](../tasks/spec-authxly-api-migration.md#旧宿主升级顺序)整组对齐。仅更新依赖时，维护版宿主的目录回调、v0.2.0 宿主的 Consent 回调均无法编译。新版改用 UI 和 Interactions。各代宿主均须通过模块校验、机器授权示例和 ZITADEL 退出故障用例。
 
-**切换与恢复**　[正式版演练宿主](https://github.com/apus-run/authxly/blob/v0.2.0/scripts/testdata/migration/host_test.go)通过 Fosite HTTP 处理器发起 PKCE 授权与换码，使用合成客户端、宿主会话、上游绑定和临时 SQLite 文件。每步停止前一个进程，交接时只读来源分区。按白名单导入两次，逐键比对内容，保留客户端版本、凭据、停用状态、会话阻断、账号绑定、退出任务及原事件回执。旧记忆同意和协议凭据不继承。
+**切换与恢复**　[正式版演练宿主](../scripts/testdata/migration/host_test.go)通过 Fosite HTTP 处理器发起 PKCE 授权与换码，使用合成客户端、宿主会话、上游绑定和临时 SQLite 文件。每步停止前一个进程，交接时只读来源分区。按白名单导入两次，逐键比对内容，保留客户端版本、凭据、停用状态、会话阻断、账号绑定、退出任务及原事件回执。旧记忆同意和协议凭据不继承。维护版按测试清单补齐授权类型，回退时核对后移除。v0.2.0 的登记已包含授权类型，双向交接均原样保留。
 
 | 场景 | 结果 |
 |---|---|
 | 切换前回退 | 新版试运行未改变试用分区。恢复原宿主时原检查点通过，旧访问、刷新和机器令牌仍有效。已退出及待退出会话仍被阻断 |
-| 切换后运行 | 旧访问、刷新、机器令牌内省均不活跃，旧授权码、刷新凭据、设备码和 PAR 均无法兑换。有效会话重新授权成功，禁用主体不能授权。待退出会话只结束一次，后通道任务保留原 ID，事件重投未重复写入业务数据 |
+| 切换后运行 | 旧访问、刷新、机器令牌内省均不活跃，旧授权码、刷新凭据、设备码和 PAR 均无法兑换。有效会话重新申请 `read write`，用户仅批准 `read`，访问与刷新令牌内省均仅返回 `read`。禁用主体不能授权。待退出会话只结束一次，后通道任务保留原 ID，事件重投未重复写入业务数据 |
 | 写入后恢复 | 原分区不能通过最新检查点。旧二进制改用从最新状态导入的新分区。两代旧凭据均失效，最新撤销和业务写入保留，新会话可以重新授权 |
 
-**退出验收**　RC.1 在管理端撤销后交给旧程序恢复，曾观察到两条不同 ID 的 `session.ended`。本次使用正式包复验。管理端撤销后能在交接前查到待办，旧程序恢复后恰好一条完成事件、一次业务效果。即使宿主去重成功，多发事件也会使验收失败。[TestAdminLogoutHandoff](../recovery_test.go) 和 [TestLegacyLogoutMarker](../recovery_test.go) 覆盖宿主失败、重启、重复确认及旧待办。详见 [SPEC §9](SPEC.md#9-撤权与退出)。
+**退出验收**　RC.1 在管理端撤销后交给旧程序恢复，曾观察到两条不同 ID 的 `session.ended`。管理端撤销后能在交接前查到待办，旧程序恢复后恰好一条完成事件、一次业务效果。即使宿主去重成功，多发事件也会使验收失败。[TestAdminLogoutHandoff](../recovery_test.go) 和 [TestLegacyLogoutMarker](../recovery_test.go) 覆盖宿主失败、重启、重复确认及旧待办。详见 [SPEC §9](SPEC.md#9-撤权与退出)。
 
 脚本只处理固定测试清单和未加密的 SQLite 测试表。它不连接生产系统，也不验证真实网关、跨库切换、密钥轮换、缓存失效或生产流量容量。

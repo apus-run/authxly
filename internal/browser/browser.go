@@ -9,11 +9,8 @@ type Binding struct {
 }
 
 func Bind(r *http.Request, id, csrf string) Binding { return Binding{r, id, csrf} }
-func Request(b Binding, id string) (*http.Request, string) {
-	if id == "" || id != b.id {
-		return nil, ""
-	}
-	return b.request, b.csrf
+func Request(b Binding) (*http.Request, string, string) {
+	return b.request, b.id, b.csrf
 }
 
 type Redirect struct{ location string }

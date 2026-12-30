@@ -10,6 +10,7 @@ from pathlib import Path
 
 
 def run(go, env, core, stable, current):
+    maintenance = stable[core].startswith("v0.1.")
     fixtures = Path(__file__).parent / "testdata/migration"
     with tempfile.TemporaryDirectory(prefix="authxly-migration-") as tmp:
         root = Path(tmp).resolve()
@@ -41,12 +42,21 @@ def run(go, env, core, stable, current):
 
         # Check the actual Go selection in both directions. Never force a downgrade via replace.
         errors = {
+            "contrib/authzly": r"missing method Decide",
             "contrib/fosite": r"undefined: ax\.(LookupClient|ClientAuthenticator)|h\.(LookupClient|AuthenticateClient) undefined",
             "contrib/oidcclient": r"undefined: ax\.Update|has no field or method (Get|Set|Delete)",
             "contrib/zitadel": r"undefined: ax\.Update|has no field or method (Get|Delete|AuthenticateClient)",
             "storage/db": r"undefined: ax\.Update|does not implement (authxly|ax)\.(Store|Tx)",
             "storage/rdb": r"undefined: ax\.Update|does not implement (authxly|ax)\.(Store|Tx)",
         }
+        # Policy.Decide and the shared interaction API changed in v0.3.
+        if not maintenance:
+            errors = {
+                "contrib/authzly": errors["contrib/authzly"],
+                "contrib/fosite": r"undefined: ax\.(Consent|LoginRequest)\b|h\.(BeginLogin|Consent) undefined",
+                "contrib/oidcclient": r"undefined: ax\.LoginRequest",
+                "contrib/zitadel": r"undefined: ax\.(Consent|LoginRequest)\b",
+            }
         for module, old in stable.items():
             if module == core:
                 continue
@@ -76,6 +86,7 @@ def run(go, env, core, stable, current):
         host = project("host", stable)
         for src in fixtures.glob("*_test.go"):
             shutil.copy(src, host)
+        previous = "legacy.go" if maintenance else "v020.go"
         for legacy in (True, False):
             tag = stable[core] if legacy else current
             versions = stable if legacy else dict.fromkeys(stable, current)
@@ -83,9 +94,12 @@ def run(go, env, core, stable, current):
                 subprocess.run([go, "mod", "edit", *(f"-require={k}@{v}" for k, v in versions.items())],
                                cwd=host, env=env, check=True)
                 build(host, ["test", "-race", "-mod=mod", "-run", "^$", "."],
-                      r"unknown field (ID|Secret|Scopes)|h.LookupClient undefined|undefined: ax.Update")
+                      r"unknown field (ID|Secret|Scopes)|h\.LookupClient undefined|undefined: ax\.Update"
+                      if maintenance else r"unknown field Consent|undefined: ax\.Consent\b|h\.Consent undefined")
             name = "old" if legacy else "new"
-            shutil.copy(fixtures / ("legacy.go" if legacy else "current.go"), host / "directory.go")
+            shutil.copy(fixtures / (previous if legacy else "current.go"), host / "directory.go")
+            if not legacy or not maintenance:
+                shutil.copy(fixtures / "registration.go", host)
             for path in ("examples/service_test.go", "scripts/testdata/logout_test.go",
                          "scripts/testdata/zitadel/provider_test.go"):
                 # Only the legacy examples need the old API. The current
@@ -113,20 +127,20 @@ def run(go, env, core, stable, current):
 
         exercise("old", "old", "seed")
         # Stop each binary before handing off. The trial partition never goes live.
-        transfer(root, "old", "trial", "frozen")
+        transfer(root, "old", "trial", "frozen", maintenance)
         trial = (root / "trial.db").read_bytes()
         exercise("new", "trial", "trial")
         if trial != (root / "trial.db").read_bytes():
             raise RuntimeError("trial partition changed before rollback")
         exercise("old", "old", "rollback")
-        transfer(root, "old", "new", "retired")
+        transfer(root, "old", "new", "retired", maintenance)
         exercise("new", "new", "live")
         exercise("old", "old", "reject-stale")
-        transfer(root, "new", "recovered", "new-frozen")
+        transfer(root, "new", "recovered", "new-frozen", maintenance)
         exercise("old", "recovered", "recover")
 
 
-def transfer(root, source, target, checkpoint):
+def transfer(root, source, target, checkpoint, maintenance):
     """Only the synthetic, unencrypted SQLite fixture has this schema and client inventory."""
     with closing(sqlite3.connect((root / f"{source}.db").as_uri() + "?mode=ro", uri=True)) as src:
         if src.execute("pragma integrity_check").fetchone() != ("ok",):
@@ -143,6 +157,10 @@ def transfer(root, source, target, checkpoint):
               "urn:ietf:params:oauth:grant-type:device_code"]
     for key in ("client/web", "client/disabled"):
         client = json.loads(data[key])
+        if not maintenance:
+            if client["GrantTypes"] != grants:
+                raise RuntimeError("unexpected registered grant types")
+            continue  # Preserve the exact registration bytes in both directions.
         if target == "recovered":
             if client.pop("GrantTypes") != grants:
                 raise RuntimeError("rollback requires review of changed grant types")
