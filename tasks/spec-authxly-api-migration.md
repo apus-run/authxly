@@ -1,6 +1,6 @@
 # Authxly 破坏性 API 改版与迁移方案
 
-> **开发目标为 v0.4.0。** 从 v0.3.0 升级时看[第四阶段必改项](#第四阶段必改项)。旧版用户应依次检查对应的迁移表。下方安装命令仍指向正式版 v0.3.0。从 v0.2.0 升级时，先看[第三阶段必改项](#第三阶段必改项)。从 v0.1.x 直接升级还需完成[客户端和存储迁移](#v020-必改项)。参见[独立安装](../docs/RELEASE_CANDIDATE.md#53-正式版本安装验收)及[两条迁移路径的验收](../docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)。
+> **目标版本为 v0.4.0。** 从 v0.3.0 升级请看[第四阶段必改项](#第四阶段必改项)。从 v0.2.0 升级还需完成[交互改造](#第三阶段必改项)。从 v0.1.x 升级时先迁移[客户端和存储](#v020-必改项)。参见[正式版本安装](../docs/RELEASE_CANDIDATE.md#53-正式版本安装验收)和[迁移回退演练](../docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)。
 
 ## 1. 先决定如何切换
 
@@ -28,7 +28,7 @@
 | 1 授权与客户端 | 纳入 | 强类型授权、统一目录与显式授权类型白名单。令牌实际范围、受众、版本及撤销按[工作区用例](../docs/RELEASE_CANDIDATE.md#12-第一阶段工作区验收)核对 |
 | 2 存储 | 纳入 | [存储契约](../docs/RELEASE_CANDIDATE.md#13-第二阶段存储验收)覆盖所有内置实现和包装。双引擎在回滚重试及提交结果未知时符合交付规则 |
 | 3 交互与策略 | v0.3.0 | [统一交互和部分授权](../docs/RELEASE_CANDIDATE.md#14-第三阶段交互验收)覆盖宿主页面、策略裁剪、实际范围、登录恢复与认证事实 |
-| 4 HTTP 与管理 | v0.4.0 开发版 | 按名称注册端点中间件。管理与任务独立装配，保留低层 Ledger |
+| 4 HTTP 与管理 | v0.4.0 | 按名称注册端点中间件。管理与任务独立装配，保留低层 Ledger |
 | 5 发布与切换 | 按发布版本验收 | 盘点宿主入口、模块版本和租户分区，确认迁移负责人及中断窗口。完成正式版独立安装、切换前回退及切换后恢复演练 |
 
 ## 3. 授权和客户端各有一个权威来源
@@ -145,7 +145,7 @@ type Store interface {
 
 ```sh
 export GOWORK=off
-version=v0.3.0
+version=v0.4.0
 base=github.com/apus-run/authxly
 go get "$base@$version" "$base/storage/db@$version" "$base/storage/rdb@$version" \
   "$base/contrib/authnly@$version" "$base/contrib/authzly@$version" \
@@ -161,7 +161,7 @@ go test -mod=readonly -race ./...
 
 本阶段调整 Go 调用方式，保留现有存储接口。构造函数均返回 `(http.Handler, error)`，宿主直接挂载。按租户传入相同的签发方和已隔离的存储，管理与后台任务均可独立于 HTTP 进程运行。
 
-| v0.3.0 入口 | v0.4.0 开发版 |
+| v0.3.0 入口 | v0.4.0 |
 |---|---|
 | `Provider`、`Routes`、`Decorator`、`NewDecorated` | 传入 `func(ax.Endpoint, http.Handler) http.Handler`，如 `fosite.New(cfg, deps, audit, limit)`。首个中间件位于最外层。测试请求真实路由 |
 | `fosite.NewService(cfg, deps)` | [ServiceConfig](../examples/service_test.go) 只接收机器授权配置。把 AllowService 移到 Allow，另可配置 ResourceAuth 和 DPoP |
@@ -228,7 +228,7 @@ go test -mod=readonly -race ./...
 
 ### 演练结果与复跑
 
-在开发分支执行 `python3 scripts/check_consumer.py --preview --migration`。脚本按 Go 实际选择的模块版本验证三条路径，在关闭工作区且无本地替换的情况下分别构建维护版、v0.2.0、v0.3.0 和开发版宿主，交接前检查退出待办，恢复后核对完成事件与业务效果均为一次。结果、依赖条件和边界见[验收记录 §1.5](../docs/RELEASE_CANDIDATE.md#15-第四阶段开发版验收)。演练仅操作临时测试数据。生产环境必须单独确认数据清单、密钥、检查点和切流授权。
+在 v0.4.0 源码中执行 `GOPROXY=direct python3 scripts/check_consumer.py --migration`。脚本按 Go 实际选择的模块版本验证三条路径，在关闭工作区且无本地替换的情况下分别构建维护版、v0.2.0、v0.3.0 和 v0.4.0 宿主，交接前检查退出待办，恢复后核对完成事件与业务效果均为一次。结果、依赖条件和边界见[验收记录 §5.5](../docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)。演练仅操作临时测试数据。生产环境必须单独确认数据清单、密钥、检查点和切流授权。
 
 ### 模块发布顺序
 

@@ -2,9 +2,9 @@
 
 All notable changes to `authxly` are documented in this file.
 
-## Unreleased (v0.4.0)
+## [0.4.0] - 2026-12-30
 
-- **Breaking**. Both providers return HTTP handlers. Pass named endpoint middleware at construction. The old provider interfaces, method decorators and routing helpers have been removed.
+- **Breaking**. Upgrade the root and all imported Authxly modules to `v0.4.0` together. Both providers return HTTP handlers. Pass named endpoint middleware at construction. The old provider interfaces, method decorators and routing helpers have been removed.
 - Group interactive dependencies under Browser, Tokens and Extensions. Register one Claims source. Machine-only applications use `fosite.ServiceConfig`.
 - Manage local registrations and revoke grants or sessions with `NewAdmin`. Use `Admin.Worker` for scheduled or manual maintenance. Event delivery rejects conflicting issuers. The former DrainEvents and RetryEndSession entry points are removed.
 - Use `fosite.NewDevices` and `fosite.NewLogoutNotifier` independently of HTTP serving. See the [migration table](tasks/spec-authxly-api-migration.md#第四阶段必改项).
