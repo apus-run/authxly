@@ -37,7 +37,7 @@
 
 ### 1.1 刷新、设备授权、令牌交换与 DPoP 回归
 
-以下检查针对当前源码。§5.3 的正式版本尚未包含这些修复。Fosite 通过 [go.mod](../contrib/fosite/go.mod) 引用已推送的根模块提交。下次发布时先发布根模块，再将 Fosite 依赖切到正式版本。已有凭据的处理见 [SPEC §10](SPEC.md#10-事件与恢复)。
+本次发布包含以下 P0 修复。已发布模块及对应提交见 [§5.3](#53-正式版本安装验收)。现有凭据的处理见 [SPEC §10](SPEC.md#10-事件与恢复)。
 
 | 场景 | 验收证据 |
 |---|---|
@@ -125,26 +125,28 @@ AUTHXLY_PG=1 ./verify.sh
 1. 对外模块只能依赖可解析的版本，不能依赖本地 `replace` 或占位版本。若多个模块同时变更，按根模块、存储模块、适配器的依赖顺序逐个执行验证和发布。
 2. 运行全量验证以准备依赖缓存。执行 `python3 scripts/check_consumer.py`，在临时文件代理中预演本地子模块。临时版本不会上传。
 3. 验证通过后发布对应模块的标签。子模块标签带完整目录前缀，例如 `contrib/fosite/vX.Y.Z`。同步 §5.3、[README 安装命令](../README.md#安装与能力范围)和仓库内示例、测试的依赖声明。[`check_consumer.py`](../scripts/check_consumer.py) 从表格前两列读取目录和版本，每个模块只保留一行。缺少或重复版本时检查失败。
-4. 执行 `GOPROXY=direct python3 scripts/check_consumer.py --released` 逐个验证根模块和七个子模块。只复验本次三个模块时，追加 `. contrib/fosite contrib/zitadel`。复查历史安装时，用 `--version vX.Y.Z contrib/fosite` 替代 `--released`，跳过当前版本的退出断言。
+4. 执行 `GOPROXY=direct python3 scripts/check_consumer.py --released` 逐个验证根模块和七个子模块。只复验本次两个模块时，追加 `. contrib/fosite`。复查历史安装时，用 `--version vX.Y.Z contrib/fosite` 替代 `--released`，跳过当前版本的退出断言。
 
 ### 5.3 正式版本安装验收
 
-2026-12-29，macOS arm64。每个模块使用单独的空 Go 项目，关闭工作区，不复制仓库的 `go.mod`、`go.sum` 或本地替换。使用 `GOPROXY=direct`，允许 Go 复用下载缓存。结果不代表第三方模块代理已同步。
+2026-12-30，macOS arm64。每个模块使用单独的空 Go 项目，关闭工作区，不复制仓库的 `go.mod`、`go.sum` 或本地替换。使用 `GOPROXY=direct`，允许 Go 复用下载缓存。结果不代表第三方模块代理已同步。
 
 | 模块 | 正式版本 | 标签对应提交 | 外部项目结果 |
 |---|---|---|---|
-| `github.com/apus-run/authxly` | `v0.1.2` | [12a654b](https://github.com/apus-run/authxly/commit/12a654bd231af290e2508b1698f5362cd2e06cc3) | Go 1.25.8 编译根包与 `resource`，无第三方依赖 |
+| `github.com/apus-run/authxly` | `v0.1.3` | [cae5822](https://github.com/apus-run/authxly/commit/cae5822275434c44857f19673f7523c84acfd2b0) | Go 1.25.8 编译根包与 `resource`，20 项回归测试通过，无第三方依赖 |
 | `storage/db` | `v0.1.0` | [e4a54d2](https://github.com/apus-run/authxly/commit/e4a54d2910923aa6cb5b1530e87384fbef742a46) | 安装、编译通过 |
 | `storage/rdb` | `v0.1.0` | `e4a54d2` | 安装、编译通过 |
 | `contrib/authnly` | `v0.1.0` | [06cd74a](https://github.com/apus-run/authxly/commit/06cd74a6b82dd43a6552d6e7fad2e72be211cda1) | 安装、编译通过 |
 | `contrib/authzly` | `v0.1.0` | `06cd74a` | 安装、编译通过 |
-| `contrib/fosite` | `v0.1.2` | [a8dace4](https://github.com/apus-run/authxly/commit/a8dace4d581807584132cd4b72d20a649162d2db) | 安装、编译、`Example_service` 和退出故障测试通过 |
+| `contrib/fosite` | `v0.1.3` | [8fc0cbe](https://github.com/apus-run/authxly/commit/8fc0cbec24632698c5a984c523c6247b206779d7) | 安装、编译、机器授权示例、退出故障和扩展端到端测试通过 |
 | `contrib/oidcclient` | `v0.1.0` | `06cd74a` | 安装、编译通过 |
-| `contrib/zitadel` | `v0.1.1` | `a8dace4` | 安装、编译和退出故障测试通过 |
+| `contrib/zitadel` | `v0.1.1` | [a8dace4](https://github.com/apus-run/authxly/commit/a8dace4d581807584132cd4b72d20a649162d2db) | 安装、编译和退出故障测试通过 |
 
-使用 Go 1.27.5 逐个验收表中八个模块，`go get`、`go test -mod=readonly`、`go mod verify` 和版本核对均通过。另用 Go 1.25.8 验证根模块。此次仅发布根模块、Fosite 和 ZITADEL，其他五个公开模块沿用原标签。
+使用 Go 1.27.5 逐个验收表中八个模块，`go get`、`go test -mod=readonly`、`go mod verify` 和版本核对均通过。此次仅发布根模块和 Fosite，其他六个公开模块沿用原标签。
 
-**退出故障验收**　两个独立项目分别只安装 [Fosite](../scripts/testdata/fosite/provider_test.go) 或 [ZITADEL](../scripts/testdata/zitadel/provider_test.go)，均自动选中表中的根模块版本。[TestLogoutFailure](../scripts/testdata/logout_test.go) 验证了以下行为。
+**维护版回归**　§5.1 的 PostgreSQL 主备全量检查和 Fosite 独立模式竞态测试均通过。发布前用本地文件代理预演，发布后在新的空项目从远端复验。两次解析的根模块和 Fosite 校验和一致。根模块项目用 Go 1.25.8 运行刷新、设备、交换、DPoP 和存储测试。Fosite 项目用 Go 1.27.5 运行 [TestP2RFCExtensionsFositeEndToEnd](../internal/providercheck/rfc_extensions_test.go)，核对刷新范围、设备授权、交换受众和 DPoP 记录时机。两个项目均无本地替换。
+
+**退出故障验收**　两个独立项目分别只安装 [Fosite](../scripts/testdata/fosite/provider_test.go) 或 [ZITADEL](../scripts/testdata/zitadel/provider_test.go)，脚本按各自的 `go.mod` 核对选中的根模块。Fosite 选中本次正式版，ZITADEL 保持其原有依赖。[TestLogoutFailure](../scripts/testdata/logout_test.go) 验证了以下行为。
 
 - 登录查询故障时，退出页和提交确认均返回 503，不重定向、不泄露底层错误、不调用 `EndSession`。服务恢复后原确认仍可使用。
 - `EndSession` 失败时返回 503，重复提交确认返回 403。宿主调用两次 `RetryLogout`，仅首次重新执行 `EndSession`。
