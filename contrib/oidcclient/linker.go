@@ -51,7 +51,7 @@ type AccountLinker interface {
 }
 
 // StoreLinker persists explicit (Issuer, Subject) -> localSubject mappings in
-// an authxly.Store. Wrap Store in a dedicated authxly.Namespace to isolate
+// an authxly.Store. Wrap Store in a dedicated kv.Namespace to isolate
 // upstream account links from OP protocol state.
 type StoreLinker struct {
 	Store ax.Store
@@ -113,7 +113,7 @@ func (l StoreLinker) Link(ctx context.Context, ext ExternalIdentity, localSubjec
 	}
 	key := linkKey(ext)
 	return l.Store.Update(ctx, func(tx ax.Tx) error {
-		raw, err := tx.Get(ctx, key)
+		raw, err := tx.State().Get(ctx, key)
 		if err != nil && !errors.Is(err, ax.ErrNotFound) {
 			return err
 		}
@@ -136,7 +136,7 @@ func (l StoreLinker) Link(ctx context.Context, ext ExternalIdentity, localSubjec
 		if err != nil {
 			return err
 		}
-		return tx.Set(ctx, key, buf)
+		return tx.StateTx().Set(ctx, key, buf)
 	})
 }
 
@@ -148,5 +148,5 @@ func (l StoreLinker) Unlink(ctx context.Context, ext ExternalIdentity) error {
 	if !ext.Valid() {
 		return ax.ErrDenied
 	}
-	return l.Store.Update(ctx, func(tx ax.Tx) error { return tx.Delete(ctx, linkKey(ext)) })
+	return l.Store.Update(ctx, func(tx ax.Tx) error { return tx.StateTx().Delete(ctx, linkKey(ext)) })
 }

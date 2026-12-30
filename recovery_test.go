@@ -272,7 +272,7 @@ func TestOutboxDeliveryAndRedaction(t *testing.T) {
 	}
 }
 
-func TestClockBoundariesAndOrphanConfirmedCleanup(t *testing.T) {
+func TestClockBoundariesAndConfirmationCleanup(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
 	l := ax.Ledger{
@@ -284,8 +284,15 @@ func TestClockBoundariesAndOrphanConfirmedCleanup(t *testing.T) {
 	if err := l.Begin(ctx, "p1", "s1", "pf1", "q=1", now); err != nil {
 		t.Fatalf("Begin: %v", err)
 	}
-	if err := setValue(ctx, l.Store, "confirmed/p1", []byte("true")); err != nil {
-		t.Fatalf("set confirmed/p1: %v", err)
+	if err := l.Store.Update(ctx, func(tx ax.Tx) error {
+		v, err := tx.Interaction(ctx, "p1")
+		if err != nil {
+			return err
+		}
+		v.Consent.Confirmation = &ax.Confirmation{SessionRef: "s1"}
+		return tx.PutInteraction(ctx, v)
+	}); err != nil {
+		t.Fatal(err)
 	}
 	now = now.Add(10*time.Minute - time.Nanosecond)
 	if q, _, err := l.Pending(ctx, "p1", "s1", "pf1"); err != nil || q != "q=1" {
@@ -296,13 +303,13 @@ func TestClockBoundariesAndOrphanConfirmedCleanup(t *testing.T) {
 		t.Fatalf("Pending at exact expiry = (%q, %v), want expired", q, err)
 	}
 
-	// Cleanup at exact expiry removes p/p1 and its orphaned confirmed/p1 flag.
+	// Cleanup at exact expiry removes the interaction and its embedded confirmation together.
 	removed, err := l.Cleanup(ctx, 10)
 	if err != nil || removed != 1 {
 		t.Fatalf("Cleanup = (%d, %v), want (1, nil)", removed, err)
 	}
-	if _, err := ax.Get(ctx, l.Store, "confirmed/p1"); !errors.Is(err, ax.ErrNotFound) {
-		t.Fatalf("expected confirmed/p1 deleted by Cleanup, got err=%v", err)
+	if err := l.Store.View(ctx, func(r ax.Reader) error { _, err := r.Interaction(ctx, "p1"); return err }); !errors.Is(err, ax.ErrNotFound) {
+		t.Fatalf("expected confirmation deleted by Cleanup, got err=%v", err)
 	}
 
 	// 2. Grant code expires at +1m and token expires at +599s.
@@ -314,25 +321,25 @@ func TestClockBoundariesAndOrphanConfirmedCleanup(t *testing.T) {
 		t.Fatalf("Approve g2: ok=%v err=%v", ok, err)
 	}
 	now = base.Add(time.Minute - time.Nanosecond)
-	if ref, _, err := l.Code(ctx, "g2"); err != nil || ref != "s2" {
-		t.Fatalf("Code at expires-1ns = (%q, %v), want valid", ref, err)
+	if g, _, err := l.CodeGrant(ctx, "g2"); err != nil || g.SessionRef != "s2" {
+		t.Fatalf("Code at expires-1ns = (%q, %v), want valid", g.SessionRef, err)
 	}
 	if ok, err := l.Publish(ctx, "g2", "s2", "tok2"); err != nil || !ok {
 		t.Fatalf("Publish tok2: ok=%v err=%v", ok, err)
 	}
 	tokIssuedAt := now
 	now = base.Add(time.Minute)
-	if ref, _, err := l.Code(ctx, "g2"); err != nil || ref != "" {
-		t.Fatalf("Code at exact expiry = (%q, %v), want expired", ref, err)
+	if g, _, err := l.CodeGrant(ctx, "g2"); err != nil || g.SessionRef != "" {
+		t.Fatalf("Code at exact expiry = (%q, %v), want expired", g.SessionRef, err)
 	}
 
 	now = tokIssuedAt.Add(599*time.Second - time.Nanosecond)
-	if ref, _, _, err := l.InspectToken(ctx, "tok2"); err != nil || ref != "s2" {
-		t.Fatalf("InspectToken at expires-1ns = (%q, %v), want valid", ref, err)
+	if token, err := l.InspectAccessToken(ctx, "tok2"); err != nil || token.SessionRef != "s2" {
+		t.Fatalf("InspectAccessToken at expires-1ns = (%q, %v), want valid", token.SessionRef, err)
 	}
 	now = tokIssuedAt.Add(599 * time.Second)
-	if ref, _, _, err := l.InspectToken(ctx, "tok2"); err != nil || ref != "" {
-		t.Fatalf("InspectToken at exact expiry = (%q, %v), want expired", ref, err)
+	if token, err := l.InspectAccessToken(ctx, "tok2"); err != nil || token.SessionRef != "" {
+		t.Fatalf("InspectAccessToken at exact expiry = (%q, %v), want expired", token.SessionRef, err)
 	}
 
 	// 3. LoginState expires at exactly +10m.

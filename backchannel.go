@@ -129,7 +129,7 @@ func (l Ledger) enqueueSessionLogoutJobs(c context.Context, t Tx, ref, subject s
 	if e := put(c, t, "bcl/tail", tail); e != nil {
 		return e
 	}
-	return t.Delete(c, "sp/"+ref)
+	return t.StateTx().Delete(c, "sp/"+ref)
 }
 
 // PendingLogoutJobs returns the number of queued back-channel logout jobs.
@@ -203,7 +203,7 @@ func (l Ledger) DeliverLogoutJobs(c context.Context, limit int, notify NotifyLog
 			if cur != seq {
 				return nil
 			}
-			if e := t.Delete(c, "bcl/"+strconv.FormatUint(seq, 10)); e != nil {
+			if e := t.StateTx().Delete(c, "bcl/"+strconv.FormatUint(seq, 10)); e != nil {
 				return e
 			}
 			if e := put(c, t, "bcl/head", seq+1); e != nil {

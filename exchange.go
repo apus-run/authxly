@@ -173,22 +173,7 @@ func (l Ledger) PublishExchange(c context.Context, in ExchangeIssue) (bool, erro
 			return e
 		}
 		bind.ID = in.GrantID
-		exp := now.Add(ttl)
-		if e = create(c, t, "g/"+grantRef, grant{
-			Binding: bind,
-			Ref:     sessionRef,
-			Expires: exp,
-			Used:    true,
-		}); e != nil {
-			return e
-		}
-		if e = enqueue(c, t, "g", grantRef, exp.Add(time.Second)); e != nil {
-			return e
-		}
-		if e = create(c, t, "t/"+accessHash, token{Code: grantRef, Audience: in.Audience, Scopes: in.Scopes, Expires: exp}); e != nil {
-			return e
-		}
-		if e = enqueue(c, t, "t", accessHash, exp.Add(time.Second)); e != nil {
+		if e = issueDirect(c, t, bind, Digest(accessHash), now, ttl); e != nil {
 			return e
 		}
 		if e = l.emit(c, t, EventTokenExchanged, accessHash, now); e != nil {

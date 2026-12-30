@@ -8,17 +8,23 @@ import (
 	"sync"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/storage/kv"
 )
 
 // Writers clone the last immutable snapshot. Readers only hold the mutex
 // long enough to take a reference to it.
 type Store struct {
+	*kv.Store
 	gate chan struct{}
 	mu   sync.Mutex
 	data map[string][]byte
 }
 
-func New() *Store { return &Store{gate: make(chan struct{}, 1), data: make(map[string][]byte)} }
+func New() *Store {
+	s := &Store{gate: make(chan struct{}, 1), data: make(map[string][]byte)}
+	s.Store = kv.New(driver{s})
+	return s
+}
 
 func (s *Store) snapshot(ctx context.Context) reader {
 	s.mu.Lock()
@@ -26,7 +32,7 @@ func (s *Store) snapshot(ctx context.Context) reader {
 	return reader{ctx, s.data}
 }
 
-func (s *Store) View(ctx context.Context, fn func(ax.Reader) error) error {
+func (s *Store) view(ctx context.Context, fn func(kv.Reader) error) error {
 	if ctx == nil || fn == nil {
 		return ax.ErrInvalid
 	}
@@ -41,7 +47,7 @@ func (s *Store) View(ctx context.Context, fn func(ax.Reader) error) error {
 	return ctx.Err()
 }
 
-func (s *Store) Update(ctx context.Context, fn func(ax.Tx) error) error {
+func (s *Store) update(ctx context.Context, fn func(kv.Tx) error) error {
 	if ctx == nil || fn == nil {
 		return ax.ErrInvalid
 	}
@@ -111,4 +117,14 @@ func (t *tx) Delete(ctx context.Context, k string) error {
 	}
 	delete(t.data, k)
 	return nil
+}
+
+type driver struct{ s *Store }
+
+func (d driver) View(ctx context.Context, fn func(kv.Reader) error) error {
+	return d.s.view(ctx, fn)
+}
+
+func (d driver) Update(ctx context.Context, fn func(kv.Tx) error) error {
+	return d.s.update(ctx, fn)
 }

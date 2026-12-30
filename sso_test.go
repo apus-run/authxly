@@ -127,8 +127,8 @@ func TestLedgerLogoutIsolationAndRetry(t *testing.T) {
 	if err := l.CancelLogout(ctx, "lc-cancel", "s1", "b1", "pf1"); err != nil {
 		t.Fatalf("cancel logout: %v", err)
 	}
-	if _, body, err := l.Token(ctx, "t1"); err != nil || body == nil {
-		t.Fatalf("cancel must not revoke s1 token: body=%q err=%v", body, err)
+	if token, err := l.InspectAccessToken(ctx, "t1"); err != nil || token.ID == "" {
+		t.Fatalf("cancel must not revoke s1 token: grant=%q err=%v", token.ID, err)
 	}
 
 	// Confirm logout for S1 (A17 + A18).
@@ -144,11 +144,11 @@ func TestLedgerLogoutIsolationAndRetry(t *testing.T) {
 	}
 
 	// S1 token is immediately revoked; S2 token remains active (A17).
-	if _, body, err := l.Token(ctx, "t1"); err != nil || body != nil {
-		t.Fatalf("s1 token must be revoked: body=%q err=%v", body, err)
+	if token, err := l.InspectAccessToken(ctx, "t1"); err != nil || token.ID != "" {
+		t.Fatalf("s1 token must be revoked: grant=%q err=%v", token.ID, err)
 	}
-	if _, body, err := l.Token(ctx, "t2"); err != nil || body == nil {
-		t.Fatalf("s2 token must remain active: body=%q err=%v", body, err)
+	if token, err := l.InspectAccessToken(ctx, "t2"); err != nil || token.ID == "" {
+		t.Fatalf("s2 token must remain active: grant=%q err=%v", token.ID, err)
 	}
 	pending, err := l.LogoutPending(ctx, "s1")
 	if err != nil || !pending {
@@ -180,8 +180,8 @@ func TestLedgerLogoutIsolationAndRetry(t *testing.T) {
 	if pending, err := l.LogoutPending(ctx, "s1"); err != nil || pending {
 		t.Fatalf("pending must clear after completion: %v %v", pending, err)
 	}
-	if _, body, err := l.Token(ctx, "t3"); err != nil || body == nil {
-		t.Fatalf("new session s3 must not be affected by s1 retry: body=%q err=%v", body, err)
+	if token, err := l.InspectAccessToken(ctx, "t3"); err != nil || token.ID == "" {
+		t.Fatalf("new session s3 must not be affected by s1 retry: grant=%q err=%v", token.ID, err)
 	}
 }
 

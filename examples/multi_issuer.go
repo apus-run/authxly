@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/storage/kv"
 )
 
 // IssuerRouter dispatches on configured HTTPS hosts and complete path
@@ -68,6 +69,6 @@ func (ir *IssuerRouter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // TenantStore returns an isolated store partition for a single (issuer, tenant)
 // pair on top of a shared physical Store.
-func TenantStore(shared ax.Store, issuer, tenant string) ax.Store {
-	return ax.Namespace(ax.Namespace(shared, issuer), tenant)
+func TenantStore(shared kv.Source, issuer, tenant string) ax.Store {
+	return kv.Namespace(kv.Namespace(shared, issuer), tenant)
 }

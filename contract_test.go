@@ -14,6 +14,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	ax "github.com/apus-run/authxly"
 )
@@ -33,14 +34,28 @@ func TestClientDirectoryContract(t *testing.T) {
 }
 
 type readerContract interface {
-	Get(context.Context, string) ([]byte, error)
+	Grant(context.Context, ax.GrantID) (ax.Grant, error)
+	GrantByFamily(context.Context, ax.FamilyID) (ax.Grant, error)
+	Token(context.Context, ax.Digest) (ax.Token, error)
+	Interaction(context.Context, ax.InteractionID) (ax.Interaction, error)
+	Grants(context.Context, ax.GrantQuery) (ax.GrantPage, error)
+	State() ax.StateReader
 }
 type txContract interface {
 	readerContract
-	Set(context.Context, string, []byte) error
-	Delete(context.Context, string) error
+	CreateGrant(context.Context, ax.Grant) error
+	ActivateGrant(context.Context, ax.Activation) error
+	RevokeGrant(context.Context, ax.GrantRevocation) error
+	CreateToken(context.Context, ax.Token) error
+	ConsumeToken(context.Context, ax.Digest, time.Time) error
+	RevokeToken(context.Context, ax.Digest, time.Time) error
+	PutInteraction(context.Context, ax.Interaction) error
+	DeleteInteraction(context.Context, ax.InteractionID) error
+	AppendEvent(context.Context, ax.Event) error
+	StateTx() ax.StateTx
 }
 type storeContract interface {
+	DeleteExpired(context.Context, time.Time, int) (int, error)
 	View(context.Context, func(ax.Reader) error) error
 	Update(context.Context, func(ax.Tx) error) error
 }

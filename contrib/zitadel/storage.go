@@ -3,7 +3,6 @@ package zitadel
 import (
 	"context"
 	"crypto/rand"
-
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -14,11 +13,10 @@ import (
 	"time"
 
 	ax "github.com/apus-run/authxly"
-	"github.com/zitadel/oidc/v3/pkg/oidc"
-	"github.com/zitadel/oidc/v3/pkg/op"
-
 	"github.com/apus-run/authxly/internal/check"
 	"github.com/apus-run/authxly/internal/ssohttp"
+	"github.com/zitadel/oidc/v3/pkg/oidc"
+	"github.com/zitadel/oidc/v3/pkg/op"
 )
 
 // Storage overlays the authorization code + S256 flow on native OP services.
@@ -191,7 +189,7 @@ func (s *Storage) SaveAuthCode(c context.Context, id, code string) error {
 }
 func (s *Storage) DeleteAuthRequest(c context.Context, id string) error {
 	// The OP calls this after Publish. A failed cleanup cannot undo issuance.
-	if err := s.db.Store.Update(c, func(t ax.Tx) error { return t.Delete(c, "confirmed/"+hash(id)) }); err != nil {
+	if err := s.db.Store.Update(c, func(t ax.Tx) error { return t.DeleteInteraction(c, ax.InteractionID(hash(id))) }); err != nil {
 		if errors.Is(err, ax.ErrCommitUnknown) {
 			return dependencyError(c, err)
 		}

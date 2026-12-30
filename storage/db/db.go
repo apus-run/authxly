@@ -12,11 +12,11 @@ import (
 	"errors"
 	"fmt"
 
+	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/storage/kv"
 	"github.com/apus-run/gala/components/db"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
-
-	ax "github.com/apus-run/authxly"
 )
 
 const (
@@ -46,6 +46,7 @@ type kvRecord struct {
 
 // Store adapts a caller-owned gala/components/db.Provider to authxly.Store.
 type Store struct {
+	*kv.Store
 	provider   db.Provider
 	table      string
 	lockKey    int64
@@ -75,6 +76,7 @@ func New(provider db.Provider, opts ...Option) *Store {
 	if !validIdentifier(s.table) {
 		panic("storage/db: invalid table name")
 	}
+	s.Store = kv.New(driver{s})
 	return s
 }
 
@@ -142,7 +144,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 }
 
 // View uses a single read-only snapshot on the primary.
-func (s *Store) View(ctx context.Context, fn func(ax.Reader) error) error {
+func (s *Store) view(ctx context.Context, fn func(kv.Reader) error) error {
 	if fn == nil {
 		return ax.ErrInvalid
 	}
@@ -150,7 +152,7 @@ func (s *Store) View(ctx context.Context, fn func(ax.Reader) error) error {
 }
 
 // Update serializes writes, including creation of previously absent keys.
-func (s *Store) Update(ctx context.Context, fn func(ax.Tx) error) error {
+func (s *Store) update(ctx context.Context, fn func(kv.Tx) error) error {
 	if fn == nil {
 		return ax.ErrInvalid
 	}
@@ -305,4 +307,13 @@ func (x *tx) Delete(ctx context.Context, key string) error {
 		ctx = x.ctx
 	}
 	return x.raw.WithContext(ctx).Table(x.table).Where("k = ?", key).Delete(&kvRecord{}).Error
+}
+
+type driver struct{ s *Store }
+
+func (d driver) View(ctx context.Context, fn func(kv.Reader) error) error {
+	return d.s.view(ctx, fn)
+}
+func (d driver) Update(ctx context.Context, fn func(kv.Tx) error) error {
+	return d.s.update(ctx, fn)
 }

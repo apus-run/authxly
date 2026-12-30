@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"errors"
 	"net"
 	"net/url"
 	"strconv"
@@ -14,14 +15,6 @@ import (
 	"time"
 	"unicode"
 )
-
-type serviceToken struct {
-	ServiceIdentity
-	Issuer         string
-	External       bool
-	ClientRevision string
-	Expires        time.Time
-}
 
 // AllowMachine checks whether a client_credentials request is permitted.
 // Identity scopes (openid, profile, email) are always rejected so machine tokens
@@ -92,11 +85,8 @@ func (l Ledger) PublishService(c context.Context, in ServiceIssue) (bool, error)
 			return ErrDenied
 		}
 		exp := now.Add(in.TTL)
-		st := serviceToken{ServiceIdentity: a, Issuer: l.Issuer, External: cl.ID != "", ClientRevision: v.Revision, Expires: exp}
-		if err = create(c, t, "st/"+in.AccessHash, st); err != nil {
-			return err
-		}
-		if err = enqueue(c, t, "st", in.AccessHash, exp); err != nil {
+		st := Token{Kind: KindService, Digest: Digest(in.AccessHash), ClientID: ClientID(a.ClientID), Audience: a.Audience, Scopes: a.Scopes, Issuer: l.Issuer, External: cl.ID != "", ClientRevision: v.Revision, IssuedAt: now, ExpiresAt: exp, RetainUntil: exp}
+		if err = t.CreateToken(c, st); err != nil {
 			return err
 		}
 		return l.emit(c, t, EventServiceTokenIssued, in.AccessHash, now)
@@ -105,37 +95,34 @@ func (l Ledger) PublishService(c context.Context, in ServiceIssue) (bool, error)
 }
 
 func (l Ledger) InspectServiceToken(c context.Context, hash string) (ServiceIdentity, time.Time, error) {
-	var st serviceToken
+	var st Token
 	err := l.Store.View(c, func(r Reader) error {
-		ok, err := load(c, r, "st/"+hash, &st)
-		if err != nil || !ok {
-			return err
-		}
-		if st.External != l.external() {
-			st = serviceToken{}
+		v, err := r.Token(c, Digest(hash))
+		if errors.Is(err, ErrNotFound) {
 			return nil
 		}
-		if !st.External {
-			v, found, err := clientAt(c, r, st.ClientID, Client{})
-			if err != nil {
-				return err
-			}
-			if !found || v.Revision != st.ClientRevision || !v.Allows(GrantTypeClientCredentials, st.Audience, st.Scopes) {
-				st = serviceToken{}
+		if err != nil || v.Kind != KindService || v.External != l.external() || !v.RevokedAt.IsZero() {
+			return err
+		}
+		if !v.External {
+			cl, found, e := clientAt(c, r, string(v.ClientID), Client{})
+			if e != nil || !found || v.ClientRevision != cl.Revision || !cl.Allows(GrantTypeClientCredentials, v.Audience, v.Scopes) {
+				return e
 			}
 		}
+		st = v
 		return nil
 	})
-	if err != nil || st.ClientID == "" || len(st.Scopes) == 0 || !l.now().Before(st.Expires) || l.Issuer != st.Issuer {
+	if err != nil || st.ClientID == "" || len(st.Scopes) == 0 || !l.now().Before(st.ExpiresAt) || l.Issuer != st.Issuer {
 		return ServiceIdentity{}, time.Time{}, err
 	}
 	if st.External {
-		v, found, err := resolveClient(c, l.Registry, st.ClientID)
-		if err != nil || !found || v.Revision != st.ClientRevision || !v.Allows(GrantTypeClientCredentials, st.Audience, st.Scopes) {
-			return ServiceIdentity{}, time.Time{}, err
+		cl, found, e := resolveClient(c, l.Registry, string(st.ClientID))
+		if e != nil || !found || cl.Revision != st.ClientRevision || !cl.Allows(GrantTypeClientCredentials, st.Audience, st.Scopes) {
+			return ServiceIdentity{}, time.Time{}, e
 		}
 	}
-	return st.ServiceIdentity, st.Expires, nil
+	return ServiceIdentity{ClientID: string(st.ClientID), Audience: st.Audience, Scopes: st.Scopes}, st.ExpiresAt, nil
 }
 
 func (l Ledger) RevokeServiceToken(c context.Context, hash string, owner ClientID) error {
@@ -144,12 +131,14 @@ func (l Ledger) RevokeServiceToken(c context.Context, hash string, owner ClientI
 	}
 	return l.Store.Update(c, func(t Tx) error {
 		now := l.now()
-		var st serviceToken
-		ok, err := load(c, t, "st/"+hash, &st)
-		if err != nil || !ok || !now.Before(st.Expires) || st.ClientID != string(owner) || st.Issuer != l.Issuer {
+		tok, err := t.Token(c, Digest(hash))
+		if errors.Is(err, ErrNotFound) {
+			return nil
+		}
+		if err != nil || tok.Kind != KindService || !tok.RevokedAt.IsZero() || !now.Before(tok.ExpiresAt) || tok.ClientID != owner || tok.Issuer != l.Issuer {
 			return err
 		}
-		if err = t.Delete(c, "st/"+hash); err != nil {
+		if err = t.RevokeToken(c, tok.Digest, now); err != nil {
 			return err
 		}
 		return l.emit(c, t, EventTokenRevoked, hash, now)
@@ -373,7 +362,7 @@ func (l Ledger) SaveClientSecrets(c context.Context, clientID string, creds []Cl
 	}
 	if len(creds) == 0 {
 		return l.Store.Update(c, func(t Tx) error {
-			return t.Delete(c, "csec/"+clientID)
+			return t.StateTx().Delete(c, "csec/"+clientID)
 		})
 	}
 	seen := make(map[string]struct{}, len(creds))

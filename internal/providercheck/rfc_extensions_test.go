@@ -24,6 +24,7 @@ import (
 
 	ax "github.com/apus-run/authxly"
 	f "github.com/apus-run/authxly/contrib/fosite"
+	"github.com/apus-run/authxly/storage/kv"
 	"github.com/apus-run/authxly/storage/memory"
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
@@ -78,12 +79,13 @@ func makeES256DPoPProof(t *testing.T, priv *ecdsa.PrivateKey, method, uri, jti s
 //   - RFC 9449 proof checking only (Bearer issuance, RequireDPoP and replay guard)
 //   - RFC 9101 JAR (signed request object on /par + RequireJAR)
 func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
-	store := &ackStore{Store: memory.New()}
+
 	sessions := newTestSessionBox("rfc_op")
 
 	srv := httptest.NewUnstartedServer(nil)
 	issuer := "https://" + srv.Listener.Addr().String()
-	scopedStore := ax.Namespace(store, issuer)
+	store := &ackStore{Store: kv.Namespace(memory.New(), issuer)}
+	scopedStore := store
 	ledger := ax.Ledger{Store: scopedStore, Issuer: issuer}
 
 	opKey, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -635,7 +637,7 @@ func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 		key := fmt.Sprintf("dc/%x", sha256.Sum256([]byte(devResp.DeviceCode)))
 		old, err := json.Marshal(map[string]any{"ClientID": "tv", "Status": ax.DeviceApproved, "Expires": time.Now().Add(time.Minute), "Payload": []byte("invalid")})
 		check(t, err)
-		check(t, scopedStore.Update(t.Context(), func(tx ax.Tx) error { return tx.Set(t.Context(), key, old) }))
+		check(t, scopedStore.Update(t.Context(), func(tx ax.Tx) error { return tx.StateTx().Set(t.Context(), key, old) }))
 		pollForm.Set("device_code", devResp.DeviceCode)
 		status, body = postForm("/token", "tv", deviceSecret, makeES256DPoPProof(t, dpopKey, http.MethodPost, issuer+"/token", "jti-device-invalid"), pollForm)
 		if status != 400 || !strings.Contains(string(body), "expired_token") || strings.Contains(string(body), "access_token") {

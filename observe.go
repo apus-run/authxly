@@ -140,3 +140,10 @@ func (s *observedStore) Update(ctx context.Context, fn func(Tx) error) error {
 	s.observe.record(ctx, Observation{Operation: "store.update", Outcome: outcome(err), Count: 1, Duration: time.Since(start)})
 	return err
 }
+
+func (s *observedStore) DeleteExpired(ctx context.Context, before time.Time, limit int) (int, error) {
+	start := time.Now()
+	n, err := s.Store.DeleteExpired(ctx, before, limit)
+	s.observe.record(ctx, Observation{Operation: "store.delete_expired", Outcome: outcome(err), Count: n, Duration: time.Since(start)})
+	return n, err
+}

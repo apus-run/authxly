@@ -170,7 +170,7 @@ func TestLogoutServiceEndToEnd(t *testing.T) {
 	if c1.PostLogoutRedirectURI != "" {
 		t.Fatalf("unregistered logout redirect must be stripped, got %q", c1.PostLogoutRedirectURI)
 	}
-	if _, body, _ := ledger.Token(ctx, "tok1"); body == nil {
+	if token, err := ledger.InspectAccessToken(ctx, "tok1"); err != nil || token.ID == "" {
 		t.Fatal("GET /logout must not revoke token")
 	}
 
@@ -224,7 +224,7 @@ func TestLogoutServiceEndToEnd(t *testing.T) {
 	if r.StatusCode != 200 {
 		t.Fatalf("cancel = %d, want 200", r.StatusCode)
 	}
-	if _, body, _ := ledger.Token(ctx, "tok1"); body == nil {
+	if token, err := ledger.InspectAccessToken(ctx, "tok1"); err != nil || token.ID == "" {
 		t.Fatal("cancel must not revoke tok1")
 	}
 
@@ -249,10 +249,10 @@ func TestLogoutServiceEndToEnd(t *testing.T) {
 	if r.StatusCode != 503 {
 		t.Fatalf("end timeout = %d, want 503", r.StatusCode)
 	}
-	if _, body, _ := ledger.Token(ctx, "tok1"); body != nil {
+	if token, err := ledger.InspectAccessToken(ctx, "tok1"); err != nil || token.ID != "" {
 		t.Fatal("tok1 must be revoked even when EndSession times out")
 	}
-	if _, body, _ := ledger.Token(ctx, "tok2"); body == nil {
+	if token, err := ledger.InspectAccessToken(ctx, "tok2"); err != nil || token.ID == "" {
 		t.Fatal("tok2 (other device) must remain active")
 	}
 	if pending, err := ledger.LogoutPending(ctx, "s1"); err != nil || !pending {
@@ -291,7 +291,7 @@ func TestLogoutServiceEndToEnd(t *testing.T) {
 	if err != nil || loc.String() != "https://rp.example/bye?state=ok9" {
 		t.Fatalf("redirect = %v, %v", loc, err)
 	}
-	if _, body, _ := ledger.Token(ctx, "tok2"); body != nil {
+	if token, err := ledger.InspectAccessToken(ctx, "tok2"); err != nil || token.ID != "" {
 		t.Fatal("tok2 must be revoked after s2 logout")
 	}
 	if got, _ := endedRef.Load().(string); got != "s2" {

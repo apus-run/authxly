@@ -11,19 +11,20 @@ import (
 	"time"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/storage/kv"
 )
 
 // Run measures wall time including contention. A benchmark fails if a write
 // is lost, an operation fails, or the stored payload has the wrong size.
-func Run(b *testing.B, s ax.Store) {
+func Run(b *testing.B, s kv.Source) {
 	for _, tenants := range []int{1, 8} {
 		for _, writes := range []int{0, 10, 100} {
 			b.Run(fmt.Sprintf("tenants=%d/write=%d", tenants, writes), func(b *testing.B) {
 				ctx := b.Context()
 				stores := make([]ax.Store, tenants)
 				for i := range stores {
-					stores[i] = ax.Namespace(s, fmt.Sprintf("bench-%d", i))
-					if err := stores[i].Update(ctx, func(t ax.Tx) error { return t.Set(ctx, "row", make([]byte, 512)) }); err != nil {
+					stores[i] = kv.Namespace(s, fmt.Sprintf("bench-%d", i))
+					if err := stores[i].Update(ctx, func(t ax.Tx) error { return t.StateTx().Set(ctx, "row", make([]byte, 512)) }); err != nil {
 						b.Fatal(err)
 					}
 				}
@@ -41,7 +42,7 @@ func Run(b *testing.B, s ax.Store) {
 						var err error
 						if i%10 < writes/10 {
 							err = store.Update(ctx, func(tx ax.Tx) error {
-								v, e := tx.Get(ctx, "row")
+								v, e := tx.State().Get(ctx, "row")
 								if e != nil {
 									return e
 								}
@@ -49,7 +50,7 @@ func Run(b *testing.B, s ax.Store) {
 									return ax.ErrInvalid
 								}
 								binary.BigEndian.PutUint64(v, binary.BigEndian.Uint64(v)+1)
-								return tx.Set(ctx, "row", v)
+								return tx.StateTx().Set(ctx, "row", v)
 							})
 						} else {
 							var v []byte

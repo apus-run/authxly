@@ -18,6 +18,7 @@ import (
 	ax "github.com/apus-run/authxly"
 	f "github.com/apus-run/authxly/contrib/fosite"
 	"github.com/apus-run/authxly/contrib/oidcclient"
+	"github.com/apus-run/authxly/storage/kv"
 	"github.com/apus-run/authxly/storage/memory"
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
@@ -105,7 +106,7 @@ func TestP2M3UpstreamOIDCFederation(t *testing.T) {
 			Scopes: []string{"openid", "profile", "email"},
 		}}},
 	}, ax.Dependencies{
-		Store: ax.Namespace(sharedStore, "upstream-op"),
+		Store: kv.Namespace(sharedStore, "upstream-op"),
 		Claims: ax.ReadProfile(func(_ context.Context, sub, _ string, _ []string) (ax.Profile, error) {
 			// Both upstream-alice and upstream-bob share the exact same verified email!
 			return ax.Profile{
@@ -127,7 +128,7 @@ func TestP2M3UpstreamOIDCFederation(t *testing.T) {
 	t.Cleanup(upSrv.Close)
 
 	// --- 2. Upstream OIDC RP Client (contrib/oidcclient) + Explicit Account Linker ---
-	linker := oidcclient.StoreLinker{Store: ax.Namespace(sharedStore, "downstream-op/links")}
+	linker := oidcclient.StoreLinker{Store: kv.Namespace(sharedStore, "downstream-op/links")}
 	check(t, linker.Link(t.Context(), oidcclient.ExternalIdentity{
 		Issuer:  upIssuer,
 		Subject: "upstream-alice",
@@ -141,7 +142,7 @@ func TestP2M3UpstreamOIDCFederation(t *testing.T) {
 		RedirectURI:        downUpstreamCallback,
 		FetchUserInfo:      true,
 		RequireIssuerParam: true,
-		Store:              ax.Namespace(sharedStore, "downstream-op/upstream-rp"),
+		Store:              kv.Namespace(sharedStore, "downstream-op/upstream-rp"),
 		HTTPClient:         upSrv.Client(),
 	})
 	check(t, err)
@@ -163,7 +164,7 @@ func TestP2M3UpstreamOIDCFederation(t *testing.T) {
 			Scopes: []string{"openid", "profile"},
 		}}},
 	}, ax.Dependencies{
-		Store: ax.Namespace(sharedStore, "downstream-op/protocol"),
+		Store: kv.Namespace(sharedStore, "downstream-op/protocol"),
 		Claims: ax.ReadProfile(func(_ context.Context, sub, _ string, _ []string) (ax.Profile, error) {
 			return ax.Profile{Name: "Local " + sub}, nil
 		}),

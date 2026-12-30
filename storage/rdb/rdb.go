@@ -13,10 +13,10 @@ import (
 	"strings"
 	"time"
 
+	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/storage/kv"
 	"github.com/apus-run/gala/components/rdb"
 	"github.com/apus-run/gala/components/rdb/script"
-
-	ax "github.com/apus-run/authxly"
 )
 
 const (
@@ -79,6 +79,7 @@ func WithLockTTL(ttl time.Duration) Option {
 
 // Store adapts a caller-owned gala/components/rdb.Provider to authxly.Store.
 type Store struct {
+	*kv.Store
 	provider rdb.Provider
 	prefix   string
 	lockTTL  time.Duration
@@ -109,6 +110,7 @@ func New(provider rdb.Provider, opts ...Option) *Store {
 	if s.lockTTL <= 0 {
 		panic("storage/rdb: lock TTL must be positive")
 	}
+	s.Store = kv.New(driver{s})
 	return s
 }
 
@@ -131,14 +133,14 @@ func (s *Store) readHash(ctx context.Context, key string) ([]byte, error) {
 
 // View holds the same lease as writers. A lost lease invalidates the
 // entire snapshot, even if the callback already read all its keys.
-func (s *Store) View(ctx context.Context, fn func(ax.Reader) error) error {
+func (s *Store) view(ctx context.Context, fn func(kv.Reader) error) error {
 	if fn == nil {
 		return ax.ErrInvalid
 	}
 	return s.transaction(ctx, true, func(t *tx) error { return fn(&t.reader) })
 }
 
-func (s *Store) Update(ctx context.Context, fn func(ax.Tx) error) error {
+func (s *Store) update(ctx context.Context, fn func(kv.Tx) error) error {
 	if fn == nil {
 		return ax.ErrInvalid
 	}
@@ -297,4 +299,13 @@ func (x *tx) commit(token string) error {
 		return ErrLockLost
 	}
 	return nil
+}
+
+type driver struct{ s *Store }
+
+func (d driver) View(ctx context.Context, fn func(kv.Reader) error) error {
+	return d.s.view(ctx, fn)
+}
+func (d driver) Update(ctx context.Context, fn func(kv.Tx) error) error {
+	return d.s.update(ctx, fn)
 }

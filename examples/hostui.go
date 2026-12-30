@@ -8,6 +8,7 @@ import (
 	ax "github.com/apus-run/authxly"
 	opimpl "github.com/apus-run/authxly/contrib/fosite"
 	dbstore "github.com/apus-run/authxly/storage/db"
+	"github.com/apus-run/authxly/storage/kv"
 	galadb "github.com/apus-run/gala/components/db"
 )
 
@@ -102,7 +103,7 @@ func MountFull(
 	readProfile ax.ClaimsSource,
 ) error {
 	op, err := opimpl.New(c, ax.Dependencies{
-		Store:  ax.Namespace(dbstore.New(provider), c.Issuer),
+		Store:  kv.Namespace(dbstore.New(provider), c.Issuer),
 		Claims: readProfile,
 		Browser: ax.Browser{
 			Login:      login,

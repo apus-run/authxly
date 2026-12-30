@@ -8,6 +8,7 @@ import (
 	"time"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/storage/kv"
 	"github.com/apus-run/authxly/storage/memory"
 )
 
@@ -34,7 +35,7 @@ func (s *commitFailStore) Update(c context.Context, fn func(ax.Tx) error) error 
 }
 
 func setValue(ctx context.Context, store ax.Store, key string, value []byte) error {
-	return store.Update(ctx, func(tx ax.Tx) error { return tx.Set(ctx, key, value) })
+	return store.Update(ctx, func(tx ax.Tx) error { return tx.StateTx().Set(ctx, key, value) })
 }
 
 func TestUpdateCommitUnknownAndUpdateOnce(t *testing.T) {
@@ -43,7 +44,7 @@ func TestUpdateCommitUnknownAndUpdateOnce(t *testing.T) {
 	wrapped := &commitFailStore{Store: base, commitErr: errors.New("connection reset"), commitOK: false}
 
 	err := wrapped.Update(c, func(tx ax.Tx) error {
-		return tx.Set(c, "k", []byte("v"))
+		return tx.StateTx().Set(c, "k", []byte("v"))
 	})
 	if !errors.Is(err, ax.ErrCommitUnknown) {
 		t.Fatalf("expected ErrCommitUnknown, got %v", err)
@@ -54,7 +55,7 @@ func TestUpdateCommitUnknownAndUpdateOnce(t *testing.T) {
 	calls := 0
 	err = ax.UpdateOnce(c, wrapped, "op-1", func(tx ax.Tx) error {
 		calls++
-		return tx.Set(c, "invoice", []byte("paid"))
+		return tx.StateTx().Set(c, "invoice", []byte("paid"))
 	})
 	if err != nil || calls != 1 {
 		t.Fatalf("UpdateOnce lost-ack recovery: err=%v calls=%d", err, calls)
@@ -73,15 +74,15 @@ func TestProtectStoreAtRest(t *testing.T) {
 	ctx := context.Background()
 	raw := memory.New()
 
-	if _, err := ax.ProtectStore(nil, make([]byte, 32)); err == nil {
+	if _, err := kv.Protect(nil, make([]byte, 32)); err == nil {
 		t.Fatal("expected error for nil store")
 	}
-	if _, err := ax.ProtectStore(raw, make([]byte, 16)); err == nil {
+	if _, err := kv.Protect(raw, make([]byte, 16)); err == nil {
 		t.Fatal("expected error for short key")
 	}
 
 	key := bytes.Repeat([]byte{0x42}, 32)
-	ps, err := ax.ProtectStore(raw, key)
+	ps, err := kv.Protect(raw, key)
 	if err != nil {
 		t.Fatalf("ProtectStore: %v", err)
 	}
@@ -124,7 +125,7 @@ func TestProtectStoreAtRest(t *testing.T) {
 
 	// Full Ledger flow works transparently over ProtectStore + Namespace.
 	now := time.Now().UTC()
-	ns := ax.Namespace(ps, "issuer-a")
+	ns := kv.Namespace(ps, "issuer-a")
 	l := ax.Ledger{Store: ns, Issuer: "https://a.example.com", Now: func() time.Time { return now }}
 	if err := l.Begin(ctx, "i1", "s1", "p1", "q=1", now); err != nil {
 		t.Fatalf("Begin over ProtectStore: %v", err)
@@ -135,8 +136,8 @@ func TestProtectStoreAtRest(t *testing.T) {
 	if ok, err := l.Publish(ctx, "g1", "s1", "t1"); err != nil || !ok {
 		t.Fatalf("Publish over ProtectStore: ok=%v err=%v", ok, err)
 	}
-	if ref, _, _, err := l.InspectToken(ctx, "t1"); err != nil || ref != "s1" {
-		t.Fatalf("InspectToken over ProtectStore = (%q, %v)", ref, err)
+	if token, err := l.InspectAccessToken(ctx, "t1"); err != nil || token.SessionRef != "s1" {
+		t.Fatalf("InspectAccessToken over ProtectStore = (%q, %v)", token.SessionRef, err)
 	}
 	if n, err := l.DeliverEvents(ctx, 10, func(context.Context, ax.Event) error { return nil }); err != nil || n != 3 {
 		t.Fatalf("DeliverEvents over ProtectStore = (%d, %v), want (3, nil)", n, err)

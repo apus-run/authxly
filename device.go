@@ -93,7 +93,7 @@ type DevicePollResult struct {
 type deviceRecord struct {
 	UserCode          string
 	Status            DeviceStatus
-	Binding           binding
+	Binding           Grant
 	Interval          time.Duration
 	LastPoll, Expires time.Time
 }
@@ -165,7 +165,7 @@ func (l Ledger) BeginDevice(c context.Context, deviceHash, userCode string, clie
 		var e error
 		exp := now.Add(ttl)
 		rec := deviceRecord{
-			Binding:  binding{External: l.external(), Grant: Grant{ClientRevision: v.Revision, Issuer: l.Issuer, ClientID: ClientID(v.ID), Audience: audience, Scopes: scopes, GrantType: GrantTypeDeviceCode}},
+			Binding:  Grant{External: l.external(), ClientRevision: v.Revision, Issuer: l.Issuer, ClientID: ClientID(v.ID), Audience: audience, Scopes: scopes, GrantType: GrantTypeDeviceCode},
 			UserCode: norm,
 			Status:   DevicePending,
 			Interval: interval,
@@ -212,7 +212,7 @@ func (l Ledger) LookupDeviceByUserCode(c context.Context, userCode string) (Devi
 		if ok, err := l.registered(c, r, rec.Binding); !ok {
 			return err
 		}
-		bindingSnapshot = rec.Binding.Grant
+		bindingSnapshot = rec.Binding
 		out = DeviceState{
 			ClientID:  string(rec.Binding.ClientID),
 			Audience:  rec.Binding.Audience,
@@ -286,7 +286,7 @@ func (l Ledger) ApproveDevice(c context.Context, userCode, subject, sessionRef s
 		if e = put(c, t, "dc/"+idx.DeviceHash, rec); e != nil {
 			return e
 		}
-		if e = t.Delete(c, "du/"+norm); e != nil {
+		if e = t.StateTx().Delete(c, "du/"+norm); e != nil {
 			return e
 		}
 		if e = recordSessionParticipant(c, t, sessionRef, subject, string(rec.Binding.ClientID)); e != nil {
@@ -326,7 +326,7 @@ func (l Ledger) DenyDevice(c context.Context, userCode string) (bool, error) {
 		if e = put(c, t, "dc/"+idx.DeviceHash, rec); e != nil {
 			return e
 		}
-		if e = t.Delete(c, "du/"+norm); e != nil {
+		if e = t.StateTx().Delete(c, "du/"+norm); e != nil {
 			return e
 		}
 		if e = l.emit(c, t, EventDeviceDenied, idx.DeviceHash, now); e != nil {
@@ -357,7 +357,7 @@ func (l Ledger) PollDeviceChecked(c context.Context, deviceHash, clientID, acces
 }
 
 func readDevice(c context.Context, r Reader, key, clientID string) (deviceRecord, []byte, error) {
-	data, err := r.Get(c, key)
+	data, err := r.State().Get(c, key)
 	if errors.Is(err, ErrNotFound) {
 		return deviceRecord{}, nil, nil
 	}
@@ -399,11 +399,11 @@ func (l Ledger) pollDevice(c context.Context, deviceHash, clientID, accessHash s
 		if !valid {
 			return DevicePollResult{Status: DeviceAccessDenied}, nil
 		}
-		if ok, err := l.externalGrantCurrent(c, rec.Binding.Grant); !ok {
+		if ok, err := l.externalGrantCurrent(c, rec.Binding); !ok {
 			return DevicePollResult{Status: DeviceAccessDenied}, err
 		}
 		if check != nil {
-			if err := check(rec.Status, rec.Binding.Grant); err != nil {
+			if err := check(rec.Status, rec.Binding); err != nil {
 				return DevicePollResult{}, err
 			}
 		}
@@ -422,11 +422,11 @@ func (l Ledger) pollDevice(c context.Context, deviceHash, clientID, accessHash s
 			return nil
 		}
 		if !now.Before(rec.Expires) {
-			if e = t.Delete(c, key); e != nil {
+			if e = t.StateTx().Delete(c, key); e != nil {
 				return e
 			}
 			if rec.Status == DevicePending && rec.UserCode != "" {
-				if e = t.Delete(c, "du/"+rec.UserCode); e != nil {
+				if e = t.StateTx().Delete(c, "du/"+rec.UserCode); e != nil {
 					return e
 				}
 			}
@@ -435,7 +435,7 @@ func (l Ledger) pollDevice(c context.Context, deviceHash, clientID, accessHash s
 		}
 		switch rec.Status {
 		case DeviceAccessDenied:
-			if e = t.Delete(c, key); e != nil {
+			if e = t.StateTx().Delete(c, key); e != nil {
 				return e
 			}
 			out = DevicePollResult{Status: DeviceAccessDenied}
@@ -462,7 +462,7 @@ func (l Ledger) pollDevice(c context.Context, deviceHash, clientID, accessHash s
 				out.Status = DevicePending
 				return nil
 			}
-			if e = t.Delete(c, key); e != nil {
+			if e = t.StateTx().Delete(c, key); e != nil {
 				return e
 			}
 			valid, e := l.bindingCurrent(c, t, rec.Binding)
@@ -481,28 +481,13 @@ func (l Ledger) pollDevice(c context.Context, deviceHash, clientID, accessHash s
 				out = DevicePollResult{Status: DeviceAccessDenied}
 				return nil
 			}
-			tokExp := now.Add(accessTTL)
-			if e = create(c, t, "g/"+deviceHash, grant{
-				Binding: rec.Binding,
-				Ref:     string(rec.Binding.SessionRef),
-				Expires: tokExp,
-				Used:    true,
-			}); e != nil {
-				return e
-			}
-			if e = enqueue(c, t, "g", deviceHash, tokExp.Add(time.Second)); e != nil {
-				return e
-			}
-			if e = create(c, t, "t/"+accessHash, token{Code: deviceHash, Scopes: rec.Binding.Scopes, Audience: rec.Binding.Audience, Expires: tokExp}); e != nil {
-				return e
-			}
-			if e = enqueue(c, t, "t", accessHash, tokExp.Add(time.Second)); e != nil {
+			if e = issueDirect(c, t, rec.Binding, Digest(accessHash), now, accessTTL); e != nil {
 				return e
 			}
 			if e = l.emit(c, t, EventCodeExchanged, accessHash, now); e != nil {
 				return e
 			}
-			out = DevicePollResult{Status: DeviceApproved, Grant: rec.Binding.Grant, Interval: rec.Interval}
+			out = DevicePollResult{Status: DeviceApproved, Grant: rec.Binding, Interval: rec.Interval}
 			return nil
 		default:
 			out = DevicePollResult{Status: DeviceExpired}

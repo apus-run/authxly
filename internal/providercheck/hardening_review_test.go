@@ -30,6 +30,7 @@ import (
 
 	ax "github.com/apus-run/authxly"
 	f "github.com/apus-run/authxly/contrib/fosite"
+	"github.com/apus-run/authxly/storage/kv"
 	"github.com/apus-run/authxly/storage/memory"
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
@@ -77,7 +78,7 @@ type hardeningEnv struct {
 	statusFail   atomic.Bool
 	grantPanics  atomic.Bool
 	grantsIssued atomic.Int64
-	store        ax.Store
+	store        kv.Source
 }
 
 const leakSentinel = "SECRET-INTERNAL db-password=hunter2"
@@ -104,7 +105,7 @@ func newHardeningEnv(t *testing.T, withConsents bool) *hardeningEnv {
 	check(t, err)
 
 	deps := ax.Dependencies{
-		Store: ax.Namespace(e.store, e.issuer),
+		Store: kv.Namespace(e.store, e.issuer),
 		Browser: ax.Browser{
 			Login: e.sessions,
 			Status: ax.StatusFunc(func(ctx context.Context, ref, sub string) (bool, error) {

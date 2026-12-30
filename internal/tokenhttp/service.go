@@ -191,7 +191,7 @@ func (s Service) Handler(revoke bool) http.HandlerFunc {
 				down()
 				return
 			}
-			token = ax.AccessToken{Grant: rg.Grant, Expires: until, OfflineSurvivesLogout: rg.OfflineSurvivesLogout}
+			token = ax.AccessToken{Grant: rg.Grant, Scopes: rg.Scopes, Expires: until}
 			kind = "refresh_token"
 		}
 		a := token.Access()

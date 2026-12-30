@@ -24,6 +24,7 @@ import (
 	n "github.com/apus-run/authnly/core"
 	ax "github.com/apus-run/authxly"
 	f "github.com/apus-run/authxly/contrib/fosite"
+	"github.com/apus-run/authxly/storage/kv"
 	"github.com/apus-run/authxly/storage/memory"
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
@@ -42,7 +43,7 @@ type p1DiscoveryMeta struct {
 
 func TestP1M2FositeEndToEnd(t *testing.T) {
 	h := makeHost()
-	store := ax.Namespace(memory.New(), "p1-m2-fosite")
+	store := kv.Namespace(memory.New(), "p1-m2-fosite")
 	var tokenBySession sync.Map
 	issueSession := func() (n.TokenValue, string) {
 		tok := h.issue()
@@ -126,7 +127,7 @@ func TestP1M2FositeEndToEnd(t *testing.T) {
 			},
 		},
 		Tokens: ax.Tokens{
-			Refresh: &ax.RefreshConfig{OnlineTTL: 10 * time.Minute, OfflineTTL: 24 * time.Hour},
+			Refresh: &ax.RefreshConfig{OnlineTTL: 45 * time.Second, OfflineTTL: 24 * time.Hour},
 			AllowService: func(_ context.Context, svc ax.ServiceIdentity) (bool, error) {
 				return svc.ClientID == "svc" && svc.Audience == "api", nil
 			},
@@ -340,6 +341,9 @@ func TestP1M2FositeEndToEnd(t *testing.T) {
 	check(t, err)
 	tok1, err := webCfg.Exchange(ctx, loc1.Query().Get("code"), oauth2.VerifierOption(ver1))
 	check(t, err)
+	if ttl := time.Until(tok1.Expiry); ttl <= 0 || ttl > 45*time.Second {
+		t.Fatalf("unexpected initial access lifetime %v", ttl)
+	}
 	rawID1, _ := tok1.Extra("id_token").(string)
 	idTok1, err := provider.Verifier(&oidc.Config{ClientID: "web"}).Verify(ctx, rawID1)
 	check(t, err)
@@ -387,6 +391,9 @@ func TestP1M2FositeEndToEnd(t *testing.T) {
 	rotRes, rotBody := rotate(tok1.RefreshToken)
 	if rotRes.StatusCode != http.StatusOK || rotBody["refresh_token"] == "" {
 		t.Fatalf("M2.2 rotation failed: status=%d body=%+v", rotRes.StatusCode, rotBody)
+	}
+	if ttl, ok := rotBody["expires_in"].(float64); !ok || ttl <= 0 || ttl > 45 {
+		t.Fatalf("unexpected rotated access lifetime %v", ttl)
 	}
 	newRT := rotBody["refresh_token"].(string)
 	if rotBody["scope"] != "openid" {

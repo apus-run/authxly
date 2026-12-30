@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	ax "github.com/apus-run/authxly"
 )
@@ -74,7 +75,7 @@ func (c Config) rotateRefresh(w http.ResponseWriter, r *http.Request, db ax.Ledg
 		return
 	}
 	rotation.Scopes = access.Scopes
-	_, rotated, err := db.RotateRefresh(r.Context(), rotation)
+	rotatedGrant, rotated, err := db.RotateRefresh(r.Context(), rotation)
 	if err != nil {
 		reject(503, "temporarily_unavailable")
 		return
@@ -87,7 +88,7 @@ func (c Config) rotateRefresh(w http.ResponseWriter, r *http.Request, db ax.Ledg
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"access_token":  newAccess,
 		"token_type":    "Bearer",
-		"expires_in":    599,
+		"expires_in":    max(0, min(599, int(time.Until(rotatedGrant.ExpiresAt)/time.Second))),
 		"scope":         strings.Join(access.Scopes, " "),
 		"refresh_token": newRefresh,
 	})

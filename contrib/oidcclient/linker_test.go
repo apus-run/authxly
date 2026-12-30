@@ -7,6 +7,7 @@ import (
 	"time"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/storage/kv"
 	"github.com/apus-run/authxly/storage/memory"
 )
 
@@ -14,7 +15,7 @@ func TestStoreLinkerLifecycleAndNoEmailAutoMerge(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 27, 8, 0, 0, 0, time.UTC)
 	linker := StoreLinker{
-		Store: ax.Namespace(memory.New(), "upstream/links"),
+		Store: kv.Namespace(memory.New(), "upstream/links"),
 		Now:   func() time.Time { return now },
 	}
 

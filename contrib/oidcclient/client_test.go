@@ -20,6 +20,7 @@ import (
 	"time"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/storage/kv"
 	"github.com/apus-run/authxly/storage/memory"
 	"github.com/apus-run/authxly/storetest"
 )
@@ -250,7 +251,7 @@ func TestClientFullFlowAndSecurityBoundaries(t *testing.T) {
 	redirectURI := hostOrigin + "/upstream/callback"
 
 	idp := newMockUpstreamIdP(t, issuer, clientID, clientSecret, nowFn)
-	store := ax.Namespace(memory.New(), "upstream/rp")
+	store := kv.Namespace(memory.New(), "upstream/rp")
 
 	client, err := New(context.Background(), Config{
 		Name:               "corp-idp",

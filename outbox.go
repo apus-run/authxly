@@ -144,7 +144,7 @@ func (a *Admin) Requeue(ctx context.Context, id string) error {
 }
 
 func advance(ctx context.Context, t Tx, prefix string, head uint64) error {
-	if err := t.Delete(ctx, prefix+strconv.FormatUint(head, 10)); err != nil {
+	if err := t.StateTx().Delete(ctx, prefix+strconv.FormatUint(head, 10)); err != nil {
 		return err
 	}
 	return put(ctx, t, prefix+"head", head+1)

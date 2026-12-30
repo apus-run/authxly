@@ -5,15 +5,16 @@ import (
 	"fmt"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/storage/kv"
 	"github.com/apus-run/authxly/storage/memory"
 )
 
 func ExampleUpdateOnce() {
 	ctx := context.Background()
-	inbox := ax.Namespace(memory.New(), "billing")
+	inbox := kv.Namespace(memory.New(), "billing")
 	for range 2 {
 		err := ax.UpdateOnce(ctx, inbox, "event-1", func(tx ax.Tx) error {
-			return tx.Set(ctx, "invoice", []byte("paid"))
+			return tx.StateTx().Set(ctx, "invoice", []byte("paid"))
 		})
 		if err != nil {
 			panic(err)

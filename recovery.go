@@ -29,14 +29,23 @@ type workItem struct {
 }
 
 func pushWork(c context.Context, t Tx, prefix string, w workItem) error {
-	var n uint64
-	if _, e := load(c, t, prefix+"tail", &n); e != nil {
-		return e
+	var tail uint64
+	if _, err := load(c, t, prefix+"tail", &tail); err != nil {
+		return err
 	}
-	if e := create(c, t, prefix+strconv.FormatUint(n, 10), w); e != nil {
-		return e
+	if err := create(c, t, prefix+strconv.FormatUint(tail, 10), w); err != nil {
+		return err
 	}
-	return put(c, t, prefix+"tail", n+1)
+	return put(c, t, prefix+"tail", tail+1)
+}
+
+// AppendEvent implements Tx.AppendEvent for stores using the built-in outbox.
+// It writes through the supplied transaction so workers see committed events only.
+func AppendEvent(c context.Context, t Tx, e Event) error {
+	if e.ID == "" || e.Kind == "" || e.OccurredAt.IsZero() {
+		return ErrInvalid
+	}
+	return pushWork(c, t, workEvents, workItem{Event: e})
 }
 
 func (l Ledger) emit(c context.Context, t Tx, kind, ref string, at time.Time) error {
@@ -47,7 +56,7 @@ func (l Ledger) emit(c context.Context, t Tx, kind, ref string, at time.Time) er
 		Reference:  ref,
 		OccurredAt: at.UTC(),
 	}
-	return pushWork(c, t, workEvents, workItem{Event: evt})
+	return t.AppendEvent(c, evt)
 }
 
 // DeliverEvents drains up to limit persisted outbox events in FIFO order using
@@ -89,39 +98,42 @@ func (l Ledger) OutboxOldest(c context.Context) (time.Time, bool, error) {
 
 // Committed checks whether a stateful protocol record already committed when a
 // prior transaction ended with an unknown outcome. Supported kinds:
-// "grant", "token", "revoke_session", "logout_pending", "service_token",
+// "grant", "code", "token", "revoke_session", "logout_pending", "service_token",
 // "refresh_token", "refresh_family".
 func (l Ledger) Committed(c context.Context, kind, ref string) (bool, error) {
 	if ref == "" {
 		return false, ErrDenied
 	}
-	var key string
-	switch kind {
-	case "grant":
-		key = "g/" + ref
-	case "token":
-		key = "t/" + ref
-	case "revoke_session":
-		key = "f/" + ref
-	case "logout_pending":
-		key = "logout_pending/" + ref
-	case "service_token":
-		key = "st/" + ref
-	case "refresh_token":
-		key = "rt/" + ref
-	case "refresh_family":
-		key = "rf/" + ref
-	default:
-		return false, ErrDenied
-	}
-	_, err := Get(c, l.Store, key)
-	if errors.Is(err, ErrNotFound) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return true, nil
+	var found bool
+	err := l.Store.View(c, func(r Reader) error {
+		var err error
+		switch kind {
+		case "grant":
+			_, err = r.Grant(c, GrantID(ref))
+		case "refresh_family":
+			_, err = r.GrantByFamily(c, FamilyID(ref))
+		case "token", "service_token", "refresh_token", "code":
+			var v Token
+			v, err = r.Token(c, Digest(ref))
+			if err == nil {
+				want := map[string]TokenKind{"token": KindAccess, "service_token": KindService, "refresh_token": KindRefresh, "code": KindCode}
+				found = v.Kind == want[kind]
+				return nil
+			}
+		case "revoke_session":
+			_, err = r.State().Get(c, "f/"+ref)
+		case "logout_pending":
+			_, err = r.State().Get(c, "logout_pending/"+ref)
+		default:
+			return ErrDenied
+		}
+		if errors.Is(err, ErrNotFound) {
+			return nil
+		}
+		found = err == nil
+		return err
+	})
+	return found && err == nil, err
 }
 
 // RetryLogouts discovers and retries pending session ends after a restart.
@@ -274,7 +286,7 @@ func Checkpoint(c context.Context, s Store, previous, next string) error {
 		return ErrDenied
 	}
 	return s.Update(c, func(t Tx) error {
-		v, e := t.Get(c, "checkpoint")
+		v, e := t.State().Get(c, "checkpoint")
 		if errors.Is(e, ErrNotFound) {
 			if previous != "" {
 				return ErrConflict
@@ -287,7 +299,7 @@ func Checkpoint(c context.Context, s Store, previous, next string) error {
 		if e = create(c, t, "checkpoint/"+fingerprint(next), true); e != nil {
 			return e
 		}
-		return t.Set(c, "checkpoint", []byte(next))
+		return t.StateTx().Set(c, "checkpoint", []byte(next))
 	})
 }
 
@@ -372,7 +384,7 @@ func (l Ledger) Backfill(c context.Context, kind, id string) error {
 			if e != nil {
 				return e
 			}
-			_, errPend := t.Get(c, "logout_pending/"+id)
+			_, errPend := t.State().Get(c, "logout_pending/"+id)
 			if errPend != nil && !errors.Is(errPend, ErrNotFound) {
 				return errPend
 			}
@@ -397,7 +409,7 @@ func (l Ledger) Backfill(c context.Context, kind, id string) error {
 				if v.At.IsZero() {
 					return ErrDenied
 				}
-				at = v.At.Add(interactionTTL)
+				at = v.At.Add(InteractionTTL)
 			}
 			if at.IsZero() {
 				return ErrDenied
@@ -416,7 +428,7 @@ func (l Ledger) Backfill(c context.Context, kind, id string) error {
 func archived(c context.Context, r Reader, kind, id string, write Tx) (bool, error) {
 	hash := sha256.Sum256([]byte(id))
 	key := "archive/" + kind + "/" + hex.EncodeToString(hash[:2])
-	b, e := r.Get(c, key)
+	b, e := r.State().Get(c, key)
 	if e != nil && !errors.Is(e, ErrNotFound) {
 		return false, e
 	}
@@ -429,7 +441,7 @@ func archived(c context.Context, r Reader, kind, id string, write Tx) (bool, err
 		}
 	}
 	if write != nil {
-		return false, write.Set(c, key, append(b, hash[:]...))
+		return false, write.StateTx().Set(c, key, append(b, hash[:]...))
 	}
 	return false, nil
 }
@@ -447,7 +459,7 @@ func (l Ledger) Reclaim(c context.Context, kind, id string, after time.Time) err
 			key = "receipt/" + fingerprint(id)
 		} else {
 			for _, pendKey := range []string{"logout/" + id, "logout_pending/" + id} {
-				if _, e := t.Get(c, pendKey); !errors.Is(e, ErrNotFound) {
+				if _, e := t.State().Get(c, pendKey); !errors.Is(e, ErrNotFound) {
 					if e != nil {
 						return e
 					}
@@ -455,7 +467,7 @@ func (l Ledger) Reclaim(c context.Context, kind, id string, after time.Time) err
 				}
 			}
 		}
-		b, e := t.Get(c, key)
+		b, e := t.State().Get(c, key)
 		if errors.Is(e, ErrNotFound) {
 			return nil
 		}
@@ -468,6 +480,6 @@ func (l Ledger) Reclaim(c context.Context, kind, id string, after time.Time) err
 		if _, e = archived(c, t, kind, id, t); e != nil {
 			return e
 		}
-		return t.Delete(c, key)
+		return t.StateTx().Delete(c, key)
 	})
 }

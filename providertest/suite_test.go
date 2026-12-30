@@ -171,7 +171,8 @@ func newTestProvider(t *testing.T) http.Handler {
 			return
 		}
 		code := r.FormValue("code")
-		ref, body, err := ledger.Code(r.Context(), shaHex(code))
+		grant, body, err := ledger.CodeGrant(r.Context(), shaHex(code))
+		ref := string(grant.SessionRef)
 		if err != nil || body == nil {
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = w.Write([]byte(`{"error":"invalid_grant"}`))
@@ -207,8 +208,8 @@ func newTestProvider(t *testing.T) http.Handler {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		_, body, err := ledger.Token(r.Context(), shaHex(raw))
-		if err != nil || body == nil {
+		token, err := ledger.InspectAccessToken(r.Context(), shaHex(raw))
+		if err != nil || token.ID == "" {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="authxly", error="invalid_token"`)
 			w.WriteHeader(http.StatusUnauthorized)
 			return

@@ -14,8 +14,11 @@
 //
 // # State, reliability, and recovery
 //
-// Pass a distinct [Namespace] per tenant, issuer, and engine. Use [Store.View]
-// to read a snapshot and [Store.Update] for transactional changes. On [ErrCommitUnknown], never return
+// Use a dedicated store per tenant, issuer, and engine. KV-backed stores
+// can use storage/kv.Namespace. [Store.View] reads a snapshot of [Grant],
+// [Token] and [Interaction]. [Store.Update] commits transitions and events
+// together. [Store.DeleteExpired] bounds cleanup across record types.
+// On [ErrCommitUnknown], never return
 // a credential or replay issuance. [UpdateOnce] deduplicates local consumer
 // work by immutable operation ID. Use [Checkpoint] and [Ready] to guard
 // against stale snapshot rollbacks, [Ledger.Backfill] for legacy index

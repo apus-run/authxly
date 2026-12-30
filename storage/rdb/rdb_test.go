@@ -2,6 +2,7 @@ package rdb
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"io"
 	"net"
@@ -12,6 +13,7 @@ import (
 	"github.com/alicebob/miniredis/v2"
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/internal/storebench"
+	"github.com/apus-run/authxly/storage/kv"
 	"github.com/apus-run/authxly/storetest"
 	galardb "github.com/apus-run/gala/components/rdb"
 )
@@ -29,7 +31,7 @@ func openMiniRedisStore(t testing.TB, opts ...Option) (*Store, *miniredis.Minire
 
 func TestRedisContract(t *testing.T) {
 	s, _ := openMiniRedisStore(t)
-	storetest.Run(t, s)
+	storetest.Run(t, func() ax.Store { return kv.Namespace(s, rand.Text()) })
 }
 
 func TestLeaseLost(t *testing.T) {
@@ -43,7 +45,7 @@ func TestLeaseLost(t *testing.T) {
 				err = s.View(ctx, func(r ax.Reader) error { expire(); return nil })
 			} else {
 				err = s.Update(ctx, func(tx ax.Tx) error {
-					if e := tx.Set(ctx, "k", []byte("v")); e != nil {
+					if e := tx.StateTx().Set(ctx, "k", []byte("v")); e != nil {
 						return e
 					}
 					expire()
@@ -97,7 +99,7 @@ func TestViewLeaseAndCancellation(t *testing.T) {
 		defer cancel()
 		done := make(chan error, 1)
 		go func() {
-			done <- s.Update(blocked, func(tx ax.Tx) error { return tx.Set(blocked, "x", []byte("new")) })
+			done <- s.Update(blocked, func(tx ax.Tx) error { return tx.StateTx().Set(blocked, "x", []byte("new")) })
 		}()
 		if err := <-done; !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("writer bypassed read lease: %v", err)
@@ -156,7 +158,7 @@ func TestLostCommitReply(t *testing.T) {
 	calls := 0
 	err = s.Update(t.Context(), func(tx ax.Tx) error {
 		calls++
-		return tx.Set(t.Context(), "key", []byte("committed"))
+		return tx.StateTx().Set(t.Context(), "key", []byte("committed"))
 	})
 	if !dropped.Load() || calls != 1 || !errors.Is(err, ax.ErrCommitUnknown) || errors.Is(err, ax.ErrConflict) {
 		t.Fatalf("lost reply: dropped=%v calls=%d err=%v", dropped.Load(), calls, err)

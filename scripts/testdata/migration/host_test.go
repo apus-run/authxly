@@ -124,7 +124,7 @@ func TestCutover(t *testing.T) {
 		if !pending {
 			t.Fatal("administrative logout missing before handoff")
 		}
-		check(t, update(ctx, s, func(tx ax.Tx) error { return tx.Set(ctx, "effect/cutover", []byte("accepted")) }))
+		check(t, update(ctx, s, func(tx ax.Tx) error { return tx.StateTx().Set(ctx, "effect/cutover", []byte("accepted")) }))
 		check(t, ax.Checkpoint(ctx, s, "live", "new-frozen"))
 	case "recover":
 		check(t, ax.Checkpoint(ctx, s, "", "recovered"))
@@ -133,10 +133,10 @@ func TestCutover(t *testing.T) {
 		verifySessions(t, l, false)
 		resumeLogout(t, l, "active", "")
 		if err := update(ctx, s, func(tx ax.Tx) error {
-			if v, err := tx.Get(ctx, "effect/cutover"); err != nil || string(v) != "accepted" {
+			if v, err := tx.State().Get(ctx, "effect/cutover"); err != nil || string(v) != "accepted" {
 				return errors.New("latest effect lost")
 			}
-			got, err := tx.Get(ctx, "effect/"+state.EventID)
+			got, err := tx.State().Get(ctx, "effect/"+state.EventID)
 			if err != nil || string(got) != "once" {
 				return errors.New("missing business effect")
 			}
@@ -412,7 +412,7 @@ func prepareHandoff(t *testing.T, l ax.Ledger, state *handoff) {
 	// Lose the queue acknowledgement after the business transaction committed.
 	_, err = l.DeliverEvents(ctx, 1, func(ctx context.Context, e ax.Event) error {
 		state.EventID = e.ID
-		if err := ax.UpdateOnce(ctx, l.Store, e.ID, func(tx ax.Tx) error { return tx.Set(ctx, "effect/"+e.ID, []byte("once")) }); err != nil {
+		if err := ax.UpdateOnce(ctx, l.Store, e.ID, func(tx ax.Tx) error { return tx.StateTx().Set(ctx, "effect/"+e.ID, []byte("once")) }); err != nil {
 			return err
 		}
 		return failure
@@ -500,10 +500,10 @@ func verifyCompletion(t *testing.T, l ax.Ledger) {
 		}
 		events++
 		return ax.UpdateOnce(ctx, l.Store, "finish/"+e.Reference, func(tx ax.Tx) error {
-			if _, err := tx.Get(ctx, "effect/finish"); !errors.Is(err, ax.ErrNotFound) {
+			if _, err := tx.State().Get(ctx, "effect/finish"); !errors.Is(err, ax.ErrNotFound) {
 				return errors.New("duplicate logout effect")
 			}
-			return tx.Set(ctx, "effect/finish", []byte("once"))
+			return tx.StateTx().Set(ctx, "effect/finish", []byte("once"))
 		})
 	})
 	check(t, err)
@@ -511,7 +511,7 @@ func verifyCompletion(t *testing.T, l ax.Ledger) {
 		t.Fatalf("unexpected logout completions: %d", events)
 	}
 	check(t, update(ctx, l.Store, func(tx ax.Tx) error {
-		if v, err := tx.Get(ctx, "effect/finish"); err != nil || string(v) != "once" {
+		if v, err := tx.State().Get(ctx, "effect/finish"); err != nil || string(v) != "once" {
 			return errors.New("missing logout effect")
 		}
 		return nil

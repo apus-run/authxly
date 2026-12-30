@@ -8,21 +8,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	n "github.com/apus-run/authnly/core"
-	ax "github.com/apus-run/authxly"
-	f "github.com/apus-run/authxly/contrib/fosite"
-	z "github.com/apus-run/authxly/contrib/zitadel"
-	dbstore "github.com/apus-run/authxly/storage/db"
-	"github.com/apus-run/authxly/storage/memory"
-	"github.com/apus-run/authxly/storetest"
-	"github.com/apus-run/authzly/core/policy"
-	galadb "github.com/apus-run/gala/components/db"
-	"github.com/coreos/go-oidc/v3/oidc"
-	_ "github.com/lib/pq"
-	s "github.com/zitadel/oidc/v3/example/server/storage"
-	"github.com/zitadel/oidc/v3/pkg/op"
-	"golang.org/x/oauth2"
-	gormpg "gorm.io/driver/postgres"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -34,6 +19,23 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	n "github.com/apus-run/authnly/core"
+	ax "github.com/apus-run/authxly"
+	f "github.com/apus-run/authxly/contrib/fosite"
+	z "github.com/apus-run/authxly/contrib/zitadel"
+	dbstore "github.com/apus-run/authxly/storage/db"
+	"github.com/apus-run/authxly/storage/kv"
+	"github.com/apus-run/authxly/storage/memory"
+	"github.com/apus-run/authxly/storetest"
+	"github.com/apus-run/authzly/core/policy"
+	galadb "github.com/apus-run/gala/components/db"
+	"github.com/coreos/go-oidc/v3/oidc"
+	_ "github.com/lib/pq"
+	s "github.com/zitadel/oidc/v3/example/server/storage"
+	"github.com/zitadel/oidc/v3/pkg/op"
+	"golang.org/x/oauth2"
+	gormpg "gorm.io/driver/postgres"
 )
 
 const callback = "https://rp.example.org/callback"
@@ -152,21 +154,25 @@ func TestShared(t *testing.T) {
 			for _, name := range []string{"fosite", "zitadel"} {
 				host := makeHost()
 				exercise(t, name, "services", host, host.issue(), st, nil)
-				ns := ax.Namespace(other, name)
-				if _, e := ax.Get(t.Context(), ns, "expiry/t/tail"); e != nil {
-					t.Fatal(e)
-				}
+				ns := kv.Namespace(other, name)
+				check(t, ns.View(t.Context(), func(r ax.Reader) error {
+					page, err := r.Grants(t.Context(), ax.GrantQuery{Subject: "alice", ClientID: "web"})
+					if err == nil && len(page.Grants) == 0 {
+						t.Fatal("second connection pool cannot see grants")
+					}
+					return err
+				}))
 			}
 		})
 	}
 }
-func shared(t *testing.T, db ax.Store) {
+func shared(t *testing.T, db kv.Source) {
 	h := makeHost()
 	session := h.issue()
 	var probes []func() error
 	for _, name := range []string{"fosite", "zitadel"} {
 		exercise(t, name, "shared", h, session, db, &probes)
-		exercise(t, name, "manage", h, session, ax.Namespace(db, "second-tenant"), nil)
+		exercise(t, name, "manage", h, session, kv.Namespace(db, "second-tenant"), nil)
 		t.Log("tenant management", name)
 	}
 	if len(probes) != 2 {
@@ -182,9 +188,9 @@ func shared(t *testing.T, db ax.Store) {
 		}
 	}
 }
-func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue, db ax.Store, probes *[]func() error) {
+func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue, db kv.Source, probes *[]func() error) {
 	deps := ax.Dependencies{
-		Store: ax.Namespace(db, name),
+		Store: kv.Namespace(db, name),
 		Browser: ax.Browser{
 			Login:  host.login,
 			Status: host,
@@ -223,7 +229,7 @@ func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue,
 	if mode == "rollback" {
 		// Fail the final issuance event after the token and grant writes.
 		deps.Store = faultStore{deps.Store, func(key string) bool {
-			return strings.HasSuffix(key, "/issued") && armed.CompareAndSwap(true, false)
+			return key == ax.EventCodeExchanged && armed.CompareAndSwap(true, false)
 		}}
 	}
 	srv := httptest.NewUnstartedServer(nil)

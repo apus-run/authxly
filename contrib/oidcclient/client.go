@@ -94,7 +94,7 @@ type Config struct {
 	// ClockSkew defaults to 30 seconds.
 	ClockSkew time.Duration
 	// Store persists one-time upstream login state transactions. Wrap with a
-	// dedicated authxly.Namespace to isolate RP state from OP state.
+	// dedicated kv.Namespace to isolate RP state from OP state.
 	Store ax.Store
 	// HTTPClient is used for discovery, JWKS, token exchange, and UserInfo.
 	HTTPClient *http.Client
@@ -347,7 +347,7 @@ func (c *Client) StartLogin(w http.ResponseWriter, r *http.Request, opts StartOp
 		return err
 	}
 	if err := c.store.Update(r.Context(), func(tx ax.Tx) error {
-		return tx.Set(r.Context(), stateKey(state), raw)
+		return tx.StateTx().Set(r.Context(), stateKey(state), raw)
 	}); err != nil {
 		return err
 	}
@@ -543,14 +543,14 @@ func (c *Client) consumeState(ctx context.Context, state, browserHash string) (s
 	var rec stateRecord
 	err := c.store.Update(ctx, func(tx ax.Tx) error {
 		rec = stateRecord{}
-		raw, err := tx.Get(ctx, key)
+		raw, err := tx.State().Get(ctx, key)
 		if errors.Is(err, ax.ErrNotFound) {
 			return ErrInvalidState
 		}
 		if err != nil {
 			return err
 		}
-		if err := tx.Delete(ctx, key); err != nil {
+		if err := tx.StateTx().Delete(ctx, key); err != nil {
 			return err
 		}
 		if err := json.Unmarshal(raw, &rec); err != nil {

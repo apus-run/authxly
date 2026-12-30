@@ -2,7 +2,7 @@ package authxly
 
 import (
 	"context"
-	"slices"
+	"errors"
 	"time"
 )
 
@@ -39,53 +39,7 @@ func (c *RefreshConfig) TTL(offline bool) time.Duration {
 }
 
 // RefreshGrant describes the persisted metadata of a refresh token family.
-type RefreshGrant struct {
-	Grant
-	FamilyID              FamilyID
-	Offline               bool
-	OfflineSurvivesLogout bool
-}
-
-type refreshFamily struct {
-	Code                  string
-	Binding               binding
-	Ref                   string
-	Current               string
-	Offline               bool
-	OfflineSurvivesLogout bool
-	Revoked               bool
-	Expires               time.Time
-}
-
-type refreshToken struct {
-	Family  string
-	Used    bool
-	Expires time.Time
-}
-
-func (l Ledger) familyActive(c context.Context, r Reader, rf refreshFamily, now time.Time) (bool, error) {
-	if rf.Revoked || !rf.Binding.Refresh || !now.Before(rf.Expires) {
-		return false, nil
-	}
-	if valid, err := l.bindingCurrent(c, r, rf.Binding); err != nil || !valid {
-		return false, err
-	}
-	// Pre-upgrade grants had no family link. Their durable receipts still
-	// apply after the short-lived grant has been collected.
-	var g grant
-	if ok, err := load(c, r, "g/"+rf.Code, &g); err != nil || g.Revoked {
-		return false, err
-	} else if !ok {
-		if revoked, err := grantRevocation(c, r, rf.Code); err != nil || revoked {
-			return false, err
-		}
-	}
-	if rf.Offline && rf.OfflineSurvivesLogout {
-		return true, nil
-	}
-	b, err := blocked(c, r, rf.Ref)
-	return !b && err == nil, err
-}
+type RefreshGrant struct{ Grant }
 
 // BoundRefresh checks authorization for a refresh token or its derived access token.
 // Online tokens always verify both host session liveness and policy.
@@ -109,118 +63,25 @@ type RefreshIssue struct {
 	TTL                            time.Duration
 }
 
-// PublishWithRefresh atomically consumes an authorization code, publishes an
-// access token, and creates an independent refresh token family with its first
-// single-use refresh token.
-func (l Ledger) PublishWithRefresh(c context.Context, in RefreshIssue) (bool, error) {
-	codeHash, ref, familyID := string(in.GrantID), string(in.SessionRef), string(in.FamilyID)
-	accessHash, refreshHash := in.AccessHash, in.RefreshHash
-	if codeHash == "" || ref == "" || accessHash == "" || familyID == "" || refreshHash == "" || in.TTL <= 0 {
+// PublishWithRefresh activates one rotation chain under the original grant.
+func (l Ledger) PublishWithRefresh(ctx context.Context, in RefreshIssue) (bool, error) {
+	if in.FamilyID == "" || in.RefreshHash == "" || in.TTL <= 0 {
 		return false, ErrDenied
 	}
-	if l.external() {
-		g, _, err := l.CodeGrant(c, codeHash)
-		if err != nil || g.ID == "" {
-			return false, err
-		}
-	}
-	issued := false
-	e := l.Store.Update(c, func(t Tx) error {
-		issued = false
-		now := l.now()
-		g, ok, e := l.consumeCode(c, t, codeHash, ref, now)
-		if !ok {
-			return e
-		}
-		if !g.Binding.Refresh || in.Offline && !slices.Contains(g.Binding.Scopes, "offline_access") {
-			return ErrDenied
-		}
-		if e = create(c, t, "gf/"+codeHash, familyID); e != nil {
-			return e
-		}
-		famExp := now.Add(in.TTL)
-		fam := refreshFamily{
-			Code:                  codeHash,
-			Binding:               g.Binding,
-			Ref:                   ref,
-			Current:               refreshHash,
-			Offline:               in.Offline,
-			OfflineSurvivesLogout: in.Offline && in.OfflineSurvivesLogout,
-			Expires:               famExp,
-		}
-		if e = create(c, t, "rf/"+familyID, fam); e != nil {
-			return e
-		}
-		if e = enqueue(c, t, "rf", familyID, famExp); e != nil {
-			return e
-		}
-		if e = create(c, t, "rt/"+refreshHash, refreshToken{Family: familyID, Expires: famExp}); e != nil {
-			return e
-		}
-		if e = enqueue(c, t, "rt", refreshHash, famExp); e != nil {
-			return e
-		}
-		if e = create(c, t, "t/"+accessHash, token{Code: codeHash, Family: familyID, Audience: g.Binding.Audience, Scopes: g.Binding.Scopes, Expires: now.Add(599 * time.Second)}); e != nil {
-			return e
-		}
-		if e = enqueue(c, t, "t", accessHash, now.Add(600*time.Second)); e != nil {
-			return e
-		}
-		if e = l.emit(c, t, EventCodeExchanged, accessHash, now); e != nil {
-			return e
-		}
-		if e = l.emit(c, t, EventRefreshIssued, familyID, now); e != nil {
-			return e
-		}
-		issued = true
-		return create(c, t, "e/"+codeHash+"/issued", true)
-	})
-	return issued && e == nil, e
+	return l.publish(ctx, in)
 }
 
-func (rf refreshFamily) grant(id string) RefreshGrant {
-	return RefreshGrant{
-		Grant: rf.Binding.Grant, FamilyID: FamilyID(id),
-		Offline: rf.Offline, OfflineSurvivesLogout: rf.Offline && rf.OfflineSurvivesLogout,
+func issueRefresh(ctx context.Context, tx Tx, g Grant, id Digest, now time.Time, ttl time.Duration) error {
+	expiry := now.Add(ttl)
+	if expiry.After(g.ExpiresAt) {
+		expiry = g.ExpiresAt
 	}
+	return tx.CreateToken(ctx, Token{Digest: id, Kind: KindRefresh, GrantID: g.ID, Audience: g.Audience, Scopes: g.Scopes, IssuedAt: now, ExpiresAt: expiry, RetainUntil: g.ExpiresAt})
 }
 
-// Both lookups apply the same expiry and revocation checks before reporting
-// reuse. Cleanup timing must not decide whether a credential is actionable.
-func (l Ledger) lookupRefresh(c context.Context, hash string) (RefreshGrant, time.Time, bool, error) {
-	if hash == "" {
-		return RefreshGrant{}, time.Time{}, false, nil
-	}
-	var out RefreshGrant
-	var expiry time.Time
-	var reused bool
-	err := l.Store.View(c, func(r Reader) error {
-		now := l.now()
-		var rt refreshToken
-		if ok, err := load(c, r, "rt/"+hash, &rt); err != nil || !ok || !now.Before(rt.Expires) {
-			return err
-		}
-		var rf refreshFamily
-		if ok, err := load(c, r, "rf/"+rt.Family, &rf); err != nil || !ok {
-			return err
-		}
-		if valid, err := l.familyActive(c, r, rf, now); !valid {
-			return err
-		}
-		out = rf.grant(rt.Family)
-		expiry = rt.Expires
-		reused = rt.Used || rf.Current != hash
-		return nil
-	})
-	if err != nil {
-		return RefreshGrant{}, time.Time{}, false, err
-	}
-	if out.FamilyID != "" {
-		if valid, err := l.externalGrantCurrent(c, out.Grant); !valid {
-			return RefreshGrant{}, time.Time{}, false, err
-		}
-	}
-	return out, expiry, reused, nil
+func (l Ledger) lookupRefresh(ctx context.Context, hash string) (RefreshGrant, time.Time, bool, error) {
+	tok, g, err := l.lookup(ctx, Digest(hash), KindRefresh)
+	return RefreshGrant{g}, tok.ExpiresAt, !tok.UsedAt.IsZero(), err
 }
 
 // PeekRefresh performs a read-only lookup of a refresh token before rotation.
@@ -257,72 +118,33 @@ func (l Ledger) RotateRefresh(c context.Context, in Rotation) (RefreshGrant, boo
 		rotated = false
 		out = RefreshGrant{}
 		now := l.now()
-		var rt refreshToken
-		ok, e := load(c, t, "rt/"+oldRefreshHash, &rt)
-		if e != nil || !ok || !now.Before(rt.Expires) {
+		rt, g, e := l.resolve(c, t, Digest(oldRefreshHash), KindRefresh, now)
+		if e != nil || g.ID == "" || g.ClientID != in.ClientID {
 			return e
 		}
-		var rf refreshFamily
-		ok, e = load(c, t, "rf/"+rt.Family, &rf)
-		if e != nil || !ok || rf.Binding.ClientID != in.ClientID || rf.Binding.Issuer != l.Issuer {
-			return e
-		}
-		if valid, err := l.familyActive(c, t, rf, now); !valid {
-			return err
-		}
-		if rt.Used || rf.Current != oldRefreshHash {
-			rf.Revoked = true
-			if e = put(c, t, "rf/"+rt.Family, rf); e != nil {
-				return e
-			}
-			var g grant
-			gok, e := load(c, t, "g/"+rf.Code, &g)
-			if e != nil {
-				return e
-			}
-			if gok && !g.Revoked {
-				g.Revoked = true
-				if e = put(c, t, "g/"+rf.Code, g); e != nil {
-					return e
-				}
-			}
-			return l.emit(c, t, EventRefreshReused, rt.Family, now)
+		if !rt.UsedAt.IsZero() {
+			return l.revoke(c, t, g, now, EventRefreshReused, string(g.FamilyID))
 		}
 		scopes := in.Scopes
 		if scopes == nil {
-			scopes = rf.Binding.Scopes
+			scopes = g.Scopes
 		}
-		if !scopeSubset(scopes, rf.Binding.Scopes) {
+		if !scopeSubset(scopes, g.Scopes) {
 			return ErrDenied
 		}
-		rt.Used = true
-		if e = put(c, t, "rt/"+oldRefreshHash, rt); e != nil {
+		if e = t.ConsumeToken(c, rt.Digest, now); e != nil {
 			return e
 		}
-		newExp := now.Add(refreshTTL)
-		if newExp.After(rf.Expires) {
-			newExp = rf.Expires
-		}
-		if e = create(c, t, "rt/"+newRefreshHash, refreshToken{Family: rt.Family, Expires: newExp}); e != nil {
+		if e = issueRefresh(c, t, g, Digest(newRefreshHash), now, refreshTTL); e != nil {
 			return e
 		}
-		if e = enqueue(c, t, "rt", newRefreshHash, newExp); e != nil {
+		if e = issueAccess(c, t, g, Digest(newAccessHash), scopes, now, 599*time.Second); e != nil {
 			return e
 		}
-		rf.Current = newRefreshHash
-		if e = put(c, t, "rf/"+rt.Family, rf); e != nil {
+		if e = l.emit(c, t, EventRefreshRotated, string(g.FamilyID), now); e != nil {
 			return e
 		}
-		if e = create(c, t, "t/"+newAccessHash, token{Code: rf.Code, Family: rt.Family, Audience: rf.Binding.Audience, Scopes: scopes, Expires: now.Add(599 * time.Second)}); e != nil {
-			return e
-		}
-		if e = enqueue(c, t, "t", newAccessHash, now.Add(600*time.Second)); e != nil {
-			return e
-		}
-		if e = l.emit(c, t, EventRefreshRotated, rt.Family, now); e != nil {
-			return e
-		}
-		out = rf.grant(rt.Family)
+		out = RefreshGrant{g}
 		rotated = true
 		return nil
 	})
@@ -351,40 +173,37 @@ func (l Ledger) RevokeRefreshToken(c context.Context, refreshHash string, owns f
 	}
 	return l.Store.Update(c, func(t Tx) error {
 		now := l.now()
-		var rt refreshToken
-		ok, e := load(c, t, "rt/"+refreshHash, &rt)
-		if e != nil || !ok || !now.Before(rt.Expires) {
-			return e
+		tok, err := t.Token(c, Digest(refreshHash))
+		if errors.Is(err, ErrNotFound) {
+			return nil
 		}
-		var rf refreshFamily
-		ok, e = load(c, t, "rf/"+rt.Family, &rf)
-		if e != nil || !ok || rf.Revoked || !now.Before(rf.Expires) || rf.Binding.Issuer != l.Issuer || !owns(rf.Binding.Grant) {
-			return e
+		if err != nil || tok.Kind != KindRefresh || !now.Before(tok.ExpiresAt) {
+			return err
 		}
-		rf.Revoked = true
-		if e = put(c, t, "rf/"+rt.Family, rf); e != nil {
-			return e
+		g, err := t.Grant(c, tok.GrantID)
+		if errors.Is(err, ErrNotFound) {
+			return nil
 		}
-		return l.emit(c, t, EventRefreshRevoked, rt.Family, now)
+		if err != nil || g.FamilyID == "" || g.Issuer != l.Issuer || !now.Before(g.ExpiresAt) || !owns(g) {
+			return err
+		}
+		return l.revoke(c, t, g, now, EventRefreshRevoked, string(g.FamilyID))
 	})
 }
 
-// RevokeFamily atomically revokes a refresh token family by its internal family ID.
-// Unknown or already-revoked families are idempotent no-ops.
-func (l Ledger) RevokeFamily(c context.Context, familyID string) error {
-	if familyID == "" {
+// RevokeFamily resolves the stable family alias and revokes its grant.
+func (l Ledger) RevokeFamily(ctx context.Context, id string) error {
+	if id == "" {
 		return ErrDenied
 	}
-	return l.Store.Update(c, func(t Tx) error {
-		var rf refreshFamily
-		ok, e := load(c, t, "rf/"+familyID, &rf)
-		if e != nil || !ok || rf.Revoked {
-			return e
+	return l.Store.Update(ctx, func(t Tx) error {
+		g, err := t.GrantByFamily(ctx, FamilyID(id))
+		if errors.Is(err, ErrNotFound) {
+			return nil
 		}
-		rf.Revoked = true
-		if e = put(c, t, "rf/"+familyID, rf); e != nil {
-			return e
+		if err != nil {
+			return err
 		}
-		return l.emit(c, t, EventRefreshRevoked, familyID, l.now())
+		return l.revoke(ctx, t, g, l.now(), EventRefreshRevoked, id)
 	})
 }

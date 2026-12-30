@@ -3,7 +3,6 @@ package ssohttp
 import (
 	"context"
 	"crypto/subtle"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
@@ -216,7 +215,7 @@ func (f *Flow) Get(b ax.Binding) (ax.Prompt, error) {
 		return p, nil
 	}
 	if f.Callback != nil {
-		if _, err := ax.Get(ctx, f.Host.Store, "confirmed/"+Digest(r.id)); err == nil {
+		if _, err := confirmationData(ctx, f.Host.Store, Digest(r.id)); err == nil {
 			return ax.Prompt{}, ax.ErrDenied
 		} else if !errors.Is(err, ax.ErrNotFound) {
 			return ax.Prompt{}, err
@@ -401,33 +400,25 @@ func (f *Flow) Issued(ctx context.Context, code string, a Approval) {
 
 // Native OP callbacks run after the consent POST. This marker is not a code.
 // The ledger still consumes the pending interaction atomically at SaveAuthCode.
-type confirmation struct {
-	SessionRef string
-	Decision   ax.GrantDecision
-}
-
 func (f *Flow) issue(ctx context.Context, a Approval) (string, error) {
 	if f.Callback == nil {
 		return f.IssueCode(ctx, a)
 	}
 	key := Digest(a.ID)
-	data, err := json.Marshal(confirmation{a.Identity.SessionRef, ax.GrantDecision{Scopes: a.Access.Scopes, Remember: a.Remember}})
-	if err != nil {
-		return "", err
-	}
-	err = f.Host.Store.Update(ctx, func(t ax.Tx) error {
-		if _, err := t.Get(ctx, "p/"+key); err != nil {
-			if errors.Is(err, ax.ErrNotFound) {
-				return ax.ErrDenied
-			}
-			return err
-		}
-		if _, err := t.Get(ctx, "confirmed/"+key); err == nil {
+	decision := ax.GrantDecision{Scopes: a.Access.Scopes, Remember: a.Remember, Offline: slices.Contains(a.Access.Scopes, "offline_access")}
+	err := f.Host.Store.Update(ctx, func(t ax.Tx) error {
+		i, err := t.Interaction(ctx, ax.InteractionID(key))
+		if errors.Is(err, ax.ErrNotFound) {
 			return ax.ErrDenied
-		} else if !errors.Is(err, ax.ErrNotFound) {
+		}
+		if err != nil {
 			return err
 		}
-		return t.Set(ctx, "confirmed/"+key, data)
+		if i.Consent == nil || i.Consent.Confirmation != nil || !time.Now().Before(i.ExpiresAt) || i.Consent.Grant.SessionRef != ax.SessionRef(a.Identity.SessionRef) {
+			return ax.ErrDenied
+		}
+		i.Consent.Confirmation = &ax.Confirmation{SessionRef: i.Consent.Grant.SessionRef, Decision: decision}
+		return t.PutInteraction(ctx, i)
 	})
 	if err != nil {
 		return "", err
@@ -441,26 +432,43 @@ func (f *Flow) Confirmed(r *http.Request, id string) (Approval, error) {
 	if !ok || id == "" {
 		return Approval{}, ax.ErrDenied
 	}
-	data, err := ax.Get(ctx, f.Host.Store, "confirmed/"+Digest(id))
+	m, err := confirmationData(ctx, f.Host.Store, Digest(id))
 	if err != nil {
 		if errors.Is(err, ax.ErrNotFound) {
 			return Approval{}, ax.ErrDenied
 		}
 		return Approval{}, err
 	}
-	var m confirmation
-	if json.Unmarshal(data, &m) != nil {
-		return Approval{}, ax.ErrDenied
-	}
 	a, err := f.pending(boundRequest{r, id, f.proof(ctx, cookie)})
 	if err != nil {
 		return Approval{}, err
 	}
-	if m.SessionRef != a.Identity.SessionRef {
+	if string(m.SessionRef) != a.Identity.SessionRef {
 		return Approval{}, ax.ErrDenied
 	}
 	if err := f.selectScopes(ctx, &a, m.Decision); err != nil {
 		return Approval{}, err
 	}
 	return a, nil
+}
+
+func confirmationData(ctx context.Context, s ax.Store, id string) (*ax.Confirmation, error) {
+	var data *ax.Confirmation
+	err := s.View(ctx, func(r ax.Reader) error {
+		i, err := r.Interaction(ctx, ax.InteractionID(id))
+		if err != nil {
+			return err
+		}
+		if i.Consent != nil {
+			data = i.Consent.Confirmation
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if data == nil {
+		return nil, ax.ErrNotFound
+	}
+	return data, nil
 }

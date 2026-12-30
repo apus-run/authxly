@@ -56,23 +56,22 @@ func (s faultStore) Update(ctx context.Context, fn func(ax.Tx) error) error {
 	return s.Store.Update(ctx, func(tx ax.Tx) error { return fn(faultTx{tx, s.fail}) })
 }
 
-func (tx faultTx) Delete(ctx context.Context, key string) error {
-	if tx.fail(key) {
-		return unavailable
-	}
-	return tx.Tx.Delete(ctx, key)
-}
-
 type faultTx struct {
 	ax.Tx
 	fail func(key string) bool
 }
 
-func (tx faultTx) Set(ctx context.Context, key string, value []byte) error {
-	if tx.fail(key) {
+func (tx faultTx) DeleteInteraction(ctx context.Context, id ax.InteractionID) error {
+	if _, err := tx.Interaction(ctx, id); errors.Is(err, ax.ErrNotFound) && tx.fail("cleanup") {
 		return unavailable
 	}
-	return tx.Tx.Set(ctx, key, value)
+	return tx.Tx.DeleteInteraction(ctx, id)
+}
+func (tx faultTx) AppendEvent(ctx context.Context, e ax.Event) error {
+	if tx.fail(e.Kind) {
+		return unavailable
+	}
+	return tx.Tx.AppendEvent(ctx, e)
 }
 
 type failingOP struct {
@@ -158,8 +157,8 @@ func outageProvider(t *testing.T, engine, issuer, secret string, fail func(strin
 	}
 	if engine == "zitadel" {
 		deps.Store = faultStore{deps.Store, func(key string) bool {
-			return strings.HasPrefix(key, "confirmed/") && fail("cleanup") ||
-				strings.HasSuffix(key, "/approved") && fail("grant")
+			return key == "cleanup" && fail("cleanup") ||
+				key == ax.EventGrantApproved && fail("grant")
 		}}
 		base := s.NewStorageWithClients(s.NewUserStore(issuer), map[string]*s.Client{"web": s.WebClient("web", secret, callback)})
 		return buildZitadel(t, issuer, failingOP{base, fail}, deps)

@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/internal/storebench"
+	"github.com/apus-run/authxly/storage/kv"
 	"github.com/apus-run/authxly/storetest"
 	galadb "github.com/apus-run/gala/components/db"
 	"gorm.io/driver/sqlite"
@@ -32,9 +34,9 @@ func TestSQLiteContract(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "authxly.sqlite") + "?_journal_mode=WAL&_busy_timeout=5000"
 	s, p := openSQLiteStore(t, path)
 
-	storetest.Run(t, s)
+	storetest.Run(t, func() ax.Store { return kv.Namespace(s, rand.Text()) })
 
-	if err := s.Update(t.Context(), func(tx ax.Tx) error { return tx.Set(t.Context(), "persist", []byte("yes")) }); err != nil {
+	if err := s.Update(t.Context(), func(tx ax.Tx) error { return tx.StateTx().Set(t.Context(), "persist", []byte("yes")) }); err != nil {
 		t.Fatalf("set persist: %v", err)
 	}
 	if err := p.Close(); err != nil {
@@ -56,7 +58,7 @@ func TestCustomTableAndView(t *testing.T) {
 	if err := other.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := custom.Update(ctx, func(tx ax.Tx) error { return tx.Set(ctx, "key", []byte("value")) }); err != nil {
+	if err := custom.Update(ctx, func(tx ax.Tx) error { return tx.StateTx().Set(ctx, "key", []byte("value")) }); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := ax.Get(ctx, custom, "key"); err != nil || string(got) != "value" {

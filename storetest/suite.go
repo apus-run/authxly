@@ -3,7 +3,6 @@ package storetest
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
 	"slices"
 	"sync"
@@ -14,43 +13,45 @@ import (
 	ax "github.com/apus-run/authxly"
 )
 
-// Run exercises a disposable store. It writes to fresh namespaces and leaves
-// the data in place. Use the same instance for all concurrent operations.
-func Run(t *testing.T, store ax.Store) {
+// Run exercises the supplied implementation directly. Each call to fresh
+// must return an empty, isolated store for a single subtest.
+func Run(t *testing.T, fresh func() ax.Store) {
 	t.Helper()
-	root := ax.Namespace(store, rand.Text())
+	t.Run("expiry", func(t *testing.T) { expiry(t, fresh()) })
+	t.Run("domain", func(t *testing.T) { domain(t, fresh()) })
+	t.Run("lifecycle", func(t *testing.T) { lifecycle(t, fresh()) })
 	t.Run("values", func(t *testing.T) {
 		ctx := t.Context()
-		s := ax.Namespace(root, "a")
+		s := fresh()
 		if err := s.Update(ctx, func(tx ax.Tx) error {
-			if err := tx.Delete(ctx, "absent"); err != nil {
+			if err := tx.StateTx().Delete(ctx, "absent"); err != nil {
 				return err
 			}
 			v := []byte("abc")
-			if err := tx.Set(ctx, "x", v); err != nil {
+			if err := tx.StateTx().Set(ctx, "x", v); err != nil {
 				return err
 			}
 			v[0] = 'z'
-			got, err := tx.Get(ctx, "x")
+			got, err := tx.State().Get(ctx, "x")
 			if err != nil || string(got) != "abc" {
 				return errors.New("read own write or input isolation failed")
 			}
 			got[0] = 'q'
-			return tx.Set(ctx, "empty", nil)
+			return tx.StateTx().Set(ctx, "empty", nil)
 		}); err != nil {
 			t.Fatal(err)
 		}
 		expect(t, s, "x", "abc")
 		expect(t, s, "empty", "")
-		missing(t, ax.Namespace(root, "b"), "x")
+		missing(t, fresh(), "x")
 		err := s.Update(ctx, func(tx ax.Tx) error {
-			if err := tx.Delete(ctx, "x"); err != nil {
+			if err := tx.StateTx().Delete(ctx, "x"); err != nil {
 				return err
 			}
-			if _, err := tx.Get(ctx, "x"); !errors.Is(err, ax.ErrNotFound) {
+			if _, err := tx.State().Get(ctx, "x"); !errors.Is(err, ax.ErrNotFound) {
 				return errors.New("deleted value still visible")
 			}
-			if err := tx.Set(ctx, "y", []byte("y")); err != nil {
+			if err := tx.StateTx().Set(ctx, "y", []byte("y")); err != nil {
 				return err
 			}
 			return ax.ErrDenied
@@ -63,12 +64,12 @@ func Run(t *testing.T, store ax.Store) {
 	})
 	t.Run("callback-errors", func(t *testing.T) {
 		ctx := t.Context()
-		s := ax.Namespace(root, "errors")
+		s := fresh()
 		for _, cause := range []error{ax.ErrDenied, ax.ErrConflict, ax.ErrCommitUnknown, context.Canceled} {
 			calls := 0
 			err := s.Update(ctx, func(tx ax.Tx) error {
 				calls++
-				if err := tx.Set(ctx, "x", []byte("temporary")); err != nil {
+				if err := tx.StateTx().Set(ctx, "x", []byte("temporary")); err != nil {
 					return err
 				}
 				return cause
@@ -87,7 +88,7 @@ func Run(t *testing.T, store ax.Store) {
 				}
 			}()
 			_ = s.Update(ctx, func(tx ax.Tx) error {
-				if err := tx.Set(ctx, "x", []byte("temporary")); err != nil {
+				if err := tx.StateTx().Set(ctx, "x", []byte("temporary")); err != nil {
 					return err
 				}
 				panic(sentinel)
@@ -96,11 +97,11 @@ func Run(t *testing.T, store ax.Store) {
 		missing(t, s, "x")
 	})
 	t.Run("cancel", func(t *testing.T) {
-		s := ax.Namespace(root, "cancel")
+		s := fresh()
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		err := s.Update(ctx, func(tx ax.Tx) error {
-			if err := tx.Set(ctx, "x", []byte("new")); err != nil {
+			if err := tx.StateTx().Set(ctx, "x", []byte("new")); err != nil {
 				return err
 			}
 			cancel()
@@ -117,9 +118,9 @@ func Run(t *testing.T, store ax.Store) {
 			t.Fatalf("canceled update: %v", err)
 		}
 	})
-	t.Run("snapshot", func(t *testing.T) { snapshot(t, ax.Namespace(root, "snapshot")) })
+	t.Run("snapshot", func(t *testing.T) { snapshot(t, fresh()) })
 	t.Run("single-winner", func(t *testing.T) {
-		l := ax.Ledger{Store: ax.Namespace(root, "race")}
+		l := ax.Ledger{Store: fresh()}
 		ctx := t.Context()
 		race := func(fn func() (bool, error)) {
 			var wg sync.WaitGroup
@@ -158,7 +159,7 @@ func Run(t *testing.T, store ax.Store) {
 	})
 	t.Run("retry", func(t *testing.T) {
 		ctx := t.Context()
-		s := ax.Namespace(root, "retry")
+		s := fresh()
 		// Simulate a proven rollback and a competing update before retry.
 		l := ax.Ledger{Store: s}
 		if err := l.Begin(ctx, "p", "ref", "proof", "q", time.Now()); err != nil {
@@ -186,7 +187,7 @@ func Run(t *testing.T, store ax.Store) {
 	})
 	t.Run("unknown", func(t *testing.T) {
 		ctx := t.Context()
-		s := ax.Namespace(root, "unknown")
+		s := fresh()
 		l := ax.Ledger{Store: s}
 		if err := l.Begin(ctx, "p", "ref", "proof", "q", time.Now()); err != nil {
 			t.Fatal(err)
@@ -232,10 +233,10 @@ func snapshot(t *testing.T, s ax.Store) {
 	defer cancel()
 	write := func(value string) error {
 		return s.Update(ctx, func(tx ax.Tx) error {
-			if err := tx.Set(ctx, "a", []byte(value)); err != nil {
+			if err := tx.StateTx().Set(ctx, "a", []byte(value)); err != nil {
 				return err
 			}
-			return tx.Set(ctx, "b", []byte(value))
+			return tx.StateTx().Set(ctx, "b", []byte(value))
 		})
 	}
 	if err := write("old"); err != nil {
@@ -250,7 +251,7 @@ func snapshot(t *testing.T, s ax.Store) {
 		if calls != 1 {
 			return errors.New("view callback repeated")
 		}
-		a, err := r.Get(ctx, "a")
+		a, err := r.State().Get(ctx, "a")
 		if err != nil || string(a) != "old" {
 			return errors.New("initial read failed")
 		}
@@ -270,7 +271,7 @@ func snapshot(t *testing.T, s ax.Store) {
 		case <-time.After(50 * time.Millisecond):
 		}
 		for _, k := range []string{"a", "b"} {
-			got, err := r.Get(ctx, k)
+			got, err := r.State().Get(ctx, k)
 			if err != nil {
 				return err
 			}

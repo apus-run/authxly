@@ -91,7 +91,7 @@ func (l Ledger) ConsumeAuthRequest(c context.Context, uriHash string, client Cli
 			return e
 		}
 		if !now.Before(rec.Expires) {
-			return t.Delete(c, "par/"+uriHash)
+			return t.StateTx().Delete(c, "par/"+uriHash)
 		}
 		if rec.ClientID != clientID {
 			return nil
@@ -99,7 +99,7 @@ func (l Ledger) ConsumeAuthRequest(c context.Context, uriHash string, client Cli
 		if rec.ClientRevision != v.Revision {
 			return nil
 		}
-		if e = t.Delete(c, "par/"+uriHash); e != nil {
+		if e = t.StateTx().Delete(c, "par/"+uriHash); e != nil {
 			return e
 		}
 		query = rec.Query

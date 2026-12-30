@@ -254,7 +254,7 @@ func TestRefreshRevocationAndExpiryCleanup(t *testing.T) {
 }
 
 func TestRefreshGrantLifetime(t *testing.T) {
-	for _, mode := range []string{"revoke", "revoke-after-cleanup", "reuse", "reuse-with-refresh", "legacy"} {
+	for _, mode := range []string{"revoke", "revoke-after-cleanup", "reuse", "reuse-with-refresh"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
 			start := time.Unix(1700000000, 0)
@@ -269,7 +269,7 @@ func TestRefreshGrantLifetime(t *testing.T) {
 				t.Fatal(err)
 			}
 			for key, want := range map[string][]string{"access": full, "limited": {"case.read"}} {
-				if token, err := l.InspectAccessToken(ctx, key); err != nil || !slices.Equal(token.Scopes, want) {
+				if token, err := l.InspectAccessToken(ctx, key); err != nil || !slices.Equal(token.Scopes, want) || !slices.Equal(token.Access().Scopes, want) || !slices.Equal(token.Grant.Scopes, full) {
 					t.Fatal("wrong scope", token, err)
 				}
 			}
@@ -277,12 +277,7 @@ func TestRefreshGrantLifetime(t *testing.T) {
 				t.Fatal("rotation changed family grant")
 			}
 			switch mode {
-			case "legacy", "revoke":
-				if mode == "legacy" {
-					if err := l.Store.Update(ctx, func(tx ax.Tx) error { return tx.Delete(ctx, "gf/code") }); err != nil {
-						t.Fatal(err)
-					}
-				}
+			case "revoke":
 				if err := l.RevokeGrant(ctx, "code"); err != nil {
 					t.Fatal(err)
 				}
@@ -304,8 +299,11 @@ func TestRefreshGrantLifetime(t *testing.T) {
 			if _, err := l.Cleanup(ctx, 100); err != nil {
 				t.Fatal(err)
 			}
-			if exists, err := l.Committed(ctx, "grant", "code"); err != nil || exists {
-				t.Fatal("original grant not collected")
+			if exists, err := l.Committed(ctx, "code", "code"); err != nil || exists {
+				t.Fatal("code snapshot not collected")
+			}
+			if exists, err := l.Committed(ctx, "grant", "code"); err != nil || !exists {
+				t.Fatal("live grant collected before absolute expiry")
 			}
 			current := "next"
 			if mode == "revoke-after-cleanup" {
@@ -333,7 +331,7 @@ func TestRefreshGrantLifetime(t *testing.T) {
 			if _, err := l.Cleanup(ctx, 100); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := ax.Get(ctx, l.Store, "gf/code"); !errors.Is(err, ax.ErrNotFound) {
+			if ok, err := l.Committed(ctx, "refresh_family", "family"); err != nil || ok {
 				t.Fatal("family link not collected")
 			}
 		})

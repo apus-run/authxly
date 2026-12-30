@@ -16,6 +16,7 @@ import (
 
 	n "github.com/apus-run/authnly/core"
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/storage/kv"
 	"github.com/apus-run/authxly/storage/memory"
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
@@ -36,7 +37,7 @@ func TestSSOM14(t *testing.T) {
 func runSSOM14(t *testing.T, engine string) {
 	logoutCallback := strings.Replace(callback, "/callback", "/post-logout", 1)
 	h := makeHost()
-	store := ax.Namespace(memory.New(), "sso-"+engine)
+	store := kv.Namespace(memory.New(), "sso-"+engine)
 	admin := ax.Ledger{Store: store}
 
 	// Register ClientView for web and sign before issuing grants so LogoutRedirectURIs are active.

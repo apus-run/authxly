@@ -200,7 +200,8 @@ func TestApproveSilentAndFromLogin(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("ApproveSilent = (%v, %v), want true", ok, err)
 	}
-	ref, body, err := l.Code(ctx, "code-silent-1")
+	grant, body, err := l.CodeGrant(ctx, "code-silent-1")
+	ref := string(grant.SessionRef)
 	if err != nil || ref != "sess-1" || string(body) != `{"v":1}` {
 		t.Fatalf("Code = (%q, %q, %v)", ref, string(body), err)
 	}
@@ -208,8 +209,8 @@ func TestApproveSilentAndFromLogin(t *testing.T) {
 	if err != nil || !published {
 		t.Fatalf("Publish = (%v, %v), want true", published, err)
 	}
-	if ref, _, _, err := l.InspectToken(ctx, "tok-silent-1"); err != nil || ref != "sess-1" {
-		t.Fatalf("InspectToken = (%q, %v), want sess-1", ref, err)
+	if token, err := l.InspectAccessToken(ctx, "tok-silent-1"); err != nil || token.SessionRef != "sess-1" {
+		t.Fatalf("InspectAccessToken = (%q, %v), want sess-1", token.SessionRef, err)
 	}
 
 	// ApproveSilentFromLogin consumes the login interaction atomically and prevents replay.

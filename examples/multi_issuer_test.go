@@ -18,7 +18,7 @@ func TestMultiIssuerRouterIsolation(t *testing.T) {
 
 	put := func(s ax.Store, value string) {
 		t.Helper()
-		if err := s.Update(t.Context(), func(tx ax.Tx) error { return tx.Set(t.Context(), "k", []byte(value)) }); err != nil {
+		if err := s.Update(t.Context(), func(tx ax.Tx) error { return tx.StateTx().Set(t.Context(), "k", []byte(value)) }); err != nil {
 			t.Fatal(err)
 		}
 	}

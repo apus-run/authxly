@@ -184,12 +184,12 @@ func (s ledgerConsentStore) Delete(c context.Context, k ConsentKey) error {
 	}
 	return s.ledger.Store.Update(c, func(t Tx) error {
 		h := consentKeyDigest(k)
-		if _, e := t.Get(c, "c/"+h); errors.Is(e, ErrNotFound) {
+		if _, e := t.State().Get(c, "c/"+h); errors.Is(e, ErrNotFound) {
 			return nil
 		} else if e != nil {
 			return e
 		}
-		if e := t.Delete(c, "c/"+h); e != nil {
+		if e := t.StateTx().Delete(c, "c/"+h); e != nil {
 			return e
 		}
 		return s.ledger.emit(c, t, EventConsentRevoked, h, s.ledger.now())
@@ -288,7 +288,7 @@ func (l Ledger) approveSilent(c context.Context, loginID, browser, k, ref string
 			if b.ClientRevision != loginRevision {
 				return ErrDenied
 			}
-			if e := t.Delete(c, "l/"+loginID); e != nil {
+			if e := t.DeleteInteraction(c, InteractionID(loginID)); e != nil {
 				return e
 			}
 		}

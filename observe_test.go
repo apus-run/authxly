@@ -4,14 +4,15 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	ax "github.com/apus-run/authxly"
-	"github.com/apus-run/authxly/storage/memory"
-	"github.com/apus-run/authxly/storetest"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/storage/memory"
+	"github.com/apus-run/authxly/storetest"
 )
 
 func TestObserver(t *testing.T) {
@@ -51,7 +52,7 @@ func TestObserverRecordsFinalAttempt(t *testing.T) {
 	})
 	s := obs.Store(storetest.RetryOnce(memory.New(), nil))
 	attempts := 0
-	if err := s.Update(t.Context(), func(tx ax.Tx) error { attempts++; return tx.Set(t.Context(), "x", []byte("ok")) }); err != nil || calls != 1 || attempts != 2 {
+	if err := s.Update(t.Context(), func(tx ax.Tx) error { attempts++; return tx.StateTx().Set(t.Context(), "x", []byte("ok")) }); err != nil || calls != 1 || attempts != 2 {
 		t.Fatal(err, calls, attempts)
 	}
 }

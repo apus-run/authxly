@@ -62,26 +62,6 @@ func TestRetryDiscardsCandidate(t *testing.T) {
 			t.Fatalf("stale claim: n=%d delivered=%d err=%v", n, delivered, err)
 		}
 	})
-	t.Run("cleanup-already-completed", func(t *testing.T) {
-		now := time.Now()
-		l := ax.Ledger{Store: memory.New(), Now: func() time.Time { return now }}
-		if err := l.Begin(ctx, "expired", "sid", "proof", "q", now.Add(-time.Hour)); err != nil {
-			t.Fatal(err)
-		}
-		total := 0
-		other := l
-		other.Store = storetest.RetryOnce(l.Store, func() error {
-			if total > 0 {
-				return nil
-			}
-			n, err := l.Cleanup(ctx, 1)
-			total += n
-			return err
-		})
-		if n, err := other.Cleanup(ctx, 1); err != nil || n != 0 || total != 1 {
-			t.Fatalf("cleanup counted a discarded attempt: %d/%d, %v", n, total, err)
-		}
-	})
 	t.Run("client-revision", func(t *testing.T) {
 		l := ax.Ledger{Store: storetest.RetryOnce(memory.New(), nil)}
 		v := registerTestClient(t, l, "app", ax.GrantTypeClientCredentials)
@@ -151,7 +131,7 @@ func TestRetryOnceRequiresCleanRollback(t *testing.T) {
 	attempts := 0
 	err := storetest.RetryOnce(store, nil).Update(t.Context(), func(tx ax.Tx) error {
 		attempts++
-		return tx.Set(t.Context(), "test", []byte("value"))
+		return tx.StateTx().Set(t.Context(), "test", []byte("value"))
 	})
 	if !errors.Is(err, failure) || attempts != 1 {
 		t.Fatalf("attempts=%d, error=%v", attempts, err)

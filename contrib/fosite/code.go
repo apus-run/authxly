@@ -229,10 +229,12 @@ func (c Config) redeem(w http.ResponseWriter, r *http.Request, db ax.Ledger, h D
 	if h.Tokens.Refresh != nil && slices.Contains(entry.GrantTypes, ax.GrantTypeRefreshToken) {
 		refreshTok = random()
 		offline := slices.Contains(access.Scopes, "offline_access")
+		ttl := h.Tokens.Refresh.TTL(offline)
+		res.SetExpiresIn(min(599*time.Second, ttl))
 		ok, e = db.PublishWithRefresh(ctx, ax.RefreshIssue{
 			GrantID: g.ID, SessionRef: g.SessionRef, FamilyID: ax.FamilyID(random()),
 			AccessHash: digest(res.GetAccessToken()), RefreshHash: digest(refreshTok),
-			Offline: offline, OfflineSurvivesLogout: h.Tokens.Refresh.OfflineSurvivesLogout, TTL: h.Tokens.Refresh.TTL(offline),
+			Offline: offline, OfflineSurvivesLogout: h.Tokens.Refresh.OfflineSurvivesLogout, TTL: ttl,
 		})
 	} else {
 		ok, e = db.Publish(ctx, k, ref, digest(res.GetAccessToken()))

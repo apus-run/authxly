@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-const interactionTTL = 10 * time.Minute
+const InteractionTTL = 10 * time.Minute
 
 // LoginState holds a short-lived pending login or reauthentication interaction.
 type LoginState struct {
@@ -35,17 +35,14 @@ func (l Ledger) BeginLogin(c context.Context, id, browser string, client Client,
 		return ErrDenied
 	}
 	return l.updateClient(c, client, GrantTypeAuthorizationCode, func(t Tx, v Client) error {
-		if e := enqueue(c, t, "l", id, at.Add(interactionTTL)); e != nil {
-			return e
-		}
-		return create(c, t, "l/"+id, LoginState{
+		return t.PutInteraction(c, Interaction{ID: InteractionID(id), CreatedAt: at, ExpiresAt: at.Add(InteractionTTL), Login: &LoginState{
 			ClientID: v.ID, ClientRevision: v.Revision,
 			Query:   query,
 			Browser: browser,
 			Force:   force,
 			MaxAge:  maxAge,
 			At:      at,
-		})
+		}})
 	})
 }
 
@@ -76,12 +73,14 @@ func (l Ledger) PeekLogin(c context.Context, id, browser string) (LoginState, bo
 }
 
 func loadLogin(c context.Context, r Reader, id, browser string, now time.Time) (LoginState, bool, error) {
-	var st LoginState
-	ok, err := load(c, r, "l/"+id, &st)
-	if err != nil || !ok || st.Browser != browser || !now.Before(st.At.Add(interactionTTL)) {
+	v, err := r.Interaction(c, InteractionID(id))
+	if errors.Is(err, ErrNotFound) {
+		return LoginState{}, false, nil
+	}
+	if err != nil || v.Login == nil || v.Login.Browser != browser || !now.Before(v.ExpiresAt) {
 		return LoginState{}, false, err
 	}
-	return st, true, nil
+	return *v.Login, true, nil
 }
 
 // CompleteLogin atomically consumes a login interaction, creates pending consent
@@ -108,10 +107,10 @@ func (l Ledger) CompleteLogin(c context.Context, loginID, browser, consentID, re
 		}
 		request := a
 		request.ClientRevision = st.ClientRevision
-		if err := t.Delete(c, "l/"+loginID); err != nil {
+		if err := t.DeleteInteraction(c, InteractionID(loginID)); err != nil {
 			return err
 		}
-		p := pending{Ref: ref, Proof: proof, Query: q, At: st.At}
+		p := Interaction{Consent: &ConsentState{Grant: Grant{SessionRef: SessionRef(ref)}, Proof: proof, Query: q}, CreatedAt: st.At}
 		return l.beginAccess(c, t, consentID, p, request, redirect, cl)
 	})
 }
@@ -122,10 +121,7 @@ func (l Ledger) BeginLogoutConfirm(c context.Context, id, ref, sub, browser, pro
 		return ErrDenied
 	}
 	return l.Store.Update(c, func(t Tx) error {
-		if e := enqueue(c, t, "lc", id, at.Add(interactionTTL)); e != nil {
-			return e
-		}
-		return create(c, t, "lc/"+id, LogoutState{
+		return t.PutInteraction(c, Interaction{ID: InteractionID(id), CreatedAt: at, ExpiresAt: at.Add(InteractionTTL), Logout: &LogoutState{
 			SessionRef:  ref,
 			Subject:     sub,
 			Browser:     browser,
@@ -134,26 +130,28 @@ func (l Ledger) BeginLogoutConfirm(c context.Context, id, ref, sub, browser, pro
 			RedirectURI: redirectURI,
 			State:       state,
 			At:          at,
-		})
+		}})
 	})
 }
 
-// CancelLogout consumes a logout confirmation without revoking any grants or sessions.
+func (l Ledger) consumeLogout(c context.Context, t Tx, id, ref, browser, proof string) (LogoutState, error) {
+	v, err := t.Interaction(c, InteractionID(id))
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return LogoutState{}, err
+	}
+	st := v.Logout
+	if st == nil || st.SessionRef != ref || st.Browser != browser || st.Proof != proof || !l.now().Before(v.ExpiresAt) {
+		return LogoutState{}, ErrDenied
+	}
+	return *st, t.DeleteInteraction(c, v.ID)
+}
+
+// CancelLogout consumes a logout confirmation without revoking grants or sessions.
 func (l Ledger) CancelLogout(c context.Context, id, ref, browser, proof string) error {
 	if id == "" || ref == "" || browser == "" || proof == "" {
 		return ErrDenied
 	}
-	return l.Store.Update(c, func(t Tx) error {
-		var st LogoutState
-		ok, e := load(c, t, "lc/"+id, &st)
-		if e != nil {
-			return e
-		}
-		if !ok || st.SessionRef != ref || st.Browser != browser || st.Proof != proof || !l.now().Before(st.At.Add(interactionTTL)) {
-			return ErrDenied
-		}
-		return t.Delete(c, "lc/"+id)
-	})
+	return l.Store.Update(c, func(t Tx) error { _, err := l.consumeLogout(c, t, id, ref, browser, proof); return err })
 }
 
 // ConfirmLogout atomically consumes the logout confirmation, sets the session
@@ -165,21 +163,14 @@ func (l Ledger) ConfirmLogout(c context.Context, id, ref, browser, proof string,
 	}
 	var out LogoutState
 	e := l.Store.Update(c, func(t Tx) error {
-		var st LogoutState
-		ok, e := load(c, t, "lc/"+id, &st)
+		st, e := l.consumeLogout(c, t, id, ref, browser, proof)
 		if e != nil {
 			return e
-		}
-		if !ok || st.SessionRef != ref || st.Browser != browser || st.Proof != proof || !l.now().Before(st.At.Add(interactionTTL)) {
-			return ErrDenied
 		}
 		if ended, err := blocked(c, t, ref); err != nil {
 			return err
 		} else if ended {
 			return ErrDenied
-		}
-		if e := t.Delete(c, "lc/"+id); e != nil {
-			return e
 		}
 		if err := l.startLogout(c, t, ref, st.Subject, at); err != nil {
 			return err
@@ -224,17 +215,17 @@ func (l Ledger) CompleteLogout(c context.Context, ref string, at time.Time) erro
 		return ErrDenied
 	}
 	return l.Store.Update(c, func(t Tx) error {
-		if _, err := t.Get(c, "logout_pending/"+ref); errors.Is(err, ErrNotFound) {
+		if _, err := t.State().Get(c, "logout_pending/"+ref); errors.Is(err, ErrNotFound) {
 			// Legacy administrative jobs have only logout/ and already
 			// emitted session.ended. Repeated acknowledgements are no-ops.
-			return t.Delete(c, "logout/"+ref)
+			return t.StateTx().Delete(c, "logout/"+ref)
 		} else if err != nil {
 			return err
 		}
-		if e := t.Delete(c, "logout/"+ref); e != nil {
+		if e := t.StateTx().Delete(c, "logout/"+ref); e != nil {
 			return e
 		}
-		if e := t.Delete(c, "logout_pending/"+ref); e != nil {
+		if e := t.StateTx().Delete(c, "logout_pending/"+ref); e != nil {
 			return e
 		}
 		if e := put(c, t, "e/logout/"+ref+"/ended", at); e != nil {
@@ -252,7 +243,7 @@ func (l Ledger) LogoutPending(c context.Context, ref string) (bool, error) {
 	var pending bool
 	err := l.Store.View(c, func(r Reader) error {
 		for _, prefix := range []string{"logout_pending/", "logout/"} {
-			_, err := r.Get(c, prefix+ref)
+			_, err := r.State().Get(c, prefix+ref)
 			if err == nil {
 				pending = true
 				return nil

@@ -36,7 +36,7 @@ func TestOutboxRestart(t *testing.T) {
 				t.Fatal("unexpected first event")
 			}
 			if err := ax.UpdateOnce(c, l.Store, e.ID, func(tx ax.Tx) error {
-				return tx.Set(c, "processed/first", []byte(e.ID))
+				return tx.StateTx().Set(c, "processed/first", []byte(e.ID))
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -99,7 +99,7 @@ func TestOutboxRestart(t *testing.T) {
 					if e.Reference == "first" {
 						t.Fatal("duplicate effect")
 					}
-					return tx.Set(c, "processed/second", []byte(e.ID))
+					return tx.StateTx().Set(c, "processed/second", []byte(e.ID))
 				})
 			})
 			if err != nil || n != 2 || len(seen) != 2 || seen[0] != "first" || seen[1] != "second" {

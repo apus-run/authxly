@@ -9,7 +9,7 @@ from pathlib import Path
 
 
 def run(go, env, core, stable, current):
-    grouped = stable[core] == "v0.4.0"
+    grouped = stable[core] in ("v0.4.0", "v0.5.0")
     shared_ui = grouped or stable[core] == "v0.3.0"
     maintenance = stable[core].startswith("v0.1.")
     fixtures = Path(__file__).parent / "testdata/migration"
@@ -64,6 +64,12 @@ def run(go, env, core, stable, current):
             removed = (r"undefined: ax\.(Provider|Routes|Decorator)|"
                        r"has no field or method (UI|Login|Policy|Status|EndSession|Refresh|Device|PAR)\b")
             errors[adapter] = f"{errors[adapter]}|{removed}" if adapter in errors else removed
+        # The domain port replaced raw Reader/Tx operations in v0.6.
+        for adapter in ("storage/db", "storage/rdb", "contrib/oidcclient", "contrib/zitadel"):
+            changes = (r"has no field or method (Get|Set|Delete)\b|"
+                       r"does not implement (authxly|ax)\.(Reader|Tx|Store)\b|"
+                       r"missing method (Grant|ActivateGrant|DeleteExpired)\b")
+            errors[adapter] = f"{errors[adapter]}|{changes}" if adapter in errors else changes
         for module, old in stable.items():
             if module == core:
                 continue
@@ -105,7 +111,7 @@ def run(go, env, core, stable, current):
                 subprocess.run([go, "mod", "edit", *(f"-require={k}@{v}" for k, v in versions.items())],
                                cwd=host, env=env, check=True)
                 build(host, ["test", "-race", "-mod=mod", "-run", "^$", "."],
-                      None if grouped else r"unknown field (Login|Status|Refresh|EndSession|AllowService|GrantIssued|UI|Consent|Device|Policy)\b|h\.(UI|LookupClient|Consent) undefined|undefined: ax\.(Consent|Update)\b|too many arguments in call to fosite.NewService")
+                      r"has no field or method (Set|Get|Delete)\b|undefined: ax\.(Namespace|ProtectStore)\b|unknown field (Login|Status|Refresh|EndSession|AllowService|GrantIssued|UI|Consent|Device|Policy)\b|h\.(UI|LookupClient|Consent) undefined|undefined: ax\.(Consent|Update)\b|too many arguments in call to fosite.NewService")
             name = "old" if legacy else "new"
             (host / "host_test.go").write_bytes(fixture("host_test.go", legacy))
             (host / "directory.go").write_bytes(fixture(previous if legacy else "current.go", legacy))
@@ -187,8 +193,12 @@ def transfer(root, source, target, checkpoint, maintenance):
                 raise PendingDelivery("dead")
             if prefix == "work/event" and json.loads(value).get("RetryAt"):
                 raise PendingDelivery("deferred")
+    # Old FIFO deadlines and the new heap are not interchangeable. Never
+    # discard outstanding replay records during a version handoff.
+    if any(key.startswith("dpop/") for key in rows):
+        raise RuntimeError("drain the proof replay window before transfer")
     keep = ("client/", "csec/", "link/", "subject/", "f/", "archive/", "receipt/", "effect/",
-            "work/", "logout/", "logout_pending/", "sp/", "bcl/", "e/logout/", "dpop/", "expiry/dpop/")
+            "work/", "logout/", "logout_pending/", "sp/", "bcl/", "e/logout/")
     data = {k: v for k, v in rows.items() if k.startswith(keep)}
     if {k for k in data if k.startswith("client/")} != {"client/web", "client/disabled"}:
         raise RuntimeError("unreviewed client inventory")

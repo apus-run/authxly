@@ -18,18 +18,44 @@ type Grant struct {
 	Issuer, Audience, RedirectURI   string
 	Scopes                          []string
 	ClientRevision, SubjectRevision string
+	CreatedAt                       time.Time
+	// RedeemBy is the deadline of the approval, independent of the grant lifetime.
+	RedeemBy time.Time
+	// ExpiresAt is fixed at activation and never extended by refresh.
+	ActivatedAt, ExpiresAt, RevokedAt time.Time
+	RevokeReason                      string
+	FamilyID                          FamilyID
+	Offline, OfflineSurvivesLogout    bool
+	External, Standalone, Refresh     bool
+}
+
+// Deadline returns the expiry of the current phase.
+func (g Grant) Deadline() time.Time {
+	if g.ExpiresAt.IsZero() {
+		return g.RedeemBy
+	}
+	return g.ExpiresAt
+}
+
+// Allows checks an individual token against its approved grant.
+func (g Grant) Allows(audience string, scopes []string) bool {
+	return g.Audience == audience && scopeSubset(scopes, g.Scopes)
 }
 
 func (g Grant) Access() Access {
 	return Access{ClientRevision: g.ClientRevision, Subject: string(g.Subject), ClientID: string(g.ClientID), Audience: g.Audience, Scopes: slices.Clone(g.Scopes)}
 }
 
-// AccessToken exposes the effective scopes of this token only.
+// AccessToken preserves the grant ceiling separately from effective scopes.
 type AccessToken struct {
 	Grant
-	FamilyID              FamilyID
-	Expires               time.Time
-	OfflineSurvivesLogout bool
+	Scopes  []string
+	Expires time.Time
+}
+
+// Access returns only the permissions issued to this credential.
+func (a AccessToken) Access() Access {
+	return Access{ClientRevision: a.ClientRevision, Subject: string(a.Subject), ClientID: string(a.ClientID), Audience: a.Audience, Scopes: slices.Clone(a.Scopes)}
 }
 
 func (v Client) MatchesRedirect(raw string) bool {
@@ -90,7 +116,7 @@ func (g Grant) matches(v Client) bool {
 
 // Check the selected directory exactly once: local registrations in the
 // transaction, external registrations before a write or after a read.
-func (l Ledger) registered(ctx context.Context, r Reader, b binding) (bool, error) {
+func (l Ledger) registered(ctx context.Context, r Reader, b Grant) (bool, error) {
 	if b.Issuer != l.Issuer || b.External != l.external() {
 		return false, nil
 	}
@@ -109,37 +135,37 @@ func (l Ledger) externalGrantCurrent(ctx context.Context, g Grant) (bool, error)
 	return found && g.matches(v), err
 }
 
-func (l Ledger) bind(ctx context.Context, t Tx, ref string, a Access, redirect string, kind GrantType, external Client) (binding, bool, error) {
+func (l Ledger) bind(ctx context.Context, t Tx, ref string, a Access, redirect string, kind GrantType, external Client) (Grant, bool, error) {
 	if a.Subject == "" || a.ClientID == "" || a.Audience == "" || len(a.Scopes) == 0 {
-		return binding{}, false, ErrDenied
+		return Grant{}, false, ErrDenied
 	}
 	var sub subjectState
 	if _, err := load(ctx, t, "subject/"+a.Subject, &sub); err != nil || sub.Disabled {
-		return binding{}, false, err
+		return Grant{}, false, err
 	}
 	v, found, err := clientAt(ctx, t, a.ClientID, external)
 	if err != nil {
-		return binding{}, false, err
+		return Grant{}, false, err
 	}
 	if !found || a.ClientRevision != "" && a.ClientRevision != v.Revision || !v.Allows(kind, a.Audience, a.Scopes) {
-		return binding{}, false, nil
+		return Grant{}, false, nil
 	}
 	if kind == GrantTypeAuthorizationCode && !v.MatchesRedirect(redirect) {
-		return binding{}, false, nil
+		return Grant{}, false, nil
 	}
 	if ref != "" {
 		if b, err := blocked(ctx, t, ref); err != nil || b {
-			return binding{}, false, err
+			return Grant{}, false, err
 		}
 	}
 	refresh := slices.Contains(v.GrantTypes, GrantTypeRefreshToken)
 	if kind == GrantTypeAuthorizationCode && slices.Contains(a.Scopes, "offline_access") && !refresh {
-		return binding{}, false, nil
+		return Grant{}, false, nil
 	}
-	return binding{External: external.ID != "", Refresh: refresh, Grant: Grant{
+	return Grant{External: external.ID != "", Refresh: refresh,
 		Subject: SubjectID(a.Subject), SessionRef: SessionRef(ref), ClientID: ClientID(a.ClientID), GrantType: kind, Issuer: l.Issuer,
 		Audience: a.Audience, Scopes: slices.Clone(a.Scopes), RedirectURI: redirect, ClientRevision: v.Revision, SubjectRevision: sub.Revision,
-	}}, true, nil
+	}, true, nil
 }
 
 // updateClient pins a request to the registration checked by the adapter.
