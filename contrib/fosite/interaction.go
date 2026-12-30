@@ -113,7 +113,7 @@ func interaction(mux *endpoints.Router, db ax.Ledger, h Dependencies, c Config) 
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		p, _ := c.protocol(client, q.Get("redirect_uri"), c.priv)
+		p, _ := c.protocol(client, q.Get("redirect_uri"), nil)
 		ar, err := p.NewAuthorizeRequest(r.Context(), r)
 		if err != nil {
 			w.WriteHeader(400)

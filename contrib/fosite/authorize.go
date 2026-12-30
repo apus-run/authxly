@@ -65,7 +65,7 @@ func (c Config) authorize(ctx context.Context, flow *ssohttp.Flow, approval ssoh
 	if err != nil {
 		return "", err
 	}
-	p, m := c.protocol(approval.Client, q.Get("redirect_uri"), c.priv)
+	p, m := c.protocol(approval.Client, q.Get("redirect_uri"), nil)
 	ar, err := p.NewAuthorizeRequest(ctx, r)
 	if err != nil {
 		return "", ax.ErrDenied

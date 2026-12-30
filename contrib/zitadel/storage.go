@@ -40,8 +40,8 @@ func NewStorage(base op.Storage, h ax.Dependencies, audience string) (*Storage, 
 	if err := ssohttp.Validate(h); err != nil {
 		return nil, err
 	}
-	if h.Tokens.AllowService != nil || h.Tokens.Refresh != nil || h.KeySet != nil || h.Extensions != (ax.Extensions{}) {
-		return nil, errors.New("zitadel: ledger storage supports code flow with native signing keys only")
+	if h.Tokens.AllowService != nil || h.Tokens.Refresh != nil || h.Extensions != (ax.Extensions{}) {
+		return nil, errors.New("zitadel: ledger storage supports code flow only")
 	}
 	if check.Nil(h.ClientRegistry) {
 		return nil, errors.New("zitadel: missing ClientRegistry")

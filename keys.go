@@ -8,6 +8,7 @@ import (
 	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rsa"
+	"github.com/apus-run/authxly/internal/check"
 	"slices"
 	"sync"
 	"unicode"
@@ -26,13 +27,17 @@ const (
 type SigningKey struct {
 	ID        string
 	Algorithm string
-	Signer    crypto.Signer
+	Signer    crypto.Signer // nil for keys constructed by NewRemoteKey
+	remote    *remoteKey
 }
 
 // PublicKey returns the public verification view of k.
 func (k SigningKey) PublicKey() PublicKey {
 	var pub crypto.PublicKey
-	if k.Signer != nil {
+	if k.remote != nil {
+		return k.remote.pub
+	}
+	if !check.Nil(k.Signer) {
 		pub = k.Signer.Public()
 	}
 	return PublicKey{
@@ -43,9 +48,13 @@ func (k SigningKey) PublicKey() PublicKey {
 }
 
 // Validate checks that k has a valid key ID, supported asymmetric algorithm,
-// non-nil crypto.Signer, and a public key matching Algorithm and minimum strength.
+// signing operation, and a public key matching Algorithm and minimum strength.
 func (k SigningKey) Validate() error {
-	if k.Signer == nil {
+	if k.remote != nil {
+		if k.Signer != nil || k.ID != k.remote.pub.ID || k.Algorithm != k.remote.pub.Algorithm {
+			return ErrDenied
+		}
+	} else if check.Nil(k.Signer) {
 		return ErrDenied
 	}
 	return k.PublicKey().Validate()
@@ -147,7 +156,7 @@ func ResolvePublicKeys(ctx context.Context, ks KeySet) ([]PublicKey, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if ks == nil {
+	if check.Nil(ks) {
 		return nil, ErrDenied
 	}
 	raw, err := ks.Keys(ctx)
@@ -171,7 +180,7 @@ func ResolveSigningKey(ctx context.Context, ks KeySet) (SigningKey, error) {
 	if err := ctx.Err(); err != nil {
 		return SigningKey{}, err
 	}
-	if ks == nil {
+	if check.Nil(ks) {
 		return SigningKey{}, ErrDenied
 	}
 	var (
@@ -204,7 +213,7 @@ func ResolveSigningKey(ctx context.Context, ks KeySet) (SigningKey, error) {
 			return SigningKey{}, err
 		}
 	}
-	activePub := sk.Signer.Public()
+	activePub := sk.PublicKey().Public
 	for _, p := range pubs {
 		if p.ID == sk.ID {
 			if p.Algorithm != sk.Algorithm || !equalPublicKey(activePub, p.Public) {

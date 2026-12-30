@@ -2,7 +2,6 @@ package fosite
 
 import (
 	"context"
-	"crypto/rsa"
 	"crypto/x509"
 	"fmt"
 	"maps"
@@ -214,12 +213,9 @@ func (c *Config) signingKeys(keySet ax.KeySet) (jose.JSONWebKeySet, error) {
 		if check.Nil(keySet) || len(c.Key) != 0 || len(c.VerificationKeys) != 0 {
 			return jose.JSONWebKeySet{}, fmt.Errorf("fosite: choose KeySet or static signing keys")
 		}
-		sk, err := ax.ResolveSigningKey(context.Background(), keySet)
+		_, err := ax.ResolveSigningKey(context.Background(), keySet)
 		if err != nil {
 			return jose.JSONWebKeySet{}, fmt.Errorf("fosite: invalid KeySet: %w", err)
-		}
-		if _, ok := sk.Signer.(*rsa.PrivateKey); !ok {
-			return jose.JSONWebKeySet{}, fmt.Errorf("fosite: KeySet active signing key must be *rsa.PrivateKey for ory/fosite")
 		}
 	} else {
 		key, err := x509.ParsePKCS1PrivateKey(c.Key)

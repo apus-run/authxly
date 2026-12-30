@@ -5,6 +5,7 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"errors"
+	"net/http"
 
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/internal/check"
@@ -110,7 +111,13 @@ func (s keySetStorage) KeySet(c context.Context) ([]op.Key, error) {
 
 // The native OP may serialize storage errors. Keep backend details private.
 func (s *Storage) KeySet(ctx context.Context) ([]op.Key, error) {
-	keys, err := s.Storage.KeySet(ctx)
+	var keys []op.Key
+	var err error
+	if s.deps.KeySet != nil {
+		keys, err = keySetStorage{ks: s.deps.KeySet}.KeySet(ctx)
+	} else {
+		keys, err = s.Storage.KeySet(ctx)
+	}
 	if err != nil {
 		return nil, oidc.ErrServerError()
 	}
@@ -126,9 +133,63 @@ func (s *Storage) SigningKey(ctx context.Context) (op.SigningKey, error) {
 	if state := endpoint(ctx); state != nil && state.signingKey != nil {
 		return state.signingKey, nil
 	}
+	if s.deps.KeySet != nil {
+		key, err := ax.ResolveSigningKey(ctx, s.deps.KeySet)
+		if err != nil {
+			return nil, oidc.ErrServerError()
+		}
+		return opSigner{ctx, key}, nil
+	}
 	key, err := s.Storage.SigningKey(ctx)
 	if err != nil || check.Nil(key) || check.Nil(key.Key()) {
 		return nil, oidc.ErrServerError()
 	}
 	return key, nil
+}
+
+// Bind the native JOSE adapter to this request and this key generation.
+type opSigner struct {
+	ctx context.Context
+	key ax.SigningKey
+}
+
+func (s opSigner) Public() *jose.JSONWebKey {
+	return &jose.JSONWebKey{Key: s.key.PublicKey().Public, KeyID: s.key.ID, Algorithm: s.key.Algorithm, Use: "sig"}
+}
+func (s opSigner) Algs() []jose.SignatureAlgorithm {
+	return []jose.SignatureAlgorithm{jose.SignatureAlgorithm(s.key.Algorithm)}
+}
+func (s opSigner) SignPayload(input []byte, alg jose.SignatureAlgorithm) ([]byte, error) {
+	if string(alg) != s.key.Algorithm {
+		return nil, ax.ErrInvalid
+	}
+	sig, err := s.key.Sign(s.ctx, input)
+	if err != nil {
+		if state := endpoint(s.ctx); state != nil {
+			state.failure = http.StatusServiceUnavailable
+		}
+		return nil, oidc.ErrServerError()
+	}
+	return sig, nil
+}
+
+func (s opSigner) SignatureAlgorithm() jose.SignatureAlgorithm {
+	return jose.SignatureAlgorithm(s.key.Algorithm)
+}
+func (s opSigner) Key() any   { return s }
+func (s opSigner) ID() string { return s.key.ID }
+
+func (s *Storage) SignatureAlgorithms(ctx context.Context) ([]jose.SignatureAlgorithm, error) {
+	if s.deps.KeySet == nil {
+		return s.Storage.SignatureAlgorithms(ctx)
+	}
+	keys, err := ax.ResolvePublicKeys(ctx, s.deps.KeySet)
+	if err != nil {
+		return nil, oidc.ErrServerError()
+	}
+	var out []jose.SignatureAlgorithm
+	for _, alg := range ax.SupportedAlgorithms(keys) {
+		out = append(out, jose.SignatureAlgorithm(alg))
+	}
+	return out, nil
 }

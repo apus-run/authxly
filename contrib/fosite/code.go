@@ -2,10 +2,9 @@ package fosite
 
 import (
 	"context"
-	"crypto/rsa"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
+	jose "github.com/go-jose/go-jose/v3"
 	"net/http"
 	"net/url"
 	"slices"
@@ -68,7 +67,7 @@ func (s snapshot) restore(client f.Client, g ax.Grant) *f.Request {
 
 type record struct{ Code, PKCE, OIDC snapshot }
 
-func (c Config) protocol(cl ax.Client, redirectURI string, priv *rsa.PrivateKey) (f.OAuth2Provider, *storage.MemoryStore) {
+func (c Config) protocol(cl ax.Client, redirectURI string, active *ax.SigningKey) (f.OAuth2Provider, *storage.MemoryStore) {
 	m := storage.NewMemoryStore()
 	redirects := slices.Clone(cl.RedirectURIs)
 	if !slices.Contains(redirects, redirectURI) && cl.MatchesRedirect(redirectURI) {
@@ -96,14 +95,14 @@ func (c Config) protocol(cl ax.Client, redirectURI string, priv *rsa.PrivateKey)
 			return m.Clients[entry.ID], nil
 		},
 	}
-	getter := func(context.Context) (interface{}, error) {
-		if priv != nil {
-			return priv, nil
+	getter := func(ctx context.Context) (any, error) {
+		if active != nil {
+			return &jose.JSONWebKey{Key: idSigner{ctx, *active}, KeyID: active.ID, Algorithm: active.Algorithm, Use: "sig"}, nil
 		}
-		if c.priv != nil {
-			return c.priv, nil
+		if c.priv == nil {
+			return nil, ax.ErrInvalid
 		}
-		return x509.ParsePKCS1PrivateKey(c.Key)
+		return c.priv, nil
 	}
 	st := &compose.CommonStrategy{CoreStrategy: compose.NewOAuth2HMACStrategy(cfg), OpenIDConnectTokenStrategy: compose.NewOpenIDConnectStrategy(getter, cfg), Signer: &jwt.DefaultSigner{GetPrivateKey: getter}}
 	return compose.Compose(cfg, m, st, compose.OAuth2AuthorizeExplicitFactory, compose.OpenIDConnectExplicitFactory, compose.OAuth2PKCEFactory), m
@@ -144,7 +143,7 @@ func (c Config) redeem(w http.ResponseWriter, r *http.Request, db ax.Ledger, h D
 		reject(503, "temporarily_unavailable")
 		return
 	}
-	signingPriv := c.priv
+	var active *ax.SigningKey
 	kid := c.kid
 	if open && h.KeySet != nil {
 		sk, err := ax.ResolveSigningKey(ctx, h.KeySet)
@@ -152,12 +151,7 @@ func (c Config) redeem(w http.ResponseWriter, r *http.Request, db ax.Ledger, h D
 			reject(503, "temporarily_unavailable")
 			return
 		}
-		rsaPriv, ok := sk.Signer.(*rsa.PrivateKey)
-		if !ok {
-			reject(503, "temporarily_unavailable")
-			return
-		}
-		signingPriv = rsaPriv
+		active = &sk
 		kid = sk.ID
 	}
 	entry, accepted, acceptErr := c.resolveClient(ctx, access.ClientID)
@@ -169,7 +163,7 @@ func (c Config) redeem(w http.ResponseWriter, r *http.Request, db ax.Ledger, h D
 		reject(400, "invalid_grant")
 		return
 	}
-	p, m := c.protocol(entry, g.RedirectURI, signingPriv)
+	p, m := c.protocol(entry, g.RedirectURI, active)
 	client := m.Clients[entry.ID]
 	signature := compose.NewOAuth2HMACStrategy(&f.Config{GlobalSecret: []byte(c.Secret)}).AuthorizeCodeSignature(ctx, code)
 	oidcReq := rec.OIDC.restore(client, g)
@@ -248,4 +242,23 @@ func (c Config) redeem(w http.ResponseWriter, r *http.Request, db ax.Ledger, h D
 		res.SetExtra("refresh_token", refreshTok)
 	}
 	p.WriteAccessResponse(ctx, w, ar, res)
+}
+
+// Bind the native JOSE adapter to this request and this key generation.
+type idSigner struct {
+	ctx context.Context
+	key ax.SigningKey
+}
+
+func (s idSigner) Public() *jose.JSONWebKey {
+	return &jose.JSONWebKey{Key: s.key.PublicKey().Public, KeyID: s.key.ID, Algorithm: s.key.Algorithm, Use: "sig"}
+}
+func (s idSigner) Algs() []jose.SignatureAlgorithm {
+	return []jose.SignatureAlgorithm{jose.SignatureAlgorithm(s.key.Algorithm)}
+}
+func (s idSigner) SignPayload(input []byte, alg jose.SignatureAlgorithm) ([]byte, error) {
+	if string(alg) != s.key.Algorithm {
+		return nil, ax.ErrInvalid
+	}
+	return s.key.Sign(s.ctx, input)
 }

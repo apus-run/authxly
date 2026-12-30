@@ -211,7 +211,7 @@ func dependencyError(ctx context.Context, err error) error {
 }
 
 func verifyIDTokenHint(ctx context.Context, raw, issuer string, st *Storage) (string, string, bool) {
-	sig, err := jose.ParseSigned(raw, []jose.SignatureAlgorithm{jose.RS256})
+	sig, err := jose.ParseSigned(raw, []jose.SignatureAlgorithm{jose.RS256, jose.ES256, jose.EdDSA})
 	if err != nil || len(sig.Signatures) != 1 {
 		return "", "", false
 	}

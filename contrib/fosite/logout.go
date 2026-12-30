@@ -111,7 +111,7 @@ func NewLogoutNotifier(c Config, h Dependencies, httpClient *http.Client) (ax.No
 				return err
 			}
 			alg = jose.SignatureAlgorithm(sk.Algorithm)
-			signKey = sk.Signer
+			signKey = logoutSigner{ctx, sk}
 			kid = sk.ID
 		}
 		signer, err := jose.NewSigner(
@@ -131,4 +131,23 @@ func NewLogoutNotifier(c Config, h Dependencies, httpClient *http.Client) (ax.No
 		}
 		return ax.DeliverBackChannelHTTP(ctx, httpClient, targetURI, logoutToken)
 	}, nil
+}
+
+// Bind the native JOSE adapter to this request and this key generation.
+type logoutSigner struct {
+	ctx context.Context
+	key ax.SigningKey
+}
+
+func (s logoutSigner) Public() *jose.JSONWebKey {
+	return &jose.JSONWebKey{Key: s.key.PublicKey().Public, KeyID: s.key.ID, Algorithm: s.key.Algorithm, Use: "sig"}
+}
+func (s logoutSigner) Algs() []jose.SignatureAlgorithm {
+	return []jose.SignatureAlgorithm{jose.SignatureAlgorithm(s.key.Algorithm)}
+}
+func (s logoutSigner) SignPayload(input []byte, alg jose.SignatureAlgorithm) ([]byte, error) {
+	if string(alg) != s.key.Algorithm {
+		return nil, ax.ErrInvalid
+	}
+	return s.key.Sign(s.ctx, input)
 }
