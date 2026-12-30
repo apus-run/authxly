@@ -74,7 +74,7 @@ func (c Config) resourceHandler(h Dependencies, revoke bool) http.HandlerFunc {
 				if err := json.Unmarshal(data, &rec); err != nil {
 					return ax.Access{}, err
 				}
-				if rec.Version != 1 || rec.Issuer != c.Issuer || rec.Audience != c.Audience || rec.ClientID == "" || rec.Code.Subject == "" {
+				if revoke && !c.validRecord(rec) {
 					return ax.Access{}, ax.ErrDenied
 				}
 				if !revoke {
@@ -86,7 +86,7 @@ func (c Config) resourceHandler(h Dependencies, revoke bool) http.HandlerFunc {
 						return ax.Access{}, ax.ErrDenied
 					}
 				}
-				return ax.Access{Subject: rec.Code.Subject, ClientID: rec.ClientID, Audience: c.Audience, Scopes: rec.Code.Scopes}, nil
+				return rec.access(), nil
 			},
 			DecodeService: func(data []byte) (ax.ServiceIdentity, error) {
 				var rec serviceRecord
@@ -101,13 +101,8 @@ func (c Config) resourceHandler(h Dependencies, revoke bool) http.HandlerFunc {
 					if err != nil {
 						return ax.ServiceIdentity{}, err
 					}
-					if !ok || cl.Public {
+					if !ok || cl.Public || !cl.allowsScopes(rec.Scopes) {
 						return ax.ServiceIdentity{}, ax.ErrDenied
-					}
-					for _, sc := range rec.Scopes {
-						if !slices.Contains(cl.Scopes, sc) {
-							return ax.ServiceIdentity{}, ax.ErrDenied
-						}
 					}
 				}
 				return ax.ServiceIdentity{ClientID: rec.ClientID, Audience: rec.Audience, Scopes: rec.Scopes}, nil

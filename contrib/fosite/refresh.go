@@ -1,6 +1,7 @@
 package fosite
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -49,14 +50,14 @@ func (c Config) rotateRefresh(w http.ResponseWriter, r *http.Request, db ax.Ledg
 		reject(503, "temporarily_unavailable")
 		return
 	}
-	if !accepted || rec.Issuer != c.Issuer || rec.Audience != c.Audience || rec.ClientID != entry.ID {
+	if !accepted || rec.GrantType != "" || rec.ClientID != entry.ID {
 		reject(400, "invalid_grant")
 		return
 	}
-	owns := func(b []byte) bool {
-		var cand record
-		return json.Unmarshal(b, &cand) == nil && cand.Issuer == c.Issuer && cand.Audience == c.Audience && cand.ClientID == entry.ID
+	if !c.consumeProof(w, r, db, h) {
+		return
 	}
+	owns := func(b []byte) bool { return bytes.Equal(b, rg.Payload) }
 	if reused {
 		_, _, err := db.RotateRefresh(r.Context(), oldHash, random(), random(), h.Refresh.TTL(rg.Offline), owns)
 		if err != nil {
@@ -66,8 +67,8 @@ func (c Config) rotateRefresh(w http.ResponseWriter, r *http.Request, db ax.Ledg
 		reject(400, "invalid_grant")
 		return
 	}
-	scopes := slices.Clone(rec.Code.Scopes)
-	if rawScope := v.Get("scope"); rawScope != "" {
+	scopes := rec.Code.Scopes
+	if rawScope := v.Get("scope"); v.Has("scope") {
 		reqScopes := strings.Split(rawScope, " ")
 		seen := make(map[string]bool, len(reqScopes))
 		for _, sc := range reqScopes {
@@ -88,9 +89,17 @@ func (c Config) rotateRefresh(w http.ResponseWriter, r *http.Request, db ax.Ledg
 		reject(503, "temporarily_unavailable")
 		return
 	}
+	var payload []byte
+	if !slices.Equal(scopes, rec.Code.Scopes) {
+		payload, err = c.marshalAccess(rec.GrantType, access, rec.Code.Form.Get("redirect_uri"))
+		if err != nil {
+			reject(503, "temporarily_unavailable")
+			return
+		}
+	}
 	newRefresh := random()
 	newAccess := random()
-	_, rotated, err := db.RotateRefresh(r.Context(), oldHash, digest(newRefresh), digest(newAccess), h.Refresh.TTL(rg.Offline), owns)
+	_, rotated, err := db.RotateRefreshWithPayload(r.Context(), oldHash, digest(newRefresh), digest(newAccess), h.Refresh.TTL(rg.Offline), owns, payload)
 	if err != nil {
 		reject(503, "temporarily_unavailable")
 		return

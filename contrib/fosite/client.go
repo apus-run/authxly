@@ -24,6 +24,7 @@ type Client struct {
 	BackChannelLogoutURI string
 	Scopes               []string
 	redirects            []string
+	audiences            []string
 }
 
 // Config identifies one HTTPS issuer and audience. New additionally requires
@@ -81,11 +82,27 @@ func (c Config) resolveClient(ctx context.Context, id string) (Client, bool, err
 				BackChannelLogoutURI: v.BackChannelLogoutURI,
 				Scopes:               slices.Clone(v.Scopes),
 				redirects:            slices.Clone(v.RedirectURIs),
+				audiences:            slices.Clone(v.Audiences),
 			}, true, nil
 		}
 	}
 	cl, ok := c.client(id)
 	return cl, ok, nil
+}
+
+// Static registrations delegate target audiences to Exchange.Allow.
+// Dynamic registrations must also list the target in the directory.
+func (cl Client) allowsExchange(audience string) bool {
+	return !cl.Public && (cl.audiences == nil || slices.Contains(cl.audiences, audience))
+}
+
+func (cl Client) allowsScopes(scopes []string) bool {
+	for _, scope := range scopes {
+		if !slices.Contains(cl.Scopes, scope) {
+			return false
+		}
+	}
+	return len(scopes) > 0
 }
 
 func (c Config) matchClientRedirect(cl Client, requested string) bool {

@@ -10,12 +10,14 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -93,6 +95,7 @@ func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 	fapiSecret := oauth2.GenerateVerifier()
 	deviceSecret := oauth2.GenerateVerifier()
 
+	var denyDevice atomic.Bool
 	op, err := f.New(f.Config{
 		Issuer:   issuer,
 		Audience: "api",
@@ -117,11 +120,19 @@ func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 		Login:  sessions,
 		Status: sessions,
 		Policy: ax.PolicyFunc(func(_ context.Context, a ax.Access) (bool, error) {
-			return a.Subject == "alice", nil
+			return a.Subject == "alice" && !(a.ClientID == "tv" && denyDevice.Load()), nil
 		}),
 		Consent: func(w http.ResponseWriter, _ *http.Request, v ax.Consent) {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(v)
+		},
+		Refresh:      &ax.RefreshConfig{},
+		AllowService: func(_ context.Context, svc ax.ServiceIdentity) (bool, error) { return svc.ClientID == "fapi", nil },
+		ResourceAuth: func(_ context.Context, id, secret string) (string, error) {
+			if secret == "rs-secret" && (id == "api" || id == "downstream-api") {
+				return id, nil
+			}
+			return "", ax.ErrDenied
 		},
 		Device: &ax.DeviceConfig{
 			VerificationURI: issuer + "/device",
@@ -196,6 +207,52 @@ func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 		res.Body.Close()
 		check(t, err)
 		return res.StatusCode, body
+	}
+
+	// Each grant must authenticate before consuming a proof. The same
+	// proof must still work on the first authenticated request.
+	authenticatedPost := func(id, secret, proof string, form url.Values) (int, []byte) {
+		t.Helper()
+		if status, _ := postForm("/token", id, "wrong", proof, form); status != 401 {
+			t.Fatalf("%s authentication: %d", form.Get("grant_type"), status)
+		}
+		return postForm("/token", id, secret, proof, form)
+	}
+	inspect := func(token, audience, client, scope string) {
+		t.Helper()
+		status, body := postForm("/introspect", audience, "rs-secret", "", url.Values{"token": {token}})
+		var claims map[string]any
+		check(t, json.Unmarshal(body, &claims))
+		if status != 200 {
+			t.Fatalf("introspection status %d", status)
+		}
+		if client == "" {
+			if len(claims) != 1 || claims["active"] != false {
+				t.Fatal("inactive token disclosed claims")
+			}
+			return
+		}
+		if claims["active"] != true || claims["client_id"] != client || claims["aud"] != audience || claims["sub"] != "alice" || claims["scope"] != scope {
+			t.Fatalf("unexpected claims for %s: %v", client, claims)
+		}
+	}
+	revoke := func(token, client, secret string) {
+		t.Helper()
+		if status, _ := postForm("/revoke", client, secret, "", url.Values{"token": {token}}); status != 200 {
+			t.Fatalf("revocation status %d", status)
+		}
+	}
+	secrets := map[string]string{"tv": deviceSecret, "fapi": fapiSecret}
+	revoked := map[string]string{}
+	verifyLifecycle := func(token, audience, owner, other, wrongAudience string) {
+		t.Helper()
+		inspect(token, audience, owner, "read")
+		inspect(token, wrongAudience, "", "")
+		revoke(token, other, secrets[other])
+		inspect(token, audience, owner, "read")
+		revoke(token, owner, secrets[owner])
+		inspect(token, audience, "", "")
+		revoked[token] = audience
 	}
 
 	// --- 1. Discovery advertises only implemented capabilities ---
@@ -347,14 +404,15 @@ func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 
 		// 2h. POST /token with valid ES256 DPoP proof succeeds.
 		dpop1 := makeES256DPoPProof(t, dpopKey, http.MethodPost, issuer+"/token", "jti-token-1")
-		status, body = postForm("/token", "fapi", fapiSecret, dpop1, tokenForm)
+		status, body = authenticatedPost("fapi", fapiSecret, dpop1, tokenForm)
 		if status != http.StatusOK {
 			t.Fatalf("POST /token with DPoP failed: status=%d body=%s", status, body)
 		}
 		var tokOut struct {
-			AccessToken string `json:"access_token"`
-			TokenType   string `json:"token_type"`
-			IDToken     string `json:"id_token"`
+			AccessToken  string `json:"access_token"`
+			TokenType    string `json:"token_type"`
+			IDToken      string `json:"id_token"`
+			RefreshToken string `json:"refresh_token"`
 		}
 		check(t, json.Unmarshal(body, &tokOut))
 		if tokOut.AccessToken == "" || tokOut.IDToken == "" {
@@ -376,17 +434,44 @@ func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 		}
 
 		// 2i. Replaying the exact same DPoP proof (same jti) must be rejected with 400 invalid_dpop_proof.
-		status, body = postForm("/token", "fapi", fapiSecret, dpop1, url.Values{"grant_type": {"authorization_code"}})
+		status, body = postForm("/token", "fapi", fapiSecret, dpop1, tokenForm)
 		if status != http.StatusBadRequest || !strings.Contains(string(body), `"invalid_dpop_proof"`) {
 			t.Fatalf("DPoP jti replay was not rejected: status=%d body=%s", status, body)
 		}
+		// Only the new access token loses openid. Its sibling and the
+		// refresh grant retain the originally approved scopes.
+		rotate := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {tokOut.RefreshToken}, "scope": {"read"}}
+		proof := makeES256DPoPProof(t, dpopKey, http.MethodPost, issuer+"/token", "jti-refresh")
+		status, body = authenticatedPost("fapi", fapiSecret, proof, rotate)
+		var narrowed struct {
+			Access  string `json:"access_token"`
+			Refresh string `json:"refresh_token"`
+			Scope   string `json:"scope"`
+		}
+		check(t, json.Unmarshal(body, &narrowed))
+		if status != 200 || narrowed.Scope != "read" || narrowed.Access == "" || narrowed.Refresh == "" {
+			t.Fatalf("refresh status %d", status)
+		}
+		inspect(narrowed.Access, "api", "fapi", "read")
+		inspect(userAccessToken, "api", "fapi", "openid read")
+		inspect(narrowed.Refresh, "api", "fapi", "openid read")
+		req, err := http.NewRequest("GET", issuer+"/userinfo", nil)
+		check(t, err)
+		req.Header.Set("Authorization", "Bearer "+narrowed.Access)
+		resp, err := httpClient.Do(req)
+		check(t, err)
+		resp.Body.Close()
+		if resp.StatusCode != 401 {
+			t.Fatalf("UserInfo after dropping openid: %d", resp.StatusCode)
+		}
+		verifyLifecycle(narrowed.Access, "api", "fapi", "tv", "downstream-api")
 	}
 
 	// --- 3. RFC 8693 Token Exchange (with fresh DPoP proofs) ---
 	{
 		// 3a. Narrowed scope + allowed target audience succeeds.
 		dpopEx1 := makeES256DPoPProof(t, dpopKey, http.MethodPost, issuer+"/token", "jti-ex-1")
-		status, body := postForm("/token", "fapi", fapiSecret, dpopEx1, url.Values{
+		status, body := authenticatedPost("fapi", fapiSecret, dpopEx1, url.Values{
 			"grant_type":         {ax.GrantTypeTokenExchange},
 			"subject_token":      {userAccessToken},
 			"subject_token_type": {ax.TokenTypeAccessToken},
@@ -406,6 +491,7 @@ func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 			t.Fatalf("unexpected token exchange response: %+v", exOut)
 		}
 
+		verifyLifecycle(exOut.AccessToken, "downstream-api", "fapi", "tv", "api")
 		// 3b. Scope escalation (requesting "admin" not in source scopes) must fail.
 		dpopEx2 := makeES256DPoPProof(t, dpopKey, http.MethodPost, issuer+"/token", "jti-ex-2")
 		status, _ = postForm("/token", "fapi", fapiSecret, dpopEx2, url.Values{
@@ -457,7 +543,11 @@ func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 		}
 
 		// 4a. First poll before user approval -> 400 authorization_pending.
-		status, body = postForm("/token", "tv", deviceSecret, makeES256DPoPProof(t, dpopKey, http.MethodPost, issuer+"/token", "jti-dev-1"), pollForm)
+		pollProof := makeES256DPoPProof(t, dpopKey, http.MethodPost, issuer+"/token", "jti-dev-1")
+		if status, _ := postForm("/token", "fapi", fapiSecret, pollProof, pollForm); status != 400 {
+			t.Fatalf("device ownership: %d", status)
+		}
+		status, body = authenticatedPost("tv", deviceSecret, pollProof, pollForm)
 		if status != http.StatusBadRequest || !strings.Contains(string(body), `"authorization_pending"`) {
 			t.Fatalf("device first poll: status=%d body=%s", status, body)
 		}
@@ -468,12 +558,21 @@ func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 			t.Fatalf("device rapid poll: status=%d body=%s", status, body)
 		}
 
-		// 4c. Host user approves user_code via Ledger.ApproveDevice.
-		devPayload := []byte(`{"Version":1,"Issuer":"` + issuer + `","Audience":"api","ClientID":"tv","Code":{"Subject":"alice","Scopes":["read"]}}`)
-		approved, err := ledger.ApproveDevice(t.Context(), devResp.UserCode, "alice", sessionRef, devPayload)
+		// The provider builds the device record from the stored request.
+		approved, err := op.ApproveDevice(t.Context(), devResp.UserCode, "alice", sessionRef)
 		check(t, err)
 		if !approved {
 			t.Fatal("ApproveDevice returned approved=false")
+		}
+
+		denyDevice.Store(true)
+		status, body = postForm("/token", "tv", deviceSecret, makeES256DPoPProof(t, dpopKey, http.MethodPost, issuer+"/token", "jti-device-denied"), pollForm)
+		denyDevice.Store(false)
+		if status != 400 || !strings.Contains(string(body), "access_denied") {
+			t.Fatalf("device policy denial: %d", status)
+		}
+		if ok, err := ledger.Committed(t.Context(), "grant", fmt.Sprintf("%x", sha256.Sum256([]byte(devResp.DeviceCode)))); err != nil || ok {
+			t.Fatal("grant committed before policy approval")
 		}
 
 		// 4d. Poll after approval -> 200 OK with access_token and scope=read.
@@ -491,10 +590,49 @@ func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 			t.Fatalf("unexpected device token response: %+v", devTok)
 		}
 
+		verifyLifecycle(devTok.AccessToken, "api", "tv", "fapi", "downstream-api")
 		// 4e. Polling again after single-use redemption -> 400 expired_token.
 		status, body = postForm("/token", "tv", deviceSecret, makeES256DPoPProof(t, dpopKey, http.MethodPost, issuer+"/token", "jti-dev-4"), pollForm)
 		if status != http.StatusBadRequest || !strings.Contains(string(body), `"expired_token"`) {
 			t.Fatalf("device replay poll: status=%d body=%s", status, body)
 		}
+		// Invalid legacy payloads must not be redeemed.
+		status, body = postForm("/device/authorize", "tv", deviceSecret, "", url.Values{"scope": {"read"}})
+		if status != 200 {
+			t.Fatalf("device start: %d", status)
+		}
+		check(t, json.Unmarshal(body, &devResp))
+		approved, err = ledger.ApproveDevice(t.Context(), devResp.UserCode, "alice", sessionRef, []byte("invalid"))
+		if err != nil || !approved {
+			t.Fatal("device approval setup")
+		}
+		pollForm.Set("device_code", devResp.DeviceCode)
+		status, body = postForm("/token", "tv", deviceSecret, makeES256DPoPProof(t, dpopKey, http.MethodPost, issuer+"/token", "jti-device-invalid"), pollForm)
+		if status != 400 || !strings.Contains(string(body), "access_denied") || strings.Contains(string(body), "access_token") {
+			t.Fatalf("invalid device record: %d", status)
+		}
+	}
+
+	// The machine grant has no user credentials. Only authenticated clients
+	// can record a proof, and an accepted proof remains single-use.
+	machine := url.Values{"grant_type": {"client_credentials"}, "scope": {"read"}}
+	proof := makeES256DPoPProof(t, dpopKey, http.MethodPost, issuer+"/token", "jti-machine")
+	if status, _ := postForm("/token", "", "", proof, machine); status != 401 {
+		t.Fatalf("machine auth: %d", status)
+	}
+	if status, _ := authenticatedPost("fapi", fapiSecret, proof, machine); status != 200 {
+		t.Fatalf("machine token: %d", status)
+	}
+	if status, body := postForm("/token", "fapi", fapiSecret, proof, machine); status != 400 || !strings.Contains(string(body), "invalid_dpop_proof") {
+		t.Fatal("machine proof reuse")
+	}
+
+	ledger.Now = func() time.Time { return time.Now().Add(2 * time.Hour) }
+	removed, err := ledger.Cleanup(t.Context(), 100)
+	if err != nil || removed == 0 {
+		t.Fatalf("cleanup: %d, %v", removed, err)
+	}
+	for token, audience := range revoked {
+		inspect(token, audience, "", "")
 	}
 }

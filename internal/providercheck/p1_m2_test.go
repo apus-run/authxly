@@ -102,6 +102,7 @@ func TestP1M2FositeEndToEnd(t *testing.T) {
 			}
 			return h.policy.Allow(ctx, a)
 		}),
+		Profile:  func(context.Context, string) (string, error) { return "Alice", nil },
 		Consents: admin.ConsentStore(),
 		Refresh:  &ax.RefreshConfig{OnlineTTL: 10 * time.Minute, OfflineTTL: 24 * time.Hour},
 		AllowService: func(_ context.Context, svc ax.ServiceIdentity) (bool, error) {
@@ -350,6 +351,7 @@ func TestP1M2FositeEndToEnd(t *testing.T) {
 		req, err := http.NewRequest(http.MethodPost, provider.Endpoint().TokenURL, strings.NewReader(url.Values{
 			"grant_type":    {"refresh_token"},
 			"refresh_token": {rt},
+			"scope":         {"openid"},
 		}.Encode()))
 		check(t, err)
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -366,6 +368,20 @@ func TestP1M2FositeEndToEnd(t *testing.T) {
 		t.Fatalf("M2.2 rotation failed: status=%d body=%+v", rotRes.StatusCode, rotBody)
 	}
 	newRT := rotBody["refresh_token"].(string)
+	if rotBody["scope"] != "openid" {
+		t.Fatal("wrong refreshed scope")
+	}
+	for token, wantName := range map[string]string{tok1.AccessToken: "Alice", rotBody["access_token"].(string): ""} {
+		ui, err := provider.UserInfo(ctx, oauth2.StaticTokenSource(&oauth2.Token{AccessToken: token}))
+		check(t, err)
+		var claims struct {
+			Name string `json:"name"`
+		}
+		check(t, ui.Claims(&claims))
+		if ui.Subject != "alice" || claims.Name != wantName {
+			t.Fatal("UserInfo ignored the access token scope")
+		}
+	}
 	// Reuse old refresh token -> rejected & family revoked.
 	reuseRes, _ := rotate(tok1.RefreshToken)
 	if reuseRes.StatusCode != http.StatusBadRequest {

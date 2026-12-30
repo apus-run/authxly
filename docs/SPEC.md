@@ -92,16 +92,20 @@
 | 依赖 | 运行约束 |
 |---|---|
 | [`Consents`](../contrib/fosite/authorize.go) | 按主体、客户端、客户端版本和受众匹配有效同意，已同意范围必须覆盖本次请求。启用后交互批准默认记住，可传 `remember=false`。原生公共客户端不复用静默同意 |
-| [`Refresh`](../refresh.go) | 授权码兑换时创建刷新族。轮换不延长族的原始期限，重用旧凭据会撤销整族。只有离线授权且显式配置 `OfflineSurvivesLogout` 才允许跨中央退出存续，仍需复核策略和版本 |
-| [`Device`](../contrib/fosite/device.go) | 配置验证地址。宿主实现用户验证和批准或拒绝，客户端通过令牌端点轮询。过快轮询返回 `slow_down` |
-| [`Exchange`](../contrib/fosite/exchange.go) | 仅机密客户端。必须提供 `Exchange.Allow` 决定受众与范围，接受访问令牌作为输入。使用 actor 还需 `AllowDelegation` |
+| [`Refresh`](../refresh.go) | 授权码兑换时创建刷新族。刷新请求的 `scope` 只能取原授权的非空子集，省略时沿用原范围。收窄仅影响本次访问令牌，不改变刷新族和已签发令牌的范围。轮换不延长族的原始期限，重用旧凭据会撤销整族。只有离线授权且显式配置 `OfflineSurvivesLogout` 才允许跨中央退出存续，仍需复核策略和版本 |
+| [`Device`](../contrib/fosite/device.go) | 宿主用 `Ledger.LookupDeviceByUserCode` 展示客户端、受众和范围。用户确认后调用 `(*fosite.Provider).ApproveDevice(ctx, userCode, subject, sessionRef)`，拒绝时调用 `Ledger.DenyDevice`。过快轮询返回 `slow_down` |
+| [`Exchange`](../contrib/fosite/exchange.go) | 仅机密客户端。必须提供 `Exchange.Allow` 决定受众与范围，接受访问令牌作为输入。授予范围须在请求客户端的登记范围内，动态客户端还须登记目标受众。使用 actor 还需 `AllowDelegation` |
 | [`PAR`](../contrib/fosite/par.go) | `request_uri` 绑定推送客户端并一次性消费。`RequirePAR` 要求授权入口使用已推送请求 |
 | [`JAR`](../jar.go) | 必须提供 `ClientKeys`。校验签名、客户端、受众和有效期，不允许嵌套请求。与强制 PAR 组合时在推送端点提交签名请求 |
-| [`DPoP`](../dpop.go) | 仅校验令牌请求的证明和重放。`RequireDPoP` 要求提交证明。访问和刷新令牌未绑定证明密钥，资源端不验此证明，发现文档省略 `dpop_signing_alg_values_supported` |
+| [`DPoP`](../dpop.go) | `RequireDPoP` 要求提交证明。入口只检查头部数量及必填条件。机密客户端认证成功后才消费证明。公共客户端须先通过授权码与 PKCE 校验，或通过刷新凭据、设备码的归属检查。访问和刷新令牌未绑定证明密钥，资源端不验此证明，发现文档省略 `dpop_signing_alg_values_supported` |
+
+设备轮询使用 [`PollDeviceChecked`](../device.go)。批准记录必须与设备请求的客户端、主体、受众和范围一致。会话与策略在写事务外检查，提交时重新核对批准记录、有效期、版本和会话阻断状态。记录无法解析或检查未通过时不签发令牌。宿主无需构造 Fosite 的内部 JSON。
 
 ### 5.3 内省与撤销
 
 [内省与撤销](../internal/tokenhttp/service.go)接收表单正文中的 `token`，可附 `token_type_hint`。内省由 `ResourceAuth` 认证资源服务并返回其受众。Fosite 内省使用请求上下文复核客户端登记和策略。未知、无效或受众不符时只返回 `{"active":false}`。撤销验证令牌所属客户端。未知、已撤销或不属于调用方的令牌按幂等成功处理。撤销访问令牌只删除该令牌，撤销有效刷新凭据会使所属族失效。
+
+内省、UserInfo 和令牌交换读取该枚访问令牌的实际范围。自定义适配器须先校验范围子集，再通过 [`RotateRefreshWithPayload`](../refresh.go) 将收窄后的授权与访问令牌一起提交。`RotateRefresh` 沿用刷新族的原授权。刷新时移除 `openid` 后不能使用 UserInfo，移除 `profile` 后不返回姓名。浏览器授权继续核对回调地址。设备和交换令牌由明确的授权类型标识，内省按实际目标受众隔离，撤销按客户端归属判断。
 
 ### 5.4 默认时间窗口
 
@@ -172,7 +176,7 @@ Fosite 在发布授权码兑换结果前构建响应，事务成功后才写给�
 | 操作 | 影响范围 |
 |---|---|
 | `RevokeToken`、`RevokeServiceToken` | 依据归属删除单枚用户或机器访问令牌 |
-| `RevokeGrant`、`RevokeFamily` | 按内部引用撤销授权或刷新族。不要向 RP 公开内部授权引用 |
+| `RevokeGrant`、`RevokeFamily` | `RevokeGrant` 与授权码重用处理在同一事务内撤销对应刷新族。短期授权记录清理后，仍可用原授权引用撤销刷新族。`RevokeFamily` 按族 ID 撤销 |
 | `RevokeSubject`、`SetSubjectEnabled` | 更新主体版本，使旧绑定失效。重新启用不会恢复旧凭据 |
 | `RevokeSession` | 阻断指定会话并登记退出工作。宿主负责实际结束会话，离线刷新例外见 §5.2 |
 
@@ -198,6 +202,8 @@ Fosite 的[后通道退出](../contrib/fosite/logout.go)由宿主驱动投递。
 若消费者写入业务数据后、确认投递前退出，持久化队列会在租约到期后按原 `Event.ID` 重投，再处理后续事件。用 `UpdateOnce` 将去重记录和业务写入放进同一存储事务。外部服务调用仍需独立保证幂等。
 
 `ReadyHandler` 检查存储可读性和宿主追加的检查。需要防止旧备份回滚时，在停止写入后用 `Checkpoint` 推进检查点，在备份之外保存预期值，恢复时用 `Ready` 比对。不要在启动时自动重建检查点。保留撤销状态和仍需验证的公钥。
+
+**刷新与设备授权升级**　授权到刷新族的关联随族清理。旧数据没有该关联时，账本仍检查原授权的撤销和重用记录。保留这些记录直到关联凭据全部过期。旧版已签发的访问令牌若未保存收窄后的范围，无法事后还原，切换前应撤销受影响的族或令牌。缺少类型标识的旧设备批准记录须重新申请。避免新旧节点同时处理这些授权。
 
 迁移时，`Backfill` 按宿主提供的已知旧记录 ID 离线补索引。全部读端升级后，`Reclaim` 才可按保留期限归档去重凭据或会话阻断记录。跨引擎切换应隔离状态并安排旧交互结束，不假定存储格式互通。
 

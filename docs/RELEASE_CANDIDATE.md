@@ -35,6 +35,17 @@
 | A25 | 浏览器绑定、CSRF、Origin | [TestLogoutServiceEndToEnd](../internal/ssohttp/ssohttp_test.go) 检查缺少 Origin、错误 CSRF 和缺少 Cookie。[TestSSOM14](../internal/providercheck/sso_test.go) 检查跨浏览器批准失败 |
 | A26 | 精确过期边界 | [TestClockBoundariesAndOrphanConfirmedCleanup](../recovery_test.go) 检查交互、授权码、令牌和登录到期时失效，[TestClientSecretHashAndOverlapRotation](../client_test.go) 检查凭据到期边界 |
 
+### 1.1 刷新、设备授权、令牌交换与 DPoP 回归
+
+以下检查针对当前源码。§5.3 的正式版本尚未包含这些修复。Fosite 通过 [go.mod](../contrib/fosite/go.mod) 引用已推送的根模块提交。下次发布时先发布根模块，再将 Fosite 依赖切到正式版本。已有凭据的处理见 [SPEC §10](SPEC.md#10-事件与恢复)。
+
+| 场景 | 验收证据 |
+|---|---|
+| 刷新族撤销 | [TestRefreshGrantLifetime](../refresh_test.go) 将时钟推进到授权记录清理后，验证正常刷新族仍可用，清理前后主动撤销、两条换码路径的授权码重用、旧记录撤销均持续生效 |
+| 刷新范围 | [TestP1M2FositeEndToEnd](../internal/providercheck/p1_m2_test.go) 验证移除 `profile` 后 UserInfo 不再返回姓名。[扩展端到端测试](../internal/providercheck/rfc_extensions_test.go) 验证移除 `openid` 后返回 401，原访问令牌和刷新族范围不变 |
+| 设备与交换 | [TestCheckedDeviceRedemption](../device_test.go) 验证策略拒绝及提交前退出。[TestGrantRegistration](../contrib/fosite/provider_test.go) 核对授权类型、回调、登记范围与动态受众。[TestP2RFCExtensionsFositeEndToEnd](../internal/providercheck/rfc_extensions_test.go) 验证无效设备记录不签发，以及设备和跨受众交换令牌的内省、受众隔离、撤销归属和清理后失效 |
+| DPoP 记录时机 | 同一扩展测试覆盖授权码、刷新、设备、交换和机器授权。客户端认证失败后同一证明仍可用于合法请求，成功消费后再次使用被拒绝 |
+
 ## 2. 提供方能力矩阵
 
 ZITADEL 一列仅指使用 [`*zitadel.Storage`](../contrib/zitadel/storage.go) 的适配路径。直接挂载其他原生 OP 存储的行为取决于原生配置。「未接入」只表示 Authxly 适配层未提供对应能力。

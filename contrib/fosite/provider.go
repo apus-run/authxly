@@ -21,28 +21,24 @@ import (
 	jose "github.com/go-jose/go-jose/v4"
 )
 
-func (c Config) checkBinding(ctx context.Context, db ax.Ledger, h Dependencies, hash string) (ax.Access, error) {
-	var a ax.Access
-	ref, body, _, offlineSurvives, e := db.InspectAccessToken(ctx, hash)
-	if e != nil {
-		return a, e
-	}
-	if body == nil {
-		return a, ax.ErrDenied
+func (c Config) checkBinding(ctx context.Context, db ax.Ledger, h Dependencies, hash string, userInfo bool) (string, ax.Access, error) {
+	ref, body, _, offlineSurvives, err := db.InspectAccessToken(ctx, hash)
+	if err != nil {
+		return "", ax.Access{}, err
 	}
 	var rec record
-	if e := json.Unmarshal(body, &rec); e != nil {
-		return a, e
+	if body == nil || json.Unmarshal(body, &rec) != nil || userInfo && (!rec.Open || rec.Audience != c.Audience) {
+		return "", ax.Access{}, ax.ErrDenied
 	}
 	ok, err := c.acceptsCtx(ctx, rec)
 	if err != nil {
-		return a, err
+		return "", ax.Access{}, err
 	}
-	if !ok || !rec.Open || rec.Issuer != c.Issuer || rec.Audience != c.Audience {
-		return a, ax.ErrDenied
+	if !ok {
+		return "", ax.Access{}, ax.ErrDenied
 	}
-	a = ax.Access{Subject: rec.Code.Subject, ClientID: rec.ClientID, Audience: c.Audience, Scopes: rec.Code.Scopes}
-	return a, h.BoundRefresh(ctx, ref, a, offlineSurvives)
+	a := rec.access()
+	return ref, a, h.BoundRefresh(ctx, ref, a, offlineSurvives)
 }
 
 // One local issuer. The host supplies login and policy, never protocol routes.
@@ -243,7 +239,7 @@ func New(c Config, h Dependencies) (*Provider, error) {
 			w.WriteHeader(401)
 			return
 		}
-		access, err := c.checkBinding(r.Context(), db, h, digest(token))
+		_, access, err := c.checkBinding(r.Context(), db, h, digest(token), true)
 		if err != nil {
 			if errors.Is(err, ax.ErrDenied) {
 				w.Header().Set("WWW-Authenticate", `Bearer realm="authxly", error="invalid_token"`)

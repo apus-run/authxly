@@ -1,6 +1,7 @@
 package fosite
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -11,6 +12,25 @@ import (
 
 	ax "github.com/apus-run/authxly"
 )
+
+// ApproveDevice binds a server-side device request to the authenticated
+// user after the host has displayed and confirmed the requested access.
+func (p *Provider) ApproveDevice(ctx context.Context, userCode, subject, sessionRef string) (bool, error) {
+	d, found, err := p.db.LookupDeviceByUserCode(ctx, userCode)
+	if err != nil || !found {
+		return false, err
+	}
+	if d.Audience != p.cfg.Audience {
+		return false, ax.ErrDenied
+	}
+	payload, err := p.cfg.marshalAccess(ax.GrantTypeDeviceCode, ax.Access{
+		Subject: subject, ClientID: d.ClientID, Audience: d.Audience, Scopes: d.Scopes,
+	}, "")
+	if err != nil {
+		return false, err
+	}
+	return p.db.ApproveDevice(ctx, userCode, subject, sessionRef, payload)
+}
 
 func (c Config) beginDeviceAuth(w http.ResponseWriter, r *http.Request, db ax.Ledger, h Dependencies) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -90,45 +110,49 @@ func (c Config) pollDevice(w http.ResponseWriter, r *http.Request, db ax.Ledger,
 		return
 	}
 	accessTok := random()
-	res, err := db.PollDevice(r.Context(), digest(rawCode), entry.ID, digest(accessTok), h.Device.TokenTTL())
+	var scopes []string
+	var proofRejected bool
+	check := func(status ax.DeviceStatus, ref string, access ax.Access, payload []byte) error {
+		// A public client must also present a live device code before
+		// the replay store is touched.
+		if !c.consumeProof(w, r, db, h) {
+			proofRejected = true
+			return ax.ErrDenied
+		}
+		if status != ax.DeviceApproved {
+			return nil
+		}
+		var rec record
+		if json.Unmarshal(payload, &rec) != nil || !c.validRecord(rec) || rec.GrantType != ax.GrantTypeDeviceCode ||
+			rec.ClientID != access.ClientID || rec.Audience != access.Audience || rec.Code.Subject != access.Subject ||
+			!slices.Equal(rec.Code.Scopes, access.Scopes) || !entry.allowsScopes(access.Scopes) {
+			return ax.ErrDenied
+		}
+		scopes = access.Scopes
+		return h.Bound(r.Context(), ref, access)
+	}
+	res, err := db.PollDeviceChecked(r.Context(), digest(rawCode), entry.ID, digest(accessTok), h.Device.TokenTTL(), check)
+	if proofRejected {
+		return
+	}
 	if err != nil {
-		reject(503, "temporarily_unavailable")
+		if errors.Is(err, ax.ErrDenied) && !errors.Is(err, ax.ErrCommitUnknown) {
+			reject(400, string(ax.DeviceAccessDenied))
+		} else {
+			reject(503, "temporarily_unavailable")
+		}
 		return
 	}
 	switch res.Status {
-	case ax.DevicePending:
-		reject(400, string(ax.DevicePending))
-	case ax.DeviceSlowDown:
-		reject(400, string(ax.DeviceSlowDown))
-	case ax.DeviceAccessDenied:
-		reject(400, string(ax.DeviceAccessDenied))
-	case ax.DeviceExpired:
-		reject(400, string(ax.DeviceExpired))
+	case ax.DevicePending, ax.DeviceSlowDown, ax.DeviceAccessDenied, ax.DeviceExpired:
+		reject(400, string(res.Status))
 	case ax.DeviceApproved:
-		var rec record
-		var scopeStr string
-		if json.Unmarshal(res.Payload, &rec) == nil && len(rec.Code.Scopes) > 0 {
-			if err := h.Bound(r.Context(), res.SessionRef, ax.Access{Subject: res.Subject, ClientID: entry.ID, Audience: c.Audience, Scopes: rec.Code.Scopes}); err != nil {
-				_ = db.RevokeToken(r.Context(), digest(accessTok), func([]byte) bool { return true })
-				if errors.Is(err, ax.ErrDenied) {
-					reject(400, string(ax.DeviceAccessDenied))
-					return
-				}
-				reject(503, "temporarily_unavailable")
-				return
-			}
-			scopeStr = strings.Join(rec.Code.Scopes, " ")
-		}
-		out := map[string]any{
+		jsonout(w, map[string]any{
 			"access_token": accessTok,
 			"token_type":   "Bearer",
 			"expires_in":   int64(h.Device.TokenTTL() / time.Second),
-		}
-		if scopeStr != "" {
-			out["scope"] = scopeStr
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(out)
+			"scope":        strings.Join(scopes, " "),
+		})
 	default:
 		reject(400, string(ax.DeviceExpired))
 	}

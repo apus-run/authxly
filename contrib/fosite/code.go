@@ -59,6 +59,7 @@ func (s snapshot) restore(client f.Client) *f.Request {
 }
 
 type record struct {
+	GrantType                  string `json:",omitempty"` // empty for authorization codes, including existing records
 	Version                    int
 	Issuer, Audience, ClientID string
 	Code, PKCE, OIDC           snapshot
@@ -153,7 +154,7 @@ func (c Config) redeem(w http.ResponseWriter, r *http.Request, db ax.Ledger, h D
 		return
 	}
 	var rec record
-	if json.Unmarshal(b, &rec) != nil || rec.Version != 1 || rec.Code.Subject == "" || rec.Issuer != c.Issuer || rec.Audience != c.Audience {
+	if json.Unmarshal(b, &rec) != nil || rec.GrantType != "" || rec.Version != 1 || rec.Code.Subject == "" || rec.Issuer != c.Issuer || rec.Audience != c.Audience {
 		reject(503, "temporarily_unavailable")
 		return
 	}
@@ -223,7 +224,10 @@ func (c Config) redeem(w http.ResponseWriter, r *http.Request, db ax.Ledger, h D
 		reject(400, "invalid_grant")
 		return
 	}
-	if err := h.Bound(ctx, ref, ax.Access{Subject: rec.Code.Subject, ClientID: rec.ClientID, Audience: c.Audience, Scopes: rec.Code.Scopes}); err != nil {
+	if !c.consumeProof(w, r, db, h) {
+		return
+	}
+	if err := h.Bound(ctx, ref, rec.access()); err != nil {
 		if errors.Is(err, ax.ErrDenied) {
 			reject(400, "invalid_grant")
 			return
@@ -264,18 +268,57 @@ func (c Config) redeem(w http.ResponseWriter, r *http.Request, db ax.Ledger, h D
 	p.WriteAccessResponse(ctx, w, ar, res)
 }
 
-func (c Config) acceptsCtx(ctx context.Context, rec record) (bool, error) {
-	cl, ok, err := c.resolveClient(ctx, rec.ClientID)
-	if err != nil {
-		return false, err
+// Access tokens need only their effective grant, not the original code,
+// PKCE and ID token snapshots. Browser grants retain the registered redirect.
+func (c Config) marshalAccess(kind string, access ax.Access, redirect string) ([]byte, error) {
+	code := snapshot{Subject: access.Subject, Scopes: access.Scopes}
+	if redirect != "" {
+		code.Form = url.Values{"redirect_uri": {redirect}}
 	}
-	if !ok || rec.Version != 1 || rec.Code.Subject == "" || !c.matchClientRedirect(cl, rec.Code.Form.Get("redirect_uri")) {
+	return json.Marshal(record{
+		Version: 1, GrantType: kind, Issuer: c.Issuer,
+		ClientID: access.ClientID, Audience: access.Audience,
+		Code: code, Open: slices.Contains(access.Scopes, "openid"),
+	})
+}
+
+func (rec record) access() ax.Access {
+	return ax.Access{Subject: rec.Code.Subject, ClientID: rec.ClientID, Audience: rec.Audience, Scopes: rec.Code.Scopes}
+}
+
+// Only browser grants have a redirect URI. A missing redirect alone never
+// identifies a device or exchange token.
+func (c Config) validRecord(rec record) bool {
+	if rec.Version != 1 || rec.Issuer != c.Issuer || rec.ClientID == "" || rec.Code.Subject == "" || len(rec.Code.Scopes) == 0 || rec.Open != slices.Contains(rec.Code.Scopes, "openid") {
+		return false
+	}
+	switch rec.GrantType {
+	case "", ax.GrantTypeDeviceCode:
+		return rec.Audience == c.Audience
+	case ax.GrantTypeTokenExchange:
+		return rec.Audience != ""
+	default:
+		return false
+	}
+}
+
+func (c Config) acceptsCtx(ctx context.Context, rec record) (bool, error) {
+	if !c.validRecord(rec) {
 		return false, nil
 	}
-	for _, scope := range rec.Code.Scopes {
-		if !slices.Contains(cl.Scopes, scope) {
+	cl, ok, err := c.resolveClient(ctx, rec.ClientID)
+	if err != nil || !ok {
+		return false, err
+	}
+	switch rec.GrantType {
+	case "":
+		if !c.matchClientRedirect(cl, rec.Code.Form.Get("redirect_uri")) {
+			return false, nil
+		}
+	case ax.GrantTypeTokenExchange:
+		if !cl.allowsExchange(rec.Audience) {
 			return false, nil
 		}
 	}
-	return true, nil
+	return cl.allowsScopes(rec.Code.Scopes), nil
 }

@@ -45,22 +45,6 @@ func (c Config) tokenHandler(db ax.Ledger, h Dependencies) ([]string, http.Handl
 				reject(400, "invalid_dpop_proof")
 				return
 			}
-			if len(proofs) == 1 {
-				if _, err := db.ConsumeDPoP(r.Context(), ax.DPoPVerifyInput{
-					Proof:     proofs[0],
-					Method:    r.Method,
-					URI:       c.Issuer + tokenPath,
-					MaxAge:    h.DPoP.ProofMaxAge(),
-					ClockSkew: h.DPoP.Skew(),
-				}); err != nil {
-					if errors.Is(err, ax.ErrDenied) {
-						reject(400, "invalid_dpop_proof")
-					} else {
-						reject(503, "temporarily_unavailable")
-					}
-					return
-				}
-			}
 		}
 		v, err := readOAuthForm(w, r)
 		if err != nil || len(v["grant_type"]) != 1 {
@@ -74,6 +58,28 @@ func (c Config) tokenHandler(db ax.Ledger, h Dependencies) ([]string, http.Handl
 		}
 		handle(w, r, db, h, v)
 	}
+}
+
+// Record a proof only after the grant handler has authenticated the client.
+// Header cardinality and required-proof checks are shared by tokenHandler.
+func (c Config) consumeProof(w http.ResponseWriter, r *http.Request, db ax.Ledger, h Dependencies) bool {
+	if h.DPoP == nil || len(r.Header.Values("DPoP")) == 0 {
+		return true
+	}
+	_, err := db.ConsumeDPoP(r.Context(), ax.DPoPVerifyInput{
+		Proof: r.Header.Get("DPoP"), Method: r.Method, URI: c.Issuer + tokenPath,
+		MaxAge: h.DPoP.ProofMaxAge(), ClockSkew: h.DPoP.Skew(),
+	})
+	if err == nil {
+		return true
+	}
+	reject := oauthErrorWriter(w)
+	if errors.Is(err, ax.ErrDenied) {
+		reject(400, "invalid_dpop_proof")
+	} else {
+		reject(503, "temporarily_unavailable")
+	}
+	return false
 }
 
 // Read only the bounded request body. Never merge query parameters or

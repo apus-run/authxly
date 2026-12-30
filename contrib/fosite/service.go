@@ -84,6 +84,9 @@ func (c Config) issueServiceToken(w http.ResponseWriter, r *http.Request, db ax.
 		}
 		seen[sc] = true
 	}
+	if !c.consumeProof(w, r, db, h) {
+		return
+	}
 	svc := ax.ServiceIdentity{ClientID: entry.ID, Audience: c.Audience, Scopes: scopes}
 	if err := h.AllowMachine(r.Context(), svc); err != nil {
 		if errors.Is(err, ax.ErrDenied) {

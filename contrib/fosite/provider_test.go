@@ -43,3 +43,29 @@ func TestIssuerBoundary(t *testing.T) {
 		t.Fatal("subject mismatch accepted")
 	}
 }
+
+func TestGrantRegistration(t *testing.T) {
+	const callback = "https://rp.example/cb"
+	cfg := Config{Issuer: "https://id.example", Audience: "api", lookup: func(_ context.Context, id string) (ax.ClientView, bool, error) {
+		return ax.ClientView{ID: id, Enabled: true, RedirectURIs: []string{callback}, Scopes: []string{"read"}, Audiences: []string{"api", "reports"}}, true, nil
+	}}
+	for _, tc := range []struct {
+		kind, audience, redirect, scope string
+		allowed                         bool
+	}{
+		{"", "api", callback, "read", true},
+		{"", "api", "", "read", false},
+		{"unknown", "api", "", "read", false},
+		{ax.GrantTypeDeviceCode, "api", "", "read", true},
+		{ax.GrantTypeDeviceCode, "reports", "", "read", false},
+		{ax.GrantTypeTokenExchange, "reports", "", "read", true},
+		{ax.GrantTypeTokenExchange, "other", "", "read", false},
+		{ax.GrantTypeTokenExchange, "reports", "", "write", false},
+	} {
+		rec := record{Version: 1, GrantType: tc.kind, Issuer: cfg.Issuer, Audience: tc.audience, ClientID: "app",
+			Code: snapshot{Subject: "alice", Scopes: []string{tc.scope}, Form: url.Values{"redirect_uri": {tc.redirect}}}}
+		if ok, err := cfg.acceptsCtx(t.Context(), rec); err != nil || ok != tc.allowed {
+			t.Errorf("registration %+v: accepted=%v, err=%v", tc, ok, err)
+		}
+	}
+}

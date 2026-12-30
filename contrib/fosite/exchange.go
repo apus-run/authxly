@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 	"time"
 
@@ -56,58 +55,21 @@ func (c Config) exchangeToken(w http.ResponseWriter, r *http.Request, db ax.Ledg
 		return
 	}
 
-	ref, body, _, offlineSurvives, err := db.InspectAccessToken(r.Context(), digest(subTok))
+	if !c.consumeProof(w, r, db, h) {
+		return
+	}
+	ref, source, err := c.checkBinding(r.Context(), db, h, digest(subTok), false)
+	var actor ax.Access
+	if err == nil && actorTok != "" {
+		_, actor, err = c.checkBinding(r.Context(), db, h, digest(actorTok), false)
+	}
 	if err != nil {
-		reject(503, "temporarily_unavailable")
-		return
-	}
-	if body == nil {
-		reject(400, "invalid_grant")
-		return
-	}
-	var srcRec record
-	if json.Unmarshal(body, &srcRec) != nil || srcRec.Version != 1 || srcRec.Issuer != c.Issuer || srcRec.Code.Subject == "" {
-		reject(400, "invalid_grant")
-		return
-	}
-	srcAccess := ax.Access{Subject: srcRec.Code.Subject, ClientID: srcRec.ClientID, Audience: srcRec.Audience, Scopes: srcRec.Code.Scopes}
-	if err := h.BoundRefresh(r.Context(), ref, srcAccess, offlineSurvives); err != nil {
 		if errors.Is(err, ax.ErrDenied) {
 			reject(400, "invalid_grant")
-			return
-		}
-		reject(503, "temporarily_unavailable")
-		return
-	}
-
-	var actorSub, actorClient string
-	if actorTok != "" {
-		aRef, aBody, _, aOffline, err := db.InspectAccessToken(r.Context(), digest(actorTok))
-		if err != nil {
-			reject(503, "temporarily_unavailable")
-			return
-		}
-		if aBody == nil {
-			reject(400, "invalid_grant")
-			return
-		}
-		var aRec record
-		if json.Unmarshal(aBody, &aRec) == nil && aRec.Version == 1 && aRec.Issuer == c.Issuer && aRec.Code.Subject != "" {
-			aAcc := ax.Access{Subject: aRec.Code.Subject, ClientID: aRec.ClientID, Audience: aRec.Audience, Scopes: aRec.Code.Scopes}
-			if err := h.BoundRefresh(r.Context(), aRef, aAcc, aOffline); err != nil {
-				if errors.Is(err, ax.ErrDenied) {
-					reject(400, "invalid_grant")
-					return
-				}
-				reject(503, "temporarily_unavailable")
-				return
-			}
-			actorSub = aRec.Code.Subject
-			actorClient = aRec.ClientID
 		} else {
-			reject(400, "invalid_grant")
-			return
+			reject(503, "temporarily_unavailable")
 		}
+		return
 	}
 
 	targetAud := v.Get("audience")
@@ -123,14 +85,14 @@ func (c Config) exchangeToken(w http.ResponseWriter, r *http.Request, db ax.Ledg
 	}
 	dec, err := h.AuthorizeExchange(r.Context(), ax.TokenExchangeRequest{
 		ClientID:           entry.ID,
-		Subject:            srcRec.Code.Subject,
-		SourceClientID:     srcRec.ClientID,
-		SourceAudience:     srcRec.Audience,
-		SourceScopes:       srcRec.Code.Scopes,
+		Subject:            source.Subject,
+		SourceClientID:     source.ClientID,
+		SourceAudience:     source.Audience,
+		SourceScopes:       source.Scopes,
 		TargetAudience:     targetAud,
 		RequestedScopes:    reqScopes,
-		ActorSubject:       actorSub,
-		ActorClientID:      actorClient,
+		ActorSubject:       actor.Subject,
+		ActorClientID:      actor.ClientID,
 		RequestedTokenType: ax.TokenTypeAccessToken,
 	})
 	if err != nil {
@@ -141,24 +103,19 @@ func (c Config) exchangeToken(w http.ResponseWriter, r *http.Request, db ax.Ledg
 		reject(503, "temporarily_unavailable")
 		return
 	}
-	exRec := record{
-		Version:  1,
-		Issuer:   c.Issuer,
-		Audience: dec.Audience,
-		ClientID: entry.ID,
-		Code: snapshot{
-			Subject: srcRec.Code.Subject,
-			Scopes:  slices.Clone(dec.Scopes),
-		},
-		Open: slices.Contains(dec.Scopes, "openid"),
+	if !entry.allowsScopes(dec.Scopes) || !entry.allowsExchange(dec.Audience) {
+		reject(400, "access_denied")
+		return
 	}
-	exBody, err := json.Marshal(exRec)
+	exBody, err := c.marshalAccess(ax.GrantTypeTokenExchange, ax.Access{
+		Subject: source.Subject, ClientID: entry.ID, Audience: dec.Audience, Scopes: dec.Scopes,
+	}, "")
 	if err != nil {
 		reject(503, "temporarily_unavailable")
 		return
 	}
 	newTok := random()
-	issued, err := db.PublishExchange(r.Context(), digest(random()), digest(newTok), ref, entry.ID, srcRec.Code.Subject, dec.Audience, exBody, dec.TTL)
+	issued, err := db.PublishExchange(r.Context(), digest(random()), digest(newTok), ref, entry.ID, source.Subject, dec.Audience, exBody, dec.TTL)
 	if err != nil {
 		if errors.Is(err, ax.ErrDenied) {
 			reject(400, "invalid_grant")
