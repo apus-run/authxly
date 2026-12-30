@@ -81,7 +81,7 @@
 |---|---|
 | 部分授权 | [TestPartialConsent](../internal/providercheck/interaction_test.go) 使用同一个 `FormUI` 请求 `openid profile email`，策略移除 `email`，用户只选 `openid`。核对通知、换码范围、ID Token 的认证事实、内省和 UserInfo。两端都只记住选择的范围。策略放宽不能追加未展示范围，策略撤回后旧令牌失效 |
 | 范围上限 | [TestPolicyScopeIntersection](../provider_test.go) 检查交集、越界与既有令牌的完整权限要求。[TestApproveScopes](../registry_test.go) 检查账本拒绝空、重复、越界及缺少 `openid` 的选择。Fosite 的 [TestOfflineConsentSelection](../internal/providercheck/hardening_review_test.go) 检查单独离线同意及刷新不能恢复未选范围 |
-| 浏览器与恢复 | [TestSSOM14](../internal/providercheck/sso_test.go) 验证登录、强制重新认证、错误 CSRF、重复恢复、新旧交互隔离与跨浏览器拒绝。[TestP2M3UpstreamOIDCFederation](../internal/providercheck/m3_upstream_test.go) 走上游回调与同源恢复。[TestInteractionBinding](../interaction_test.go) 拒绝重复字段、多个 Origin、超限表单和零值跳转 |
+| 浏览器与恢复 | [TestSSOM14](../internal/providercheck/sso_test.go) 验证登录、强制重新认证、错误 CSRF、重复恢复、新旧交互隔离与跨浏览器拒绝。[TestP2M3UpstreamOIDCFederation](../internal/providercheck/m3_upstream_test.go) 走上游回调与同源恢复。[TestInteractionBinding 和 TestFormUI](../interaction_test.go) 检查重复字段、多个 Origin、表单上限、零值跳转、离线确认和错误映射 |
 | 原生回调 | [TestCompare](../internal/providercheck/compare_test.go) 覆盖自定义 OP 路径。双引擎的 `lost-ack-consent` 检查确认已提交但回执丢失时不跳转、不通知、不可再提交。ZITADEL 先确认后签发，确认后不可再次展示或提交。未接入账本的原生 OP 保留独立登录处理器 |
 
 **本地验证通过**　Go 1.25.8 根模块检查、Go 1.27.5 工作区全量检查、PostgreSQL 主备与 Fosite 独立模式均通过。把双引擎测试复制到仓库外的临时目录后，显式引用本仓库的 `go.work`，公开接口用例通过。以下命令复跑本阶段重点用例。
@@ -184,13 +184,13 @@ GOPROXY=direct python3 scripts/check_consumer.py --released
 - 第九个项目使用公开 API 复跑双引擎对照、部分授权、离线同意、上游登录、A22、内省、撤销、退出、授权扩展、重试和提交结果未知等场景。所有独立项目关闭工作区，不复制仓库的模块清单、校验文件或本地替换。
 - 仅复验指定模块可追加目录，如 `. contrib/zitadel`。候选版使用其对应源码和 `--candidate`，历史结果见 [RC.2 记录](https://github.com/apus-run/authxly/blob/2faddc30a4426bd55aae7fa0b6ef3da544fa1772/docs/RELEASE_CANDIDATE.md#54-候选版安装验收)。
 
-**发布预演**　2026-12-30，macOS arm64。使用隔离文件代理和独立模块缓存，验证以下安装路径。发布后的远端校验记录另见[发布分支](https://github.com/apus-run/authxly/blob/release/v0.3.0/docs/RELEASE_CANDIDATE.md#53-正式版本安装验收)。
+**远端验收通过**　2026-12-30，macOS arm64。根模块及七个子模块的正式标签均指向 [`43f7c7a`](https://github.com/apus-run/authxly/commit/43f7c7a06e651adeaae6afa9b29dde1675c5ba58)。用 `GOPROXY=direct` 从 GitHub 获取正式版本，逐个核对标签、来源和提交。八个模块的源码包与 `go.mod` 共 16 个校验和均与隔离文件代理预演一致。
 
 | 环境 | 结果 |
 |---|---|
-| Go 1.25.8 | 根模块不依赖第三方包，检查公开 API 快照和根模块竞态测试 |
-| Go 1.27.5 | 八个独立安装项目和第九个双引擎项目。确认部分授权、独立离线同意、上游登录、发现文档、退出故障、事务重试及提交结果未知 |
-| 存储与仓库 | SQLite、miniredis、PostgreSQL 主备和 Fosite 独立模式。通过各模块的只读构建、竞态检查与依赖校验 |
+| Go 1.25.8 | 独立宿主通过七组存储契约测试，模块图仅包含宿主与根模块。公开 API 快照与源码一致，根模块竞态测试通过 |
+| Go 1.27.5 | 八个独立安装项目和第九个双引擎项目均通过。确认部分授权、独立离线同意、上游登录、发现文档、退出故障、事务重试及提交结果未知 |
+| 存储与仓库 | 正式包通过 SQLite、miniredis 测试。工作区通过 PostgreSQL 主备、Fosite 独立模式及全量竞态检查。关闭工作区后，十个项目通过 `go mod tidy -diff` 和 `go mod verify`，全量检查通过 |
 
 Fosite 安装仍提示 §5.4 所述 Ristretto 撤回警告。本次未更改第三方版本。以上结果不代表所有第三方代理已完成同步。
 
@@ -240,7 +240,7 @@ python3 scripts/check_consumer.py --migration
 | 旧 Fosite 与正式版数据库模块 | 数据库依赖提升根模块，旧 Fosite 编译失败 |
 | 正式版 Fosite 与旧数据库模块 | Go 同时提升数据库和根模块到正式版本，编译通过 |
 
-每条路径包含 16 组混装检查和六步回退演练。可编译仅表示包级构建通过。按[旧宿主升级顺序](../tasks/spec-authxly-api-migration.md#旧宿主升级顺序)整组对齐。仅更新依赖时，维护版宿主的目录回调、v0.2.0 宿主的 Consent 回调均无法编译。新版改用 UI 和 Interactions。各代宿主均须通过模块校验、机器授权示例和 ZITADEL 退出故障用例。
+**两条路径均通过**　隔离预演和正式模块复验各完成 32 组混装检查及两轮六步演练。每轮向试用和正式分区分别导入 38 条长期记录，写入后恢复交接 53 条，重复导入结果一致。可编译仅表示包级构建通过。按[旧宿主升级顺序](../tasks/spec-authxly-api-migration.md#旧宿主升级顺序)整组对齐。仅更新依赖时，维护版宿主的目录回调、v0.2.0 宿主的 Consent 回调均无法编译。新版改用 UI 和 Interactions。各代宿主均须通过模块校验、机器授权示例和 ZITADEL 退出故障用例。
 
 **切换与恢复**　[正式版演练宿主](../scripts/testdata/migration/host_test.go)通过 Fosite HTTP 处理器发起 PKCE 授权与换码，使用合成客户端、宿主会话、上游绑定和临时 SQLite 文件。每步停止前一个进程，交接时只读来源分区。按白名单导入两次，逐键比对内容，保留客户端版本、凭据、停用状态、会话阻断、账号绑定、退出任务及原事件回执。旧记忆同意和协议凭据不继承。维护版按测试清单补齐授权类型，回退时核对后移除。v0.2.0 的登记已包含授权类型，双向交接均原样保留。
 
