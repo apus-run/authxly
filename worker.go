@@ -10,6 +10,7 @@ import (
 // WorkerConfig enables each delivery queue by supplying its callback.
 // Cleanup always runs. Callbacks must be idempotent and honor cancellation.
 type WorkerConfig struct {
+	Observer     Observer
 	Interval     time.Duration // default one minute
 	BatchSize    int           // per queue, default 100, maximum 1000
 	EndSession   EndSession
@@ -59,6 +60,7 @@ func (w *Worker) RunOnce(ctx context.Context) (WorkReport, error) {
 		return report, ErrInvalid
 	}
 	l, cfg := w.ledger, w.cfg
+	start := time.Now()
 	var failures []error
 	record := func(task string, err error) {
 		if err != nil {
@@ -90,7 +92,23 @@ func (w *Worker) RunOnce(ctx context.Context) (WorkReport, error) {
 	if cause := context.Cause(ctx); cause != nil {
 		failures = append(failures, cause)
 	}
-	return report, errors.Join(failures...)
+	err = errors.Join(failures...)
+	if o := cfg.Observer; o != nil {
+		elapsed := time.Since(start)
+		for _, item := range []struct {
+			name string
+			n    int
+		}{
+			{"outbox.deliver", report.Events}, {"outbox.retry", report.Retried}, {"outbox.dead", report.Dead},
+			{"logout.end", report.Sessions}, {"logout.deliver", report.Notifications.Delivered}, {"logout.skip", report.Notifications.Skipped}, {"logout.retry", report.Notifications.Failed}, {"cleanup.remove", report.Removed},
+		} {
+			if item.n > 0 {
+				o.record(ctx, Observation{Operation: item.name, Count: item.n, Outcome: "ok"})
+			}
+		}
+		o.record(ctx, Observation{Operation: "worker.run", Outcome: outcome(err), Duration: elapsed, Count: 1})
+	}
+	return report, err
 }
 
 // Run performs a pass immediately, then waits Interval after each pass.
