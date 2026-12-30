@@ -43,7 +43,11 @@ func (s *Store) Update(ctx context.Context, fn func(ax.Tx) error) error {
 	if fn == nil || ctx == nil {
 		return ax.ErrInvalid
 	}
-	return s.backend.Update(ctx, func(t Tx) error { return fn(transaction(t)) })
+	return s.backend.Update(ctx, func(t Tx) error {
+		m := &mutation{records: records{t}, tx: t, ctx: ctx}
+		defer func() { m.grant, m.token, m.ctx = nil, nil, nil }()
+		return fn(m)
+	})
 }
 
 func (s *Store) DeleteExpired(ctx context.Context, before time.Time, limit int) (int, error) {
@@ -53,12 +57,26 @@ func (s *Store) DeleteExpired(ctx context.Context, before time.Time, limit int) 
 type records struct{ raw Reader }
 type mutation struct {
 	records
-	tx Tx
+	tx  Tx
+	ctx context.Context
+	// Keep one owner and one credential per attempt. A retry constructs a
+	// fresh mutation and a view never consults these copies.
+	grant *ax.Grant
+	token *ax.Token
 }
 
-func transaction(t Tx) mutation         { return mutation{records{t}, t} }
+func (t *mutation) check(ctx context.Context) error {
+	if ctx == nil || t.ctx == nil {
+		return ax.ErrInvalid
+	}
+	if err := t.ctx.Err(); err != nil {
+		return err
+	}
+	return ctx.Err()
+}
+
 func (r records) State() ax.StateReader { return auxiliaryReader{r.raw} }
-func (t mutation) StateTx() ax.StateTx  { return auxiliary{t} }
+func (t *mutation) StateTx() ax.StateTx { return auxiliary{t} }
 
 // Only the adapter can modify domain records and their secondary indexes.
 // The state port remains available for independent application receipts.
@@ -80,7 +98,7 @@ func (r auxiliaryReader) Get(ctx context.Context, key string) ([]byte, error) {
 	return r.raw.Get(ctx, key)
 }
 
-type auxiliary struct{ m mutation }
+type auxiliary struct{ m *mutation }
 
 func (a auxiliary) Get(c context.Context, k string) ([]byte, error) { return a.m.State().Get(c, k) }
 func (a auxiliary) Set(c context.Context, k string, v []byte) error {

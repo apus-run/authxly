@@ -31,7 +31,7 @@ func grantOwners(g ax.Grant) []string {
 }
 
 func grantList(owner string) string { return "owner/" + fingerprint(owner) + "/" }
-func (t mutation) indexGrant(c context.Context, g ax.Grant) error {
+func (t *mutation) indexGrant(c context.Context, g ax.Grant) error {
 	for _, owner := range grantOwners(g) {
 		prefix := grantList(owner)
 		var head ax.GrantID

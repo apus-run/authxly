@@ -143,3 +143,45 @@ func TestProtectStoreAtRest(t *testing.T) {
 		t.Fatalf("DeliverEvents over ProtectStore = (%d, %v), want (3, nil)", n, err)
 	}
 }
+
+func TestKVRejectsLossyIdentifiers(t *testing.T) {
+	ctx := t.Context()
+	s := memory.New()
+	now := time.Now()
+	err := s.Update(ctx, func(tx ax.Tx) error {
+		return tx.CreateToken(ctx, ax.Token{
+			Kind: ax.KindService, Digest: "\xff", ClientID: "web", ClientRevision: "1",
+			Scopes: []string{"read"}, Audience: "api", IssuedAt: now,
+			ExpiresAt: now.Add(time.Hour), RetainUntil: now.Add(time.Hour),
+		})
+	})
+	if !errors.Is(err, ax.ErrInvalid) {
+		t.Fatalf("lossy token key accepted: %v", err)
+	}
+}
+
+func TestKVRejectsLossyGrantData(t *testing.T) {
+	ctx := t.Context()
+	s := memory.New()
+	now := time.Now()
+	g := ax.Grant{ID: "g", Subject: "alice", ClientID: "web", GrantType: ax.GrantTypeDeviceCode, Audience: "api", Scopes: []string{"read"}, CreatedAt: now, ActivatedAt: now, ExpiresAt: now.Add(time.Hour)}
+	for _, bad := range []func(*ax.Grant){
+		func(g *ax.Grant) { g.Subject = "\xff" },
+		func(g *ax.Grant) { g.Audience = "\xff" },
+		func(g *ax.Grant) { g.ClientRevision = "\xff" },
+	} {
+		v := g
+		bad(&v)
+		if err := s.Update(ctx, func(tx ax.Tx) error { return tx.CreateGrant(ctx, v) }); !errors.Is(err, ax.ErrInvalid) {
+			t.Fatalf("lossy grant accepted: %v", err)
+		}
+	}
+	if err := s.Update(ctx, func(tx ax.Tx) error { return tx.CreateGrant(ctx, g) }); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Update(ctx, func(tx ax.Tx) error {
+		return tx.RevokeGrant(ctx, ax.GrantRevocation{GrantID: g.ID, At: now, Reason: "\xff"})
+	}); !errors.Is(err, ax.ErrInvalid) {
+		t.Fatalf("lossy reason accepted: %v", err)
+	}
+}

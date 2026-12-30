@@ -19,6 +19,18 @@ func domain(t *testing.T, s ax.Store) {
 		if err := tx.CreateGrant(ctx, g); err != nil {
 			return err
 		}
+		first, err := tx.Grant(ctx, g.ID)
+		if err != nil {
+			return err
+		}
+		first.Scopes[0] = "other"
+		again, err := tx.Grant(ctx, g.ID)
+		if err != nil {
+			return err
+		}
+		if again.Scopes[0] != "read" {
+			return errors.New("grant mutates through read result")
+		}
 		if err := tx.CreateToken(ctx, tok); err != nil {
 			return err
 		}

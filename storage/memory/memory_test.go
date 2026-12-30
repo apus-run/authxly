@@ -115,3 +115,79 @@ func TestCleanupRetryCountsOnlyCommittedRemoval(t *testing.T) {
 		t.Fatalf("counted a discarded attempt = %d, %v", n, err)
 	}
 }
+
+type countedBackend struct {
+	kv.Backend
+	reads map[string]int
+}
+
+func (b countedBackend) Update(ctx context.Context, fn func(kv.Tx) error) error {
+	return b.Backend.Update(ctx, func(tx kv.Tx) error { return fn(countedTx{tx, b.reads}) })
+}
+
+type countedTx struct {
+	kv.Tx
+	reads map[string]int
+}
+
+func (tx countedTx) Get(ctx context.Context, k string) ([]byte, error) {
+	tx.reads[k]++
+	return tx.Tx.Get(ctx, k)
+}
+
+func TestRedemptionReadsEachOwnerOnce(t *testing.T) {
+	ctx := t.Context()
+	reads := map[string]int{}
+	store := kv.New(countedBackend{driver{New()}, reads})
+	l := ax.Ledger{Store: store}
+	if err := l.Begin(ctx, "i", "s", "p", "q", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := l.Approve(ctx, "code", "s", []byte("payload"), "i"); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	clear(reads)
+	if ok, err := l.Publish(ctx, "code", "s", "at"); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	for _, key := range []string{"grant/code", "token/code"} {
+		if reads[key] != 1 {
+			t.Errorf("%s read %d times during redemption", key, reads[key])
+		}
+	}
+	if err := store.Update(ctx, func(tx ax.Tx) error {
+		v, err := tx.Token(ctx, "code")
+		if err != nil {
+			return err
+		}
+		v.Payload[0] = 'x'
+		again, err := tx.Token(ctx, "code")
+		if err != nil {
+			return err
+		}
+		if string(again.Payload) != "payload" || again.UsedAt.IsZero() {
+			return errors.New("aliased or stale credential")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRecordIdentifierMismatch(t *testing.T) {
+	ctx := t.Context()
+	s := New()
+	if err := (driver{s}).Update(ctx, func(tx kv.Tx) error {
+		return tx.Set(ctx, "token/requested", []byte(`{"Digest":"other"}`))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Update(ctx, func(tx ax.Tx) error {
+		return tx.RevokeToken(ctx, "requested", time.Now())
+	}); !errors.Is(err, ax.ErrConflict) {
+		t.Fatalf("unexpected mismatched revocation: %v", err)
+	}
+	if err := s.View(ctx, func(r ax.Reader) error { _, err := r.Token(ctx, "other"); return err }); !errors.Is(err, ax.ErrNotFound) {
+		t.Fatal(err)
+	}
+}

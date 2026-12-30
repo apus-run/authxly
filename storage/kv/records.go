@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
+	"unicode/utf8"
 
 	ax "github.com/apus-run/authxly"
 )
@@ -33,6 +35,11 @@ func load(c context.Context, r Reader, key string, out any) (bool, error) {
 }
 
 func put(c context.Context, t Tx, key string, v any) error {
+	// Identifiers are also embedded in JSON. Reject bytes that JSON
+	// would substitute with a different string on the next read.
+	if !utf8.ValidString(key) {
+		return ax.ErrInvalid
+	}
 	data, e := json.Marshal(v)
 	if e != nil {
 		return e
@@ -52,7 +59,11 @@ func create(c context.Context, t Tx, key string, v any) error {
 }
 
 func (r records) Grant(c context.Context, id ax.GrantID) (ax.Grant, error) {
-	return lookup[ax.Grant](c, r.raw, "grant/"+string(id))
+	v, err := lookup[ax.Grant](c, r.raw, "grant/"+string(id))
+	if err == nil && v.ID != id {
+		return ax.Grant{}, ax.ErrConflict
+	}
+	return v, err
 }
 
 func (r records) GrantByFamily(c context.Context, id ax.FamilyID) (ax.Grant, error) {
@@ -68,27 +79,107 @@ func (r records) GrantByFamily(c context.Context, id ax.FamilyID) (ax.Grant, err
 }
 
 func (r records) Token(c context.Context, id ax.Digest) (ax.Token, error) {
-	return lookup[ax.Token](c, r.raw, "token/"+string(id))
+	v, err := lookup[ax.Token](c, r.raw, "token/"+string(id))
+	if err == nil && v.Digest != id {
+		return ax.Token{}, ax.ErrConflict
+	}
+	return v, err
 }
 
 func (r records) Interaction(c context.Context, id ax.InteractionID) (ax.Interaction, error) {
-	return lookup[ax.Interaction](c, r.raw, "interaction/"+string(id))
+	v, err := lookup[ax.Interaction](c, r.raw, "interaction/"+string(id))
+	if err == nil && v.ID != id {
+		return ax.Interaction{}, ax.ErrConflict
+	}
+	return v, err
 }
 
-func (t mutation) CreateGrant(c context.Context, g ax.Grant) error {
+// Issuance checks a grant and code several times before committing.
+// Keep backend reads bounded while detaching all mutable fields.
+func (t *mutation) Grant(ctx context.Context, id ax.GrantID) (ax.Grant, error) {
+	if err := t.check(ctx); err != nil {
+		return ax.Grant{}, err
+	}
+	if t.grant == nil || t.grant.ID != id {
+		g, err := t.records.Grant(ctx, id)
+		if err != nil {
+			return ax.Grant{}, err
+		}
+		t.grant = &g
+	}
+	g := *t.grant
+	g.Scopes = slices.Clone(g.Scopes)
+	return g, nil
+}
+
+func (t *mutation) Token(ctx context.Context, id ax.Digest) (ax.Token, error) {
+	if err := t.check(ctx); err != nil {
+		return ax.Token{}, err
+	}
+	if t.token == nil || t.token.Digest != id {
+		v, err := t.records.Token(ctx, id)
+		if err != nil {
+			return ax.Token{}, err
+		}
+		t.token = &v
+	}
+	v := *t.token
+	v.Scopes = slices.Clone(v.Scopes)
+	v.Payload = slices.Clone(v.Payload)
+	return v, nil
+}
+
+func (t *mutation) saveGrant(ctx context.Context, g ax.Grant) error {
+	if err := put(ctx, t.tx, "grant/"+string(g.ID), g); err != nil {
+		return err
+	}
+	t.grant = &g
+	return nil
+}
+
+func (t *mutation) saveToken(ctx context.Context, v ax.Token) error {
+	if err := put(ctx, t.tx, "token/"+string(v.Digest), v); err != nil {
+		return err
+	}
+	t.token = &v
+	return nil
+}
+
+// The cached grant, owner indexes and JSON record must agree byte for byte.
+func validGrantText(g ax.Grant) bool {
+	return validText(string(g.ID), string(g.Subject), string(g.ClientID), string(g.SessionRef),
+		string(g.GrantType), string(g.FamilyID), g.Issuer, g.Audience, g.RedirectURI,
+		g.ClientRevision, g.SubjectRevision, g.RevokeReason) && validText(g.Scopes...)
+}
+
+func validText(values ...string) bool {
+	for _, s := range values {
+		if !utf8.ValidString(s) {
+			return false
+		}
+	}
+	return true
+}
+
+func (t *mutation) CreateGrant(c context.Context, g ax.Grant) error {
+	if !validGrantText(g) {
+		return ax.ErrInvalid
+	}
 	if err := g.ValidateCreation(); err != nil {
 		return err
 	}
 	if err := create(c, t.tx, "grant/"+string(g.ID), g); err != nil {
 		return err
 	}
+	g.Scopes = slices.Clone(g.Scopes)
+	t.grant = &g
 	if err := t.indexGrant(c, g); err != nil {
 		return err
 	}
 	return enqueue(c, t.tx, "grant", string(g.ID), g.Deadline())
 }
 
-func (t mutation) ActivateGrant(c context.Context, v ax.Activation) error {
+func (t *mutation) ActivateGrant(c context.Context, v ax.Activation) error {
 	g, err := t.Grant(c, v.GrantID)
 	if err != nil {
 		return err
@@ -108,11 +199,11 @@ func (t mutation) ActivateGrant(c context.Context, v ax.Activation) error {
 	if err := enqueue(c, t.tx, "grant", string(g.ID), g.ExpiresAt); err != nil {
 		return err
 	}
-	return put(c, t.tx, "grant/"+string(g.ID), g)
+	return t.saveGrant(c, g)
 }
 
-func (t mutation) RevokeGrant(c context.Context, v ax.GrantRevocation) error {
-	if v.At.IsZero() || v.GrantID == "" {
+func (t *mutation) RevokeGrant(c context.Context, v ax.GrantRevocation) error {
+	if v.At.IsZero() || v.GrantID == "" || !utf8.ValidString(v.Reason) {
 		return ax.ErrInvalid
 	}
 	g, err := t.Grant(c, v.GrantID)
@@ -120,10 +211,13 @@ func (t mutation) RevokeGrant(c context.Context, v ax.GrantRevocation) error {
 		return err
 	}
 	g.RevokedAt, g.RevokeReason = v.At, v.Reason
-	return put(c, t.tx, "grant/"+string(g.ID), g)
+	return t.saveGrant(c, g)
 }
 
-func (t mutation) CreateToken(c context.Context, v ax.Token) error {
+func (t *mutation) CreateToken(c context.Context, v ax.Token) error {
+	if !validText(string(v.Digest), string(v.GrantID), string(v.ClientID), v.ClientRevision, v.Audience, v.Issuer) || !validText(v.Scopes...) {
+		return ax.ErrInvalid
+	}
 	var g ax.Grant
 	if v.Kind != ax.KindService {
 		if v.GrantID == "" {
@@ -153,7 +247,7 @@ func (t mutation) CreateToken(c context.Context, v ax.Token) error {
 	return enqueue(c, t.tx, "token", string(v.Digest), v.RetainUntil)
 }
 
-func (t mutation) ConsumeToken(c context.Context, id ax.Digest, at time.Time) error {
+func (t *mutation) ConsumeToken(c context.Context, id ax.Digest, at time.Time) error {
 	v, err := t.Token(c, id)
 	if err != nil {
 		return err
@@ -185,10 +279,10 @@ func (t mutation) ConsumeToken(c context.Context, id ax.Digest, at time.Time) er
 		}
 	}
 	v.UsedAt = at
-	return put(c, t.tx, "token/"+string(id), v)
+	return t.saveToken(c, v)
 }
 
-func (t mutation) RevokeToken(c context.Context, id ax.Digest, at time.Time) error {
+func (t *mutation) RevokeToken(c context.Context, id ax.Digest, at time.Time) error {
 	if at.IsZero() {
 		return ax.ErrInvalid
 	}
@@ -197,14 +291,17 @@ func (t mutation) RevokeToken(c context.Context, id ax.Digest, at time.Time) err
 		return err
 	}
 	v.RevokedAt = at
-	return put(c, t.tx, "token/"+string(id), v)
+	return t.saveToken(c, v)
 }
 
 // PutInteraction creates a pending interaction or adds a one-use confirmation.
 // An existing request is immutable.
-func (t mutation) PutInteraction(c context.Context, v ax.Interaction) error {
+func (t *mutation) PutInteraction(c context.Context, v ax.Interaction) error {
 	if err := v.Validate(); err != nil {
 		return err
+	}
+	if v.Consent != nil && !validGrantText(v.Consent.Grant) {
+		return ax.ErrInvalid
 	}
 	key := "interaction/" + string(v.ID)
 	if v.Consent != nil && v.Consent.Confirmation != nil {
@@ -227,10 +324,10 @@ func (t mutation) PutInteraction(c context.Context, v ax.Interaction) error {
 	return enqueue(c, t.tx, "interaction", string(v.ID), v.ExpiresAt)
 }
 
-func (t mutation) DeleteInteraction(c context.Context, id ax.InteractionID) error {
+func (t *mutation) DeleteInteraction(c context.Context, id ax.InteractionID) error {
 	return t.tx.Delete(c, "interaction/"+string(id))
 }
 
-func (t mutation) AppendEvent(c context.Context, e ax.Event) error {
+func (t *mutation) AppendEvent(c context.Context, e ax.Event) error {
 	return ax.AppendEvent(c, t, e)
 }
