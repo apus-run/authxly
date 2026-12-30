@@ -42,6 +42,8 @@ type grant struct {
 }
 
 type token struct {
+	// Only present when a rotation grants less than the family.
+	Payload []byte `json:",omitempty"`
 	Code    string
 	Family  string
 	Expires time.Time
@@ -356,33 +358,39 @@ func (l Ledger) Code(c context.Context, k string) (string, []byte, error) {
 	return ref, payload, nil
 }
 
+// Both exchange paths must apply the same reuse and revocation rules.
+func (l Ledger) consumeCode(c context.Context, t Tx, key, ref string, now time.Time) (grant, bool, error) {
+	var g grant
+	ok, err := load(c, t.Get, "g/"+key, &g)
+	if err != nil || !ok || g.Ref != ref || g.Revoked || !now.Before(g.Expires) {
+		return grant{}, false, err
+	}
+	if valid, err := g.Binding.current(c, t.Get); err != nil || !valid {
+		return grant{}, false, err
+	}
+	if b, err := blocked(c, t.Get, ref); err != nil || b {
+		return grant{}, false, err
+	}
+	if g.Used {
+		if err := revokeGrant(c, t, key, &g); err != nil {
+			return grant{}, false, err
+		}
+		if err := create(c, t, "e/"+key+"/reuse", true); err != nil {
+			return grant{}, false, err
+		}
+		return grant{}, false, l.emit(c, t, EventCodeReused, key, now)
+	}
+	g.Used = true
+	err = put(c, t, "g/"+key, g)
+	return g, err == nil, err
+}
+
 func (l Ledger) Publish(c context.Context, k, ref, hash string) (bool, error) {
 	issued := false
 	e := Update(c, l.Store, func(t Tx) error {
 		now := l.now()
-		var g grant
-		ok, e := load(c, t.Get, "g/"+k, &g)
-		if !ok || g.Ref != ref || g.Revoked || !now.Before(g.Expires) {
-			return e
-		}
-		if valid, e := g.Binding.current(c, t.Get); !valid {
-			return e
-		}
-		if b, e := blocked(c, t.Get, ref); b {
-			return e
-		}
-		if g.Used {
-			g.Revoked = true
-			if e = put(c, t, "g/"+k, g); e != nil {
-				return e
-			}
-			if e = create(c, t, "e/"+k+"/reuse", true); e != nil {
-				return e
-			}
-			return l.emit(c, t, EventCodeReused, k, now)
-		}
-		g.Used = true
-		if e = put(c, t, "g/"+k, g); e != nil {
+		_, ok, e := l.consumeCode(c, t, k, ref, now)
+		if !ok {
 			return e
 		}
 		if e = create(c, t, "t/"+hash, token{Code: k, Expires: now.Add(599 * time.Second)}); e != nil {
@@ -429,26 +437,15 @@ func (l Ledger) InspectAccessToken(c context.Context, k string) (string, []byte,
 		if a.Family != "" {
 			var rf refreshFamily
 			ok, e = load(c, get, "rf/"+a.Family, &rf)
-			if e != nil || !ok || rf.Revoked || !now.Before(rf.Expires) {
+			if e != nil || !ok || rf.Code != a.Code {
 				return e
 			}
-			if valid, e := rf.Binding.current(c, get); e != nil || !valid {
-				return e
-			}
-			var g grant
-			gok, e := load(c, get, "g/"+rf.Code, &g)
-			if e != nil {
-				return e
-			}
-			if gok && g.Revoked {
-				return nil
+			if valid, err := rf.active(c, get, now); !valid {
+				return err
 			}
 			survives := rf.Offline && rf.OfflineSurvivesLogout
-			if b, e := blocked(c, get, rf.Ref); e != nil || (b && !survives) {
-				return e
-			}
 			ref = rf.Ref
-			payload = rf.Payload
+			payload = a.payload(rf)
 			expiry = a.Expires
 			offlineSurvives = survives
 			return nil
@@ -491,7 +488,7 @@ func (l Ledger) RevokeToken(c context.Context, k string, owns func([]byte) bool)
 		if a.Family != "" {
 			var rf refreshFamily
 			ok, e = load(c, t.Get, "rf/"+a.Family, &rf)
-			if !ok || rf.Revoked || !owns(rf.Payload) {
+			if !ok || rf.Revoked || !owns(a.payload(rf)) {
 				return e
 			}
 		} else {
@@ -511,6 +508,33 @@ func (l Ledger) RevokeToken(c context.Context, k string, owns func([]byte) bool)
 	})
 }
 
+// The grant can expire before its refresh family. The reverse link lives
+// until family cleanup and is updated in the same transaction as issuance.
+func revokeGrant(c context.Context, t Tx, ref string, g *grant) error {
+	if g != nil {
+		g.Revoked = true
+		if err := put(c, t, "g/"+ref, g); err != nil {
+			return err
+		}
+		if !g.Used {
+			return nil
+		}
+	}
+	var family string
+	if ok, err := load(c, t.Get, "gf/"+ref, &family); err != nil || !ok {
+		return err
+	}
+	var rf refreshFamily
+	if ok, err := load(c, t.Get, "rf/"+family, &rf); err != nil || !ok || rf.Revoked {
+		return err
+	}
+	if rf.Code != ref {
+		return ErrDenied
+	}
+	rf.Revoked = true
+	return put(c, t, "rf/"+family, rf)
+}
+
 func (l Ledger) RevokeGrant(c context.Context, ref string) error {
 	if ref == "" {
 		return ErrDenied
@@ -518,11 +542,23 @@ func (l Ledger) RevokeGrant(c context.Context, ref string) error {
 	return Update(c, l.Store, func(t Tx) error {
 		var g grant
 		ok, e := load(c, t.Get, "g/"+ref, &g)
-		if !ok || g.Revoked {
+		if e != nil || g.Revoked {
 			return e
 		}
-		g.Revoked = true
-		if e = put(c, t, "g/"+ref, g); e != nil {
+		if ok {
+			e = revokeGrant(c, t, ref, &g)
+		} else {
+			// Older families have only issuance and revocation receipts.
+			var issued, revoked bool
+			if _, err := load(c, t.Get, "e/"+ref+"/issued", &issued); err != nil || !issued {
+				return err
+			}
+			if _, err := load(c, t.Get, "e/"+ref+"/grant-revoked", &revoked); err != nil || revoked {
+				return err
+			}
+			e = revokeGrant(c, t, ref, nil)
+		}
+		if e != nil {
 			return e
 		}
 		if e = put(c, t, "e/"+ref+"/grant-revoked", true); e != nil {
@@ -677,6 +713,7 @@ func (l Ledger) Cleanup(c context.Context, limit int) (int, error) {
 				if e == nil {
 					var v struct {
 						At, Expires time.Time
+						Code        string
 						Used        bool
 					}
 					if e = json.Unmarshal(b, &v); e != nil {
@@ -694,6 +731,11 @@ func (l Ledger) Cleanup(c context.Context, limit int) (int, error) {
 					}
 					if e = t.Delete(c, key); e != nil {
 						return e
+					}
+					if kind == "rf" && v.Code != "" {
+						if e = t.Delete(c, "gf/"+v.Code); e != nil {
+							return e
+						}
 					}
 					if kind == "p" {
 						if e = t.Delete(c, "confirmed/"+d.Key); e != nil {

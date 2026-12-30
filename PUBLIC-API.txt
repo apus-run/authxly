@@ -829,6 +829,11 @@ func (l Ledger) PollDevice(c context.Context, deviceHash, clientID, accessHash s
     into a standard grant and access token binding (compatible with
     InspectToken/RevokeToken/RevokeSession).
 
+func (l Ledger) PollDeviceChecked(c context.Context, deviceHash, clientID, accessHash string, accessTTL time.Duration, check func(status DeviceStatus, sessionRef string, access Access, payload []byte) error) (DevicePollResult, error)
+    PollDeviceChecked checks a live device code owned by clientID before
+    polling. The callback runs outside the transaction. Only DeviceApproved has
+    a session, subject and payload. A failed check never consumes the approval.
+
 func (l Ledger) Publish(c context.Context, k, ref, hash string) (bool, error)
 
 func (l Ledger) PublishExchange(c context.Context, grantRef, accessHash, sessionRef, clientID, subject, audience string, payload []byte, ttl time.Duration) (bool, error)
@@ -900,6 +905,11 @@ func (l Ledger) RotateRefresh(c context.Context, oldRefreshHash, newRefreshHash,
     refresh token is presented by its owning client (owns returns true),
     the entire family is revoked and EventRefreshReused is emitted. owns must be
     a pure in-memory check; do not call the store from inside it.
+
+func (l Ledger) RotateRefreshWithPayload(c context.Context, oldRefreshHash, newRefreshHash, newAccessHash string, refreshTTL time.Duration, owns func([]byte) bool, accessPayload []byte) (RefreshGrant, bool, error)
+    RotateRefreshWithPayload stores the adapter's narrower authorization on the
+    new access token only. A nil payload inherits the original family grant.
+    The adapter must check the subset and ownership before issuing the token.
 
 func (l Ledger) SaveClient(c context.Context, v ClientView) (ClientView, error)
     SaveClient creates with an empty revision or replaces the exact revision

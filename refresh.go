@@ -65,6 +65,40 @@ type refreshToken struct {
 	Expires time.Time
 }
 
+func (a token) payload(rf refreshFamily) []byte {
+	if a.Payload != nil {
+		return a.Payload
+	}
+	return rf.Payload
+}
+
+func (rf refreshFamily) active(c context.Context, get func(context.Context, string) ([]byte, error), now time.Time) (bool, error) {
+	if rf.Revoked || !now.Before(rf.Expires) {
+		return false, nil
+	}
+	if valid, err := rf.Binding.current(c, get); err != nil || !valid {
+		return false, err
+	}
+	// Pre-upgrade grants had no family link. Their durable receipts still
+	// apply after the short-lived grant has been collected.
+	var g grant
+	if ok, err := load(c, get, "g/"+rf.Code, &g); err != nil || g.Revoked {
+		return false, err
+	} else if !ok {
+		for _, suffix := range []string{"/grant-revoked", "/reuse"} {
+			var revoked bool
+			if _, err := load(c, get, "e/"+rf.Code+suffix, &revoked); err != nil || revoked {
+				return false, err
+			}
+		}
+	}
+	if rf.Offline && rf.OfflineSurvivesLogout {
+		return true, nil
+	}
+	b, err := blocked(c, get, rf.Ref)
+	return !b && err == nil, err
+}
+
 // BoundRefresh checks authorization for a refresh token or its derived access token.
 // Online tokens always verify both host session liveness and policy.
 // Offline tokens skip the browser session liveness check only when
@@ -87,29 +121,11 @@ func (l Ledger) PublishWithRefresh(c context.Context, codeHash, ref, accessHash,
 	issued := false
 	e := Update(c, l.Store, func(t Tx) error {
 		now := l.now()
-		var g grant
-		ok, e := load(c, t.Get, "g/"+codeHash, &g)
-		if !ok || g.Ref != ref || g.Revoked || !now.Before(g.Expires) {
+		g, ok, e := l.consumeCode(c, t, codeHash, ref, now)
+		if !ok {
 			return e
 		}
-		if valid, e := g.Binding.current(c, t.Get); !valid {
-			return e
-		}
-		if b, e := blocked(c, t.Get, ref); b {
-			return e
-		}
-		if g.Used {
-			g.Revoked = true
-			if e = put(c, t, "g/"+codeHash, g); e != nil {
-				return e
-			}
-			if e = create(c, t, "e/"+codeHash+"/reuse", true); e != nil {
-				return e
-			}
-			return l.emit(c, t, EventCodeReused, codeHash, now)
-		}
-		g.Used = true
-		if e = put(c, t, "g/"+codeHash, g); e != nil {
+		if e = create(c, t, "gf/"+codeHash, familyID); e != nil {
 			return e
 		}
 		famExp := now.Add(refreshTTL)
@@ -186,30 +202,11 @@ func (l Ledger) PeekRefresh(c context.Context, refreshHash string) (RefreshGrant
 			reused = true
 			return nil
 		}
-		if rf.Revoked || !now.Before(rt.Expires) || !now.Before(rf.Expires) {
+		valid, err := rf.active(c, get, now)
+		if !valid || !now.Before(rt.Expires) {
 			found = false
 			out = RefreshGrant{}
-			return nil
-		}
-		if valid, e := rf.Binding.current(c, get); e != nil || !valid {
-			found = false
-			out = RefreshGrant{}
-			return e
-		}
-		var g grant
-		gok, e := load(c, get, "g/"+rf.Code, &g)
-		if e != nil {
-			return e
-		}
-		if gok && g.Revoked {
-			found = false
-			out = RefreshGrant{}
-			return nil
-		}
-		if b, e := blocked(c, get, rf.Ref); e != nil || (b && !(rf.Offline && rf.OfflineSurvivesLogout)) {
-			found = false
-			out = RefreshGrant{}
-			return e
+			return err
 		}
 		return nil
 	})
@@ -225,6 +222,16 @@ func (l Ledger) PeekRefresh(c context.Context, refreshHash string) (RefreshGrant
 // is revoked and EventRefreshReused is emitted.
 // owns must be a pure in-memory check; do not call the store from inside it.
 func (l Ledger) RotateRefresh(c context.Context, oldRefreshHash, newRefreshHash, newAccessHash string, refreshTTL time.Duration, owns func([]byte) bool) (RefreshGrant, bool, error) {
+	return l.RotateRefreshWithPayload(c, oldRefreshHash, newRefreshHash, newAccessHash, refreshTTL, owns, nil)
+}
+
+// RotateRefreshWithPayload stores the adapter's narrower authorization on the
+// new access token only. A nil payload inherits the original family grant.
+// The adapter must check the subset and ownership before issuing the token.
+func (l Ledger) RotateRefreshWithPayload(c context.Context, oldRefreshHash, newRefreshHash, newAccessHash string, refreshTTL time.Duration, owns func([]byte) bool, accessPayload []byte) (RefreshGrant, bool, error) {
+	if accessPayload != nil && len(accessPayload) == 0 {
+		return RefreshGrant{}, false, ErrDenied
+	}
 	if oldRefreshHash == "" || newRefreshHash == "" || newAccessHash == "" || refreshTTL <= 0 || owns == nil {
 		return RefreshGrant{}, false, ErrDenied
 	}
@@ -262,24 +269,12 @@ func (l Ledger) RotateRefresh(c context.Context, oldRefreshHash, newRefreshHash,
 			}
 			return l.emit(c, t, EventRefreshReused, rt.Family, now)
 		}
-		if rf.Revoked || !now.Before(rt.Expires) || !now.Before(rf.Expires) {
+		if !now.Before(rt.Expires) {
 			return nil
 		}
-		if valid, e := rf.Binding.current(c, t.Get); e != nil || !valid {
-			return e
+		if valid, err := rf.active(c, t.Get, now); !valid {
+			return err
 		}
-		var g grant
-		gok, e := load(c, t.Get, "g/"+rf.Code, &g)
-		if e != nil {
-			return e
-		}
-		if gok && g.Revoked {
-			return nil
-		}
-		if b, e := blocked(c, t.Get, rf.Ref); e != nil || (b && !(rf.Offline && rf.OfflineSurvivesLogout)) {
-			return e
-		}
-
 		rt.Used = true
 		if e = put(c, t, "rt/"+oldRefreshHash, rt); e != nil {
 			return e
@@ -298,7 +293,7 @@ func (l Ledger) RotateRefresh(c context.Context, oldRefreshHash, newRefreshHash,
 		if e = put(c, t, "rf/"+rt.Family, rf); e != nil {
 			return e
 		}
-		if e = create(c, t, "t/"+newAccessHash, token{Code: rf.Code, Family: rt.Family, Expires: now.Add(599 * time.Second)}); e != nil {
+		if e = create(c, t, "t/"+newAccessHash, token{Code: rf.Code, Family: rt.Family, Payload: accessPayload, Expires: now.Add(599 * time.Second)}); e != nil {
 			return e
 		}
 		if e = enqueue(c, t, "t", newAccessHash, now.Add(600*time.Second)); e != nil {
@@ -337,22 +332,11 @@ func (l Ledger) InspectRefreshToken(c context.Context, refreshHash string) (Refr
 		}
 		var rf refreshFamily
 		ok, e = load(c, get, "rf/"+rt.Family, &rf)
-		if e != nil || !ok || rf.Revoked || rf.Current != refreshHash || !now.Before(rf.Expires) {
+		if e != nil || !ok || rf.Current != refreshHash {
 			return e
 		}
-		if valid, e := rf.Binding.current(c, get); e != nil || !valid {
-			return e
-		}
-		var g grant
-		gok, e := load(c, get, "g/"+rf.Code, &g)
-		if e != nil {
-			return e
-		}
-		if gok && g.Revoked {
-			return nil
-		}
-		if b, e := blocked(c, get, rf.Ref); e != nil || (b && !(rf.Offline && rf.OfflineSurvivesLogout)) {
-			return e
+		if valid, err := rf.active(c, get, now); !valid {
+			return err
 		}
 		out = RefreshGrant{
 			FamilyID:              rt.Family,

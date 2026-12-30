@@ -153,3 +153,37 @@ func TestDeviceDenyAndA26ExpiryBoundary(t *testing.T) {
 		t.Fatalf("Cleanup = (%d, %v)", removed, err)
 	}
 }
+
+func TestCheckedDeviceRedemption(t *testing.T) {
+	ctx := t.Context()
+	l := ax.Ledger{Store: memory.New()}
+	code, err := ax.GenerateUserCode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = l.BeginDevice(ctx, "device", code, "tv", "api", []string{"read"}, time.Minute, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := l.ApproveDevice(ctx, code, "alice", "session", []byte("approved")); err != nil || !ok {
+		t.Fatalf("approve: %v %v", ok, err)
+	}
+	check := func(status ax.DeviceStatus, ref string, a ax.Access, payload []byte) error {
+		if status != ax.DeviceApproved || ref != "session" || a.Subject != "alice" || a.ClientID != "tv" || a.Audience != "api" || len(a.Scopes) != 1 || a.Scopes[0] != "read" || string(payload) != "approved" {
+			t.Fatal("wrong approval")
+		}
+		return ax.ErrDenied
+	}
+	if _, err = l.PollDeviceChecked(ctx, "device", "tv", "first", time.Minute, check); err != ax.ErrDenied {
+		t.Fatalf("check: %v", err)
+	}
+	if ok, err := l.Committed(ctx, "token", "first"); err != nil || ok {
+		t.Fatal("token committed before approval check")
+	}
+	// The policy may itself read or update the store. Recheck session state at commit.
+	out, err := l.PollDeviceChecked(ctx, "device", "tv", "second", time.Minute, func(_ ax.DeviceStatus, ref string, _ ax.Access, _ []byte) error {
+		return l.RevokeSession(ctx, ref)
+	})
+	if err != nil || out.Status != ax.DeviceAccessDenied {
+		t.Fatalf("logout: %v %v", out.Status, err)
+	}
+}

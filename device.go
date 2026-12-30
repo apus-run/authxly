@@ -1,8 +1,11 @@
 package authxly
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -363,32 +366,76 @@ func (l Ledger) DenyDevice(c context.Context, userCode string) (bool, error) {
 // §3.5 slow_down rate limiting, and single-use redemption into a standard grant
 // and access token binding (compatible with InspectToken/RevokeToken/RevokeSession).
 func (l Ledger) PollDevice(c context.Context, deviceHash, clientID, accessHash string, accessTTL time.Duration) (DevicePollResult, error) {
+	return l.pollDevice(c, deviceHash, clientID, accessHash, accessTTL, nil)
+}
+
+// PollDeviceChecked checks a live device code owned by clientID before polling.
+// The callback runs outside the transaction. Only DeviceApproved has a session,
+// subject and payload. A failed check never consumes the approval.
+func (l Ledger) PollDeviceChecked(c context.Context, deviceHash, clientID, accessHash string, accessTTL time.Duration, check func(status DeviceStatus, sessionRef string, access Access, payload []byte) error) (DevicePollResult, error) {
+	if check == nil || deviceHash == "" || clientID == "" || accessHash == "" || accessTTL <= 0 {
+		return DevicePollResult{}, ErrDenied
+	}
+	rec, data, err := readDevice(c, l.Store.Get, "dc/"+deviceHash, clientID)
+	if err != nil {
+		return DevicePollResult{}, err
+	}
+	if data == nil || !l.now().Before(rec.Expires) {
+		return DevicePollResult{Status: DeviceExpired}, nil
+	}
+	access := Access{Subject: rec.Subject, ClientID: clientID, Audience: rec.Audience, Scopes: rec.Scopes}
+	if err := check(rec.Status, rec.SessionRef, access, rec.Payload); err != nil {
+		return DevicePollResult{}, err
+	}
+	return l.pollDevice(c, deviceHash, clientID, accessHash, accessTTL, data)
+}
+
+func readDevice(c context.Context, get func(context.Context, string) ([]byte, error), key, clientID string) (deviceRecord, []byte, error) {
+	data, err := get(c, key)
+	if errors.Is(err, ErrNotFound) {
+		return deviceRecord{}, nil, nil
+	}
+	if err != nil {
+		return deviceRecord{}, nil, err
+	}
+	var rec deviceRecord
+	if err = json.Unmarshal(data, &rec); err != nil || rec.ClientID != clientID {
+		return deviceRecord{}, nil, err
+	}
+	return rec, data, nil
+}
+
+func (l Ledger) pollDevice(c context.Context, deviceHash, clientID, accessHash string, accessTTL time.Duration, checked []byte) (DevicePollResult, error) {
 	if deviceHash == "" || clientID == "" || accessHash == "" || accessTTL <= 0 {
 		return DevicePollResult{}, ErrDenied
 	}
+	key := "dc/" + deviceHash
 	var out DevicePollResult
 	err := Update(c, l.Store, func(t Tx) error {
 		now := l.now()
-		var rec deviceRecord
-		ok, e := load(c, t.Get, "dc/"+deviceHash, &rec)
+		rec, data, e := readDevice(c, t.Get, key, clientID)
 		if e != nil {
 			return e
 		}
-		if !ok || rec.ClientID != clientID {
-			out = DevicePollResult{Status: DeviceExpired}
+		if data == nil {
+			out.Status = DeviceExpired
 			return nil
 		}
 		if !now.Before(rec.Expires) {
-			_ = t.Delete(c, "dc/"+deviceHash)
+			if e = t.Delete(c, key); e != nil {
+				return e
+			}
 			if rec.UserCode != "" {
-				_ = t.Delete(c, "du/"+rec.UserCode)
+				if e = t.Delete(c, "du/"+rec.UserCode); e != nil {
+					return e
+				}
 			}
 			out = DevicePollResult{Status: DeviceExpired}
 			return nil
 		}
 		switch rec.Status {
 		case DeviceAccessDenied:
-			if e = t.Delete(c, "dc/"+deviceHash); e != nil {
+			if e = t.Delete(c, key); e != nil {
 				return e
 			}
 			out = DevicePollResult{Status: DeviceAccessDenied}
@@ -397,20 +444,25 @@ func (l Ledger) PollDevice(c context.Context, deviceHash, clientID, accessHash s
 			if !rec.LastPoll.IsZero() && now.Before(rec.LastPoll.Add(rec.Interval)) {
 				rec.Interval += defaultDeviceSlowDownStep
 				rec.LastPoll = now
-				if e = put(c, t, "dc/"+deviceHash, rec); e != nil {
+				if e = put(c, t, key, rec); e != nil {
 					return e
 				}
 				out = DevicePollResult{Status: DeviceSlowDown, Interval: rec.Interval}
 				return nil
 			}
 			rec.LastPoll = now
-			if e = put(c, t, "dc/"+deviceHash, rec); e != nil {
+			if e = put(c, t, key, rec); e != nil {
 				return e
 			}
 			out = DevicePollResult{Status: DevicePending, Interval: rec.Interval}
 			return nil
 		case DeviceApproved:
-			if e = t.Delete(c, "dc/"+deviceHash); e != nil {
+			if checked != nil && !bytes.Equal(data, checked) {
+				// Approval changed during this poll. Validate it on the next one.
+				out.Status = DevicePending
+				return nil
+			}
+			if e = t.Delete(c, key); e != nil {
 				return e
 			}
 			valid, e := rec.Binding.current(c, t.Get)

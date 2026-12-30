@@ -263,3 +263,90 @@ func TestRefreshRevocationAndExpiryCleanup(t *testing.T) {
 		t.Fatalf("fam1 should be cleaned up, ok=%v err=%v", ok, err)
 	}
 }
+
+func TestRefreshGrantLifetime(t *testing.T) {
+	for _, mode := range []string{"revoke", "revoke-after-cleanup", "reuse", "reuse-with-refresh", "legacy"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			start := time.Unix(1700000000, 0)
+			now := start
+			l := ax.Ledger{Store: memory.New(), Now: func() time.Time { return now }}
+			full := seedGrant(t, ctx, l, "pending", "code", "sid", "alice", "app", now)
+			if ok, err := l.PublishWithRefresh(ctx, "code", "sid", "access", "family", "refresh", true, true, time.Hour); err != nil || !ok {
+				t.Fatalf("publish: %v %v", ok, err)
+			}
+			owns := func(b []byte) bool { return string(b) == string(full) }
+			if _, ok, err := l.RotateRefreshWithPayload(ctx, "refresh", "next", "limited", time.Hour, owns, []byte("read")); err != nil || !ok {
+				t.Fatalf("rotate: %v %v", ok, err)
+			}
+			for key, want := range map[string]string{"access": string(full), "limited": "read"} {
+				if _, b, err := l.Token(ctx, key); err != nil || string(b) != want {
+					t.Fatalf("payload for %s: %v", key, err)
+				}
+			}
+			if rg, _, err := l.InspectRefreshToken(ctx, "next"); err != nil || !owns(rg.Payload) {
+				t.Fatal("rotation changed family grant")
+			}
+			switch mode {
+			case "legacy", "revoke":
+				if mode == "legacy" {
+					if err := l.Store.Delete(ctx, "gf/code"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := l.RevokeGrant(ctx, "code"); err != nil {
+					t.Fatal(err)
+				}
+			case "reuse":
+				if ok, err := l.Publish(ctx, "code", "sid", "unused"); err != nil || ok {
+					t.Fatalf("reuse: %v %v", ok, err)
+				}
+			case "reuse-with-refresh":
+				if ok, err := l.PublishWithRefresh(ctx, "code", "sid", "unused", "other", "never", false, false, time.Hour); err != nil || ok {
+					t.Fatalf("reuse: %v %v", ok, err)
+				}
+			case "revoke-after-cleanup":
+				now = start.Add(10 * time.Minute)
+				if _, ok, err := l.RotateRefresh(ctx, "next", "later", "fresh", time.Hour, owns); err != nil || !ok {
+					t.Fatalf("late rotation: %v %v", ok, err)
+				}
+			}
+			now = start.Add(12 * time.Minute)
+			if _, err := l.Cleanup(ctx, 100); err != nil {
+				t.Fatal(err)
+			}
+			if exists, err := l.Committed(ctx, "grant", "code"); err != nil || exists {
+				t.Fatal("original grant not collected")
+			}
+			current := "next"
+			if mode == "revoke-after-cleanup" {
+				current = "later"
+				if _, b, err := l.Token(ctx, "fresh"); err != nil || !owns(b) {
+					t.Fatal("cleanup invalidated a live family")
+				}
+				if err := l.RevokeGrant(ctx, "code"); err != nil {
+					t.Fatal(err)
+				}
+				if _, b, err := l.Token(ctx, "fresh"); err != nil || b != nil {
+					t.Fatal("derived token survived revocation")
+				}
+			}
+			if _, _, found, err := l.PeekRefresh(ctx, current); err != nil || found {
+				t.Fatal("revoked refresh available")
+			}
+			if rg, _, err := l.InspectRefreshToken(ctx, current); err != nil || rg.FamilyID != "" {
+				t.Fatal("revoked family active")
+			}
+			if _, ok, err := l.RotateRefresh(ctx, current, "again", "unused", time.Hour, owns); err != nil || ok {
+				t.Fatalf("revoked rotation: %v %v", ok, err)
+			}
+			now = start.Add(time.Hour)
+			if _, err := l.Cleanup(ctx, 100); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := l.Store.Get(ctx, "gf/code"); !errors.Is(err, ax.ErrNotFound) {
+				t.Fatal("family link not collected")
+			}
+		})
+	}
+}
