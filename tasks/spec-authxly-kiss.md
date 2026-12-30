@@ -18,12 +18,12 @@
 | P0 能力声明 | 发现文档只宣告已接入的流程。Fosite 校验 DPoP 证明后仍签发 Bearer，省略 DPoP 能力声明 | [默认授权类型](../internal/providercheck/p1_m2_test.go)与[扩展端点测试](../internal/providercheck/rfc_extensions_test.go) |
 | P0 独立安装 | 每个公开子模块都能按自己的正式版本在空 Go 项目编译，无需本地替换 | [正式版本安装验收](../docs/RELEASE_CANDIDATE.md#53-正式版本安装验收)。本地预演只验证当前源码 |
 | P1 机器授权 | 静态和动态机密客户端无需浏览器会话或签名密钥。缺少必要依赖时构造失败。提交结果未知时不返回凭据 | [机器授权契约](../docs/SPEC.md#51-机器授权)与[入口测试](../contrib/fosite/service_test.go) |
-| P1 组合 | 单独包装 Token 时，登录、批准、回调和其他端点继续沿用原路由 | [端点测试](../provider_test.go)与[双引擎装饰链](../internal/providercheck/layers_test.go) |
+| P1 组合 | 按名称包装 Token 时，登录、批准、回调和其他端点继续沿用原路由 | [端点测试](../internal/endpoints/router_test.go)与[双引擎中间件](../internal/providercheck/layers_test.go) |
 | P2 维护 | 共享逻辑在同一包内复用，既有调用方无需改变导入路径 | [冻结契约](../contract_test.go)与[跨引擎测试](../internal/providercheck/compare_test.go) |
 
 ## 3. 新增能力前的判断
 
-1. **先复用。** 整个入口使用 `Wrap`，单个方法使用 `EndpointMiddleware` 或 `Decorator`。策略用 `AllOf`，声明用 `ChainClaims`。只有消费方确实需要不同实现时才定义小接口。
+1. **先复用。** 整个入口使用 `Wrap`，特定端点在引擎装配时传入 `EndpointMiddleware`。策略用 `AllOf`，声明用 `ChainClaims`。只有消费方确实需要不同实现时才定义小接口。
 2. **再决定归属。** 只服务一个引擎的逻辑留在对应适配器。两个独立实现需要相同语义且有共同契约测试时，再考虑放入根包。保持根模块零外部依赖，不扩大已冻结接口。
 3. **做删除实验。** 在隔离副本中移除候选抽象，检查调用方是否需要重复实现逻辑、公开行为是否丢失。若两者都没有，优先删掉抽象。涉及权限或事务时先补拒绝、并发和回滚断言。只把依赖移到另一个模块，不算减少生产依赖。
 

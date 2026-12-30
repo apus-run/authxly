@@ -1,6 +1,6 @@
 # Authxly 发布与验收记录
 
-[v0.3.0](#53-正式版本安装验收) 在 [v0.2.0](https://github.com/apus-run/authxly/blob/14cce5dd0a2deb989999f173e4984cbc3188fd33/docs/RELEASE_CANDIDATE.md) 的授权和事务接口上加入[统一交互与部分授权](#14-第三阶段交互验收)。[升级和回退演练](#55-旧宿主迁移与回退演练)覆盖 v0.1.x 和 v0.2.0 两条路径。第四阶段暂缓。
+[v0.3.0](#53-正式版本安装验收) 在 [v0.2.0](https://github.com/apus-run/authxly/blob/14cce5dd0a2deb989999f173e4984cbc3188fd33/docs/RELEASE_CANDIDATE.md) 的授权和事务接口上加入[统一交互与部分授权](#14-第三阶段交互验收)。[升级和回退演练](#55-旧宿主迁移与回退演练)覆盖 v0.1.x 和 v0.2.0 两条路径。[第四阶段](#15-第四阶段开发版验收)目前只在开发分支预演。
 
 ## 1. 核心验收矩阵
 
@@ -93,6 +93,20 @@ go test -race -count=3 ./internal/providercheck -run '^TestCompare$/^(fosite|zit
 
 **迁移验证**　见 [§5.5](#55-旧宿主迁移与回退演练)。工作区的本地替换不参与独立宿主测试。
 
+### 1.5 第四阶段开发版验收
+
+**v0.4.0 尚未发布。** 公开子模块的依赖清单仍指向 v0.3.0。使用工作区联调，或通过 [check_consumer.py](../scripts/check_consumer.py) 的 `--preview` 在仓库外安装同一份开发源码。正式版命令须在对应标签执行。
+
+| 范围 | 验收结果 |
+|---|---|
+| 公开接口 | [TestNamedEndpoints](../internal/providercheck/assembly_test.go) 检查 Fosite 11 个端点与 ZITADEL 账本模式 10 个端点，含自定义 URL、交互页、退出和原生回调。每个端点只装配一次。重复路径、空处理器和不支持的配置在启动时拒绝 |
+| 管理与任务 | [TestAdminWorker、TestWorkerIssuerAndCancellation、TestWorkerRetries](../worker_test.go) 验证批次上限、回调幂等、旧事件签发方校验、取消和失败重试。两个引擎用 Admin 撤销授权、停用主体。Fosite 单独构造设备服务和后通道通知 |
+| 工作区 | Go 1.25.8 根模块检查和 Go 1.27.5 工作区检查通过，包括 go vet、竞态测试、临时 PostgreSQL 主备、SQLite、miniredis 与 Fosite standalone |
+| 独立预演 | 在临时文件代理中使用 `v0.4.0-dev.0`，八个模块安装项目与一个双引擎项目通过。各宿主均关闭工作区，不使用 replace。临时版本不写入用户的模块缓存 |
+| 迁移与回退 | 分别从 v0.3.0、v0.2.0 和维护版迁移，共 48 组混装检查、18 个运行步骤。旧版 Fosite 和 ZITADEL 依赖已移除的 Provider 接口，必须与根模块同步升级。每次切换导入 38 条长期记录，恢复交接 53 条。退出完成事件和业务效果各一次 |
+
+预演使用 Git 已跟踪的本地 Go 源码。需先备齐第三方依赖、旧版 Go 模块和本地 Git 标签 `v0.1.3`、`v0.2.0`、`v0.3.0`。演练使用隔离 SQLite 分区并重新授权，不验证在线原库滚动升级。正式发布前仍需同步内部依赖、校验和与标签，再做远端安装验收。
+
 ## 2. 提供方能力矩阵
 
 ZITADEL 一列仅指使用 [`*zitadel.Storage`](../contrib/zitadel/storage.go) 的适配路径。直接挂载其他原生 OP 存储的行为取决于原生配置。「未接入」只表示 Authxly 适配层未提供对应能力。
@@ -141,12 +155,13 @@ DPoP 校验成功后仍签发 Bearer。完整的发送方约束不在上述能�
 
 ### 5.1 自动化验收复跑
 
-从仓库根目录执行。普通 `go test ./...` 只遍历当前 Go 模块。[verify.sh](../verify.sh) 始终关闭工作区检查根模块零依赖。当前分支用 `--workspace` 联调子模块并逐模块运行只读 `go vet` 和竞态测试。运行 `./verify.sh` 可关闭工作区复核模块清单。独立宿主验证见 §5.3。全量运行需备齐对应 Go 工具链和依赖，SQLite 测试需要 CGO 与 C 编译器。
+从仓库根目录执行。普通 `go test ./...` 只遍历当前 Go 模块。[verify.sh](../verify.sh) 始终关闭工作区检查根模块零依赖。当前分支用 `--workspace` 联调子模块并逐模块运行只读 `go vet` 和竞态测试。开发分支的依赖清单尚未切换到新版本，关闭工作区的独立安装使用 `--preview`。独立宿主验证见 §5.3。全量运行需备齐对应 Go 工具链和依赖，SQLite 测试需要 CGO 与 C 编译器。
 
 ```sh
 ./verify.sh --root-only
 ./verify.sh --workspace
 AUTHXLY_PG=1 ./verify.sh --workspace
+python3 scripts/check_consumer.py --preview
 (cd contrib/fosite && go test -mod=readonly -tags standalone -race -count=1 ./...)
 ```
 
@@ -173,6 +188,8 @@ AUTHXLY_PG=1 ./verify.sh --workspace
 按根模块、存储、配套适配器、提供方的顺序更新内部版本与校验和。各子模块的 Git 标签带目录前缀。公开模块不能依赖本地替换或占位版本。最后同步仓库示例、对照测试和 [README](../README.md#安装与能力范围)。发布前在隔离文件代理中预演，发布后下载并核对每个模块的来源、版本及校验和。
 
 ### 5.3 正式版本安装验收
+
+以下 §5.3 至 §5.5 记录已发布的 v0.3.0。复跑使用该标签下的脚本和示例。
 
 根模块与七个公开子模块统一使用 `v0.3.0`，例如数据库适配器标签为 `storage/db/v0.3.0`。脚本从 [Fosite 清单](../contrib/fosite/go.mod)读取目标根版本并检查各模块的内部依赖。§5.3 和 §5.5 使用[对应发布源码](https://github.com/apus-run/authxly/tree/v0.3.0)复跑。
 

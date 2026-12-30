@@ -1,6 +1,6 @@
 # Authxly 破坏性 API 改版与迁移方案
 
-> **目标版本为 v0.3.0。** 从 v0.2.0 升级时，先看[第三阶段必改项](#第三阶段必改项)。从 v0.1.x 直接升级还需完成[客户端和存储迁移](#v020-必改项)。第四阶段暂缓。参见[独立安装](../docs/RELEASE_CANDIDATE.md#53-正式版本安装验收)及[两条迁移路径的验收](../docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)。
+> **开发目标为 v0.4.0。** 从 v0.3.0 升级时看[第四阶段必改项](#第四阶段必改项)。旧版用户应依次检查对应的迁移表。下方安装命令仍指向正式版 v0.3.0。从 v0.2.0 升级时，先看[第三阶段必改项](#第三阶段必改项)。从 v0.1.x 直接升级还需完成[客户端和存储迁移](#v020-必改项)。参见[独立安装](../docs/RELEASE_CANDIDATE.md#53-正式版本安装验收)及[两条迁移路径的验收](../docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)。
 
 ## 1. 先决定如何切换
 
@@ -28,7 +28,7 @@
 | 1 授权与客户端 | 纳入 | 强类型授权、统一目录与显式授权类型白名单。令牌实际范围、受众、版本及撤销按[工作区用例](../docs/RELEASE_CANDIDATE.md#12-第一阶段工作区验收)核对 |
 | 2 存储 | 纳入 | [存储契约](../docs/RELEASE_CANDIDATE.md#13-第二阶段存储验收)覆盖所有内置实现和包装。双引擎在回滚重试及提交结果未知时符合交付规则 |
 | 3 交互与策略 | v0.3.0 | [统一交互和部分授权](../docs/RELEASE_CANDIDATE.md#14-第三阶段交互验收)覆盖宿主页面、策略裁剪、实际范围、登录恢复与认证事实 |
-| 4 HTTP 与管理 | 暂缓 | 保留提供方接口、路由、装饰器、`Ledger` 及宿主调度。命名中间件、管理服务和 Worker 留待单独评审 |
+| 4 HTTP 与管理 | v0.4.0 开发版 | 按名称注册端点中间件。管理与任务独立装配，保留低层 Ledger |
 | 5 发布与切换 | 按发布版本验收 | 盘点宿主入口、模块版本和租户分区，确认迁移负责人及中断窗口。完成正式版独立安装、切换前回退及切换后恢复演练 |
 
 ## 3. 授权和客户端各有一个权威来源
@@ -117,11 +117,11 @@ type Store interface {
 
 ### 第三阶段必改项
 
-从 `v0.2.0` 升级时保留当前登记版本、授权类型及存储实现。参考[旧宿主](../scripts/testdata/migration/v020.go)和[新宿主](../scripts/testdata/migration/current.go)。停止旧交互并重新发起授权，不能让两个版本处理同一待确认请求。
+本表记录升级到 v0.3.0 的变化。从 `v0.2.0` 升级时保留当前登记版本、授权类型及存储实现。参考[旧宿主](../scripts/testdata/migration/v020.go)和[v0.3.0 宿主](https://github.com/apus-run/authxly/blob/v0.3.0/scripts/testdata/migration/current.go)。停止旧交互并重新发起授权，不能让两个版本处理同一待确认请求。
 
 | v0.2.0 入口 | v0.3.0 迁移动作 |
 |---|---|
-| `Dependencies.BeginLogin`、`Consent`、`/authorize/resume`、`/approve` | 配置 `FormUI(path, render)`。若自定义表单协议，先 `Bind`，GET 调 `Get`，登录成功后以同源 POST 调 `Resume`，确认页显式提交所选范围或调用 `Deny`。记忆同意改为显式选择。设备确认继续单独处理 |
+| `Dependencies.BeginLogin`、`Consent`、`/authorize/resume`、`/approve` | 配置 `UI = FormUI(path, render)`。若自定义表单协议，先 `Bind`，GET 调 `Get`，登录成功后以同源 POST 调 `Resume`，确认页显式提交所选范围或调用 `Deny`。记忆同意改为显式选择。设备确认继续单独处理 |
 | ZITADEL 的 `InspectLogin`、`CompleteLogin`、`Inspect`、`Confirm`、`Deny` 和 `Storage.Browser` | 使用相同 UI。使用账本时传 `zitadel.New(p, nil)`，由库绑定请求并构造回调。其他原生 OP 仍使用自有登录处理器 |
 | `LoginRequest` 与上游登录 | `oidcclient.BeginLogin()` 接收 `Prompt`。上游回调完成账号绑定并建立会话，再读取原提示并提交恢复表单 |
 | 自定义 `Policy.Allow` | 现有布尔函数可直接用 `PolicyFunc` 包装。自定义策略实现 `Decide` 并返回 `Decision`。检查已有令牌时使用 `Check`。可信会话可提供 `ACR`、`AMR` |
@@ -157,24 +157,26 @@ go mod verify
 go test -mod=readonly -race ./...
 ```
 
-### 后续提案（第四阶段暂缓）
+### 第四阶段必改项
 
-以下替换表、管理示例、端点和任务设计均不适用于本次升级。目标构造函数为 `fosite.New`、`fosite.NewService` 和 `zitadel.New`，均返回 `(http.Handler, error)`。浏览器装配沿用第三阶段的 UI 工厂。管理服务和 Worker 用同一份租户配置分别构造，无需对 HTTP 处理器做类型断言。只需要保护 API 的宿主继续使用 `resource.Middleware`，无需装配提供方。
+本阶段调整 Go 调用方式，保留现有存储接口。构造函数均返回 `(http.Handler, error)`，宿主直接挂载。按租户传入相同的签发方和已隔离的存储，管理与后台任务均可独立于 HTTP 进程运行。
 
-| 现有入口 | 宿主迁移方式 |
+| v0.3.0 入口 | v0.4.0 开发版 |
 |---|---|
-| `Provider`、`OAuth2Provider`、`OIDCProvider`、`Routes`、`Decorator`、`EndpointMiddleware` | 删除基于嵌入的覆盖，改为 `func(Endpoint, http.Handler) http.Handler`。整条链用标准 HTTP 中间件。直接调用五个方法的测试改为请求真实路由 |
-| `Dependencies` | 按浏览器、机器授权、令牌服务和可选协议功能分组。构造时检查必需依赖、冲突配置、重复路由和引擎能力。未启用能力不注册、不宣告。不支持的显式配置返回错误 |
-| `SessionSource`、`SessionEnder` | 移除旧聚合接口。宿主分别提供当前会话、状态查询和按 `SessionRef` 幂等结束会话的能力 |
-| `Profile`、`ReadProfile`、`ClaimsSource` | 宿主只注册一个声明来源，分别返回标准资料与扩展字段。旧 `ReadProfile` 优先于 `Profile`，再合并扩展字段。库继续按目标、实际范围和保留字段过滤 |
-| `Ledger` 的管理方法 | 迁至客户端、授权、会话和主体管理服务，使用具名参数。协议写入与状态机移至 `internal/`。外部引擎可直接挂载自己的 HTTP 处理器。直接调用公开签发方法的自建引擎在替代接入验证通过前须留在旧版 |
-| `DrainEvents`、`DeliverEvents`、`RetryLogout`、`RetryEndSession`、清理及后通道投递 | 事件按实例固定 issuer，合并退出重试入口。保留可单次执行的任务，提供可选 `Worker.Run(ctx)`。宿主决定启动和停止，构造函数不启动后台任务 |
+| `Provider`、`Routes`、`Decorator`、`NewDecorated` | 传入 `func(ax.Endpoint, http.Handler) http.Handler`，如 `fosite.New(cfg, deps, audit, limit)`。首个中间件位于最外层。测试请求真实路由 |
+| `fosite.NewService(cfg, deps)` | [ServiceConfig](../examples/service_test.go) 只接收机器授权配置。把 AllowService 移到 Allow，另可配置 ResourceAuth 和 DPoP |
+| 登录、同意、策略、退出和 GrantIssued | 移至 `deps.Browser`。单独提供 Login、Status、EndSession，移除 SessionSource 和 SessionEnder |
+| 混合授权、令牌服务 | `deps.Tokens` 接收 AllowService、ResourceAuth 和 Refresh。Device、Exchange、PAR、JAR、DPoP 移至 `deps.Extensions`。ZITADEL 账本模式拒绝不支持的扩展，密钥由原生 OP 配置 |
+| Profile、ReadProfile、ClaimsSource | `deps.Claims` 接收单个 ClaimsSource，可用 `ax.ReadProfile(fn)` 适配标准资料，用 `ax.ChainClaims` 合并扩展字段 |
+| 设备批准与后通道通知 | `fosite.NewDevices(cfg, deps)` 提供 Lookup、Approve 和 Deny。`fosite.NewLogoutNotifier(cfg, deps, client)` 返回可交给 Worker 的回调 |
+| 客户端登记、授权撤销、会话和主体管理 | `admin, err := ax.NewAdmin(issuer, store)`。本地目录使用 `admin.Clients()`。外部目录仍由宿主管理。自建引擎可继续使用 Ledger 执行协议状态转换 |
+| DrainEvents、RetryEndSession | 使用固定 issuer 的 DeliverEvents 和 RetryLogout。也可通过 `admin.Worker(cfg)` 装配调度器 |
 
-**管理调用示例**　将 `Ledger.RevokeGrant` 和 `RevokeFamily` 迁至授权管理服务，`RevokeSession` 迁至会话管理服务，`RevokeSubject` 和 `SetSubjectEnabled` 迁至主体管理服务。撤销单枚令牌、整个刷新族和整个会话仍是三种不同操作。旧 `(*fosite.Provider).ApproveDevice` 调用方改用设备交互服务，旧 `NotifyLogout` 回调由后通道任务配置接收。
+**管理操作**　按授权、刷新族、会话或主体选择 `RevokeGrant`、`RevokeFamily`、`RevokeSession` 或 `RevokeSubject`，分别传入 GrantID、FamilyID、SessionRef、SubjectID。管理端撤销会话后先记录阻断和待办。宿主结束原会话成功后才记录完成事件。
 
-**端点覆盖**　由适配器在注册路由时绑定稳定的端点名，覆盖授权、令牌、UserInfo、发现、JWKS、内省、撤销、设备授权、PAR、退出和原生授权回调。宿主自定义登录、恢复、批准和拒绝路由显式复用同一包装函数。`GET` 与 `POST` 可按请求方法区分。每个已启用端点只包装一次，自定义原生路径不改变端点名。发现文档与路由使用同一份启用清单。
+**任务调度**　已有调度器调用 RunOnce 并检查计数和错误。常驻方式由宿主调用 Run，取消上下文即可停止。未提供 OnError 时，首次失败会返回错误。消费者按事件 ID 去重，回调须支持取消。导入旧数据时先核对 issuer 和队列归属。详见[执行语义](../docs/SPEC.md#10-事件与恢复)。
 
-**运行任务**　Worker 按租户运行。宿主在手动调度和 Worker 之间选择一种。会话阻断与退出待办原子提交，宿主结束会话成功后才记录 `session.ended`。事件仍至少投递一次，消费按事件 ID 去重。旧 `DrainEvents` 指定的 issuer 与实例不一致时，先拆分队列，禁止直接覆盖已有 issuer。取消时停止领取新任务，已领取任务依靠确认或租约到期恢复。
+**独立预演**　在仓库根目录运行 `python3 scripts/check_consumer.py --preview`。脚本在临时文件代理中统一模块版本，关闭工作区且不使用本地替换。它不会推送标签或连接生产数据。只演练升级可追加 `--migration`。
 
 ## 7. 数据交接、切流与回退
 
@@ -226,19 +228,19 @@ go test -mod=readonly -race ./...
 
 ### 演练结果与复跑
 
-在对应发布版本的源码中执行 `python3 scripts/check_consumer.py --migration`。脚本按实际 Go 模块选择验证两条升级路径，在关闭工作区且无本地替换的情况下分别构建维护版、v0.2.0 和 v0.3.0 宿主，交接前检查退出待办，恢复后核对完成事件与业务效果均为一次。结果、依赖条件和边界见[验收记录 §5.5](../docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)。演练仅操作临时测试数据。生产环境必须单独确认数据清单、密钥、检查点和切流授权。
+在开发分支执行 `python3 scripts/check_consumer.py --preview --migration`。脚本按 Go 实际选择的模块版本验证三条路径，在关闭工作区且无本地替换的情况下分别构建维护版、v0.2.0、v0.3.0 和开发版宿主，交接前检查退出待办，恢复后核对完成事件与业务效果均为一次。结果、依赖条件和边界见[验收记录 §1.5](../docs/RELEASE_CANDIDATE.md#15-第四阶段开发版验收)。演练仅操作临时测试数据。生产环境必须单独确认数据清单、密钥、检查点和切流授权。
 
 ### 模块发布顺序
 
 1. 保持现有模块路径，采用同一破坏性次版本系列。一个宿主构建中统一选择同一代根模块，不依赖两个同路径版本在同一进程共存。先发布根模块，含 `resource`、`storage/memory` 和 `storetest`。
 2. 更新 `storage/db` 和 `storage/rdb` 的事务实现。更新 `contrib/oidcclient` 的状态与账号存储，核对 `contrib/authnly` 与 `contrib/authzly` 的现有接口。随后更新 `contrib/fosite` 和 `contrib/zitadel`。每个公开子模块独立打标签并引用可解析的依赖版本。
 3. 最后迁移 `examples` 和 `internal/providercheck` 的装配与依赖引用。保留其本地测试用途。使用[独立安装脚本](../scripts/check_consumer.py)的 `--released` 选项复验各模块、两个引擎、静态与外部目录及存储契约。
-4. 使用 `--migration` 复验维护版和 v0.2.0 分别与 v0.3.0 的混装、宿主升级及回退。确认远端标签和校验和与预演相符，向消费方提供整组锁定版本、升级说明和回退边界。
+4. 使用 `--migration` 复验维护版、v0.2.0 和 v0.3.0 分别与目标版本的混装、宿主升级及回退。确认远端标签和校验和与预演相符，向消费方提供整组锁定版本、升级说明和回退边界。
 
 ## 9. 取舍与后续范围
 
 | 选项 | 决定与代价 |
 |---|---|
-| 扩大五方法接口或保留两套包装器 | 本次保留原组合机制。对全部端点限流时包装完整的 HTTP 入口。按端点命名的中间件推迟到第四阶段评审 |
+| HTTP 组合 | 统一使用 http.Handler，按端点名注入中间件。直接覆盖旧 Provider 方法的宿主需调整包装方式 |
 | 先替换所有数据库锁 | 先用现有锁兑现事务契约。等价实现通过后比较单租户与多租户的吞吐、尾延迟、锁等待、冲突次数和队列热点。更换接口不会消除共享队尾竞争 |
 | 在同一版本加入所有协议能力 | 本次记录实际目标受众、授权类型与范围。多资源请求、路径型 issuer、完整 MFA 升级、JWT 访问令牌、内省缓存及内省扩展声明分别立项，各自验证路由、撤销时效和互操作成本 |

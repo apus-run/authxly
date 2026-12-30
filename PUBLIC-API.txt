@@ -9,22 +9,20 @@ Package authxly is a modular, composable, and zero-dependency core for OAuth
 For client_credentials only, contrib/fosite.NewService serves OAuth
 endpoints without a browser login or signing key. For browser flows,
 use contrib/fosite.New or import contrib/zitadel to reuse native OP storage.
-Keep their complete HTTP handlers for browser routes. OAuth2Provider and
-OIDCProvider can be consumed separately. Provider composes both. Embed it to
-override a single operation with a Decorator. Use EndpointMiddleware to wrap
-selected methods with standard HTTP middleware. Wrap applies middleware to the
-entire HTTP handler.
+Keep their complete HTTP handlers for browser routes. Pass EndpointMiddleware at
+construction for named endpoints. Wrap applies standard middleware to the entire
+HTTP handler. Dependencies groups Browser, Tokens and Extensions.
 
 # State, reliability, and recovery
 
 Pass a distinct Namespace per tenant, issuer, and engine. Use [Store.View]
 to read a snapshot and [Store.Update] for transactional changes.
 On ErrCommitUnknown, never return a credential or replay issuance. UpdateOnce
-deduplicates local consumer work by immutable operation ID. Use Checkpoint and
-Ready to guard against stale snapshot rollbacks, Ledger.Backfill for legacy
-index migration, and Ledger.Reclaim for sharded exact-digest archival. The host
-schedules Ledger.DrainEvents, Ledger.RetryLogouts, Ledger.DeliverLogoutJobs,
-and Ledger.Cleanup and owns retry policy.
+deduplicates local consumer work by immutable operation ID. Use Checkpoint
+and Ready to guard against stale snapshot rollbacks, Ledger.Backfill for
+legacy index migration, and Ledger.Reclaim for sharded exact-digest archival.
+NewAdmin binds management to an issuer and store. Use Admin.Worker for scheduled
+maintenance or call Worker.RunOnce from the host.
 
 CONSTANTS
 
@@ -83,7 +81,7 @@ const BackChannelLogoutEventURI = "http://schemas.openid.net/event/backchannel-l
     1.0 events claim key.
 
 const DefaultConsentTTL = 30 * 24 * time.Hour
-    DefaultConsentTTL is used when Dependencies.Consents is enabled and
+    DefaultConsentTTL is used when Dependencies.Browser.Consents is enabled and
     ConsentTTL is unset.
 
 const GrantTypeDeviceCode = "urn:ietf:params:oauth:grant-type:device_code"
@@ -256,6 +254,48 @@ type AccessToken struct {
 }
     AccessToken exposes the effective scopes of this token only.
 
+type Admin struct {
+	// Has unexported fields.
+}
+    Admin manages one issuer's local state without exposing protocol issuance.
+    Use a separate store namespace per tenant, issuer and engine.
+
+func NewAdmin(issuer string, store Store) (*Admin, error)
+    NewAdmin binds management and background work to the same issuer and store.
+    For an external client directory, manage registrations in that directory.
+
+func (a *Admin) Client(ctx context.Context, id ClientID) (Client, error)
+    Client also returns disabled registrations, so an administrator can edit
+    them.
+
+func (a *Admin) Clients() ClientRegistry
+    Clients returns the local registry for use by the protocol handler.
+
+func (a *Admin) LogoutPending(ctx context.Context, ref SessionRef) (bool, error)
+
+func (a *Admin) RetryLogout(ctx context.Context, ref SessionRef, end EndSession) error
+
+func (a *Admin) RevokeFamily(ctx context.Context, id FamilyID) error
+
+func (a *Admin) RevokeGrant(ctx context.Context, id GrantID) error
+    RevokeGrant also revokes the associated refresh family.
+
+func (a *Admin) RevokeSession(ctx context.Context, ref SessionRef) error
+    RevokeSession atomically blocks the session and queues host termination.
+
+func (a *Admin) RevokeSubject(ctx context.Context, id SubjectID) error
+
+func (a *Admin) SaveClient(ctx context.Context, c Client) (Client, error)
+    SaveClient creates a registration or replaces its exact revision.
+
+func (a *Admin) SaveClientSecrets(ctx context.Context, id ClientID, secrets []ClientSecret) error
+
+func (a *Admin) SetSubjectEnabled(ctx context.Context, id SubjectID, enabled bool) error
+
+func (a *Admin) Worker(cfg WorkerConfig) (*Worker, error)
+    Worker creates an independent scheduler. Use Run or schedule RunOnce
+    yourself.
+
 type AllowExchange func(context.Context, TokenExchangeRequest) (TokenExchangeDecision, bool, error)
     AllowExchange authorizes an RFC 8693 token exchange request. Return
     (decision, true, nil) to allow, (zero, false, nil) to deny, or (zero, false,
@@ -287,6 +327,20 @@ func Bind(r *http.Request) (Binding, error)
     Bind parses the original request before the host reads its form. A GET
     carries only id. A POST carries id, csrf and the host's decision in the form
     body.
+
+type Browser struct {
+	Login      Current
+	Status     SessionStatus
+	Policy     Policy
+	UI         UI
+	Consents   ConsentStore
+	ConsentTTL time.Duration
+	EndSession EndSession
+	Logout     func(http.ResponseWriter, *http.Request, LogoutConfirmation)
+	// GrantIssued receives an internal grant reference after commit. Never send it to an RP.
+	GrantIssued func(context.Context, string, Access)
+}
+    Browser configures login, consent and session termination.
 
 type ClaimsRequest struct {
 	Subject       string
@@ -447,73 +501,20 @@ type DecisionFunc func(context.Context, Access) (Decision, error)
 
 func (f DecisionFunc) Decide(c context.Context, a Access) (Decision, error)
 
-type Decorator func(Provider) Provider
-    Decorator wraps one provider at assembly time. Its result must be
-    concurrency safe.
-
 type Deliver func(context.Context, Event) error
     Deliver consumes one outbox event. Consumers must deduplicate by Event.ID.
 
 type Dependencies struct {
-	// GrantIssued receives an internal grant reference after commit. Never expose it to the RP.
-	GrantIssued func(context.Context, string, Access)
-	UI          UI
-	// EndSession terminates the exact host session identified by sessionRef.
-	// Setting EndSession enables the RP-Initiated logout endpoint and advertises
-	// end_session_endpoint in discovery.
-	EndSession EndSession
-	// Logout renders the logout confirmation page. If nil when EndSession is set,
-	// a minimal safe confirmation form is rendered.
-	Logout  func(http.ResponseWriter, *http.Request, LogoutConfirmation)
-	Store   Store
-	Login   Current
-	Status  SessionStatus
-	Policy  Policy
-	Profile ProfileFunc
-	// ReadProfile optionally supersedes Profile to supply name, email, and email_verified
-	// claims gated strictly by grantedScopes ("profile" and "email").
-	ReadProfile ReadProfile
-	// ResourceAuth enables introspection and revocation together. Return the authenticated
-	// resource audience, ErrDenied for invalid credentials, or an operational error.
-	ResourceAuth func(ctx context.Context, id, secret string) (string, error)
-	// AllowService optionally enables machine-to-machine client_credentials token issuance.
-	// When nil, client_credentials is disabled and omitted from discovery metadata.
-	AllowService AllowService
-	// Refresh optionally enables refresh_token issuance, single-use rotation, and family
-	// revocation. When nil, refresh_token is disabled and omitted from discovery metadata.
-	Refresh *RefreshConfig
-	// Consents optionally enables remembered user consent so repeat authorization
-	// requests whose scopes are already covered by a valid, unexpired consent for
-	// the current client revision can skip re-prompting (and allow prompt=none to
-	// succeed). When nil, every authorization requires interactive consent.
-	Consents ConsentStore
-	// ConsentTTL controls how long newly approved consents are remembered when
-	// Consents is non-nil. Defaults to DefaultConsentTTL (30 days) when <= 0.
-	ConsentTTL time.Duration
-	// KeySet optionally supplies a dynamic crypto.Signer-backed signing and
-	// verification key set for zero-restart key rotation (KMS/HSM compatible).
-	KeySet KeySet
-	// ClaimsSource optionally supplies custom claims for ID Tokens and UserInfo.
-	// All 19 OIDC/OAuth2 protocol-reserved claims are automatically stripped.
-	ClaimsSource   ClaimsSource
+	Store          Store
 	ClientRegistry ClientRegistry
-	// Device optionally enables the RFC 8628 Device Authorization Grant.
-	// When nil, device endpoints and grant_type are disabled and omitted from
-	// discovery metadata.
-	Device *DeviceConfig
-	// Exchange optionally enables the RFC 8693 OAuth 2.0 Token Exchange grant.
-	// When nil, token exchange is disabled and omitted from discovery metadata.
-	Exchange *ExchangeConfig
-	// PAR optionally enables RFC 9126 Pushed Authorization Requests.
-	// When nil, the /par endpoint is disabled and omitted from discovery metadata.
-	PAR *PARConfig
-	// DPoP enables proof validation and replay checks at the Fosite token
-	// endpoint only. Tokens remain Bearer and are not bound to a DPoP key.
-	DPoP *DPoPConfig
-	// JAR optionally enables RFC 9101 JWT-Secured Authorization Requests.
-	// When nil, signed request objects are rejected and omitted from discovery.
-	JAR *JARConfig
+	Browser        Browser
+	Tokens         Tokens
+	Extensions     Extensions
+	Claims         ClaimsSource
+	KeySet         KeySet
 }
+    Dependencies groups host services shared by the protocol adapters. Zero
+    optional fields disable the corresponding capability.
 
 func (h Dependencies) AllowMachine(ctx context.Context, id ServiceIdentity) error
     AllowMachine checks whether a client_credentials request is permitted.
@@ -527,32 +528,27 @@ func (h Dependencies) AuthorizeExchange(ctx context.Context, req TokenExchangeRe
 func (h Dependencies) Bound(ctx context.Context, ref string, a Access) error
 
 func (h Dependencies) BoundRefresh(ctx context.Context, ref string, a Access, offline bool) error
-    BoundRefresh checks authorization for a refresh token or its derived
-    access token. Online tokens always verify both host session liveness
-    and policy. Offline tokens skip the browser session liveness check only
-    when Dependencies.Refresh.OfflineSurvivesLogout is explicitly enabled,
+    BoundRefresh checks authorization for a refresh token or its derived access
+    token. Online tokens always verify both host session liveness and policy.
+    Offline tokens skip the browser session liveness check only when
+    Dependencies.Tokens.Refresh.OfflineSurvivesLogout is explicitly enabled,
     while still enforcing policy, subject/client revisions, and grant/family
     revocations.
 
 func (h Dependencies) ConsentDuration() time.Duration
     ConsentDuration returns the effective TTL for newly remembered consents.
 
-func (h Dependencies) CustomClaims(ctx context.Context, req ClaimsRequest) (map[string]any, error)
-    CustomClaims resolves optional custom claims via Dependencies.ClaimsSource
-    with defensive scope copying and the 19-field protocol-reserved claim guard.
-
 func (h Dependencies) NotifyGrantIssued(ctx context.Context, grantRef string, a Access)
     NotifyGrantIssued invokes GrantIssued if configured, isolating any panic so
     an external observer failure cannot abort an already-committed grant flow.
 
+func (h Dependencies) ResolveClaims(ctx context.Context, req ClaimsRequest) (map[string]any, error)
+    ResolveClaims resolves optional custom claims via Dependencies.Claims with
+    defensive scope copying and the 19-field protocol-reserved claim guard.
+
 func (h Dependencies) ResolveClient(ctx context.Context, id string) (Client, bool, error)
     ResolveClient validates registry output before it reaches either protocol
     engine.
-
-func (h Dependencies) UserClaims(ctx context.Context, subject, clientID string, grantedScopes []string) (Profile, error)
-    UserClaims resolves optional identity claims strictly filtered by
-    grantedScopes. Only "profile" releases Name, and only "email" releases Email
-    and EmailVerified.
 
 func (h Dependencies) VerifyClient(ctx context.Context, id, secret string) error
 
@@ -611,16 +607,26 @@ type EndSession func(ctx context.Context, sessionRef string) error
     EndSession terminates the exact host session identified by sessionRef.
     Implementations must be idempotent and never revoke other sessions.
 
-type EndpointMiddleware struct {
-	Authorize, Token, UserInfo, Discovery, JWKS Middleware
-}
-    EndpointMiddleware applies standard HTTP middleware to selected Provider
-    methods. Nil fields leave those methods unchanged. Use Wrap for all routes,
-    including login, approval and callbacks.
+type Endpoint string
+    Endpoint identifies an operation independently of its URL and HTTP method.
 
-func (m EndpointMiddleware) Decorate(next Provider) Provider
-    Decorate is a Decorator. Each configured middleware runs its constructor
-    once at assembly. A nil handler result makes route assembly fail.
+const (
+	EndpointAuthorize   Endpoint = "authorize"
+	EndpointToken       Endpoint = "token"
+	EndpointDiscovery   Endpoint = "discovery"
+	EndpointJWKS        Endpoint = "jwks"
+	EndpointUserInfo    Endpoint = "userinfo"
+	EndpointIntrospect  Endpoint = "introspect"
+	EndpointRevoke      Endpoint = "revoke"
+	EndpointDevice      Endpoint = "device_authorization"
+	EndpointPAR         Endpoint = "par"
+	EndpointLogout      Endpoint = "logout"
+	EndpointInteraction Endpoint = "interaction"
+	EndpointCallback    Endpoint = "authorization_callback"
+)
+type EndpointMiddleware func(Endpoint, http.Handler) http.Handler
+    EndpointMiddleware is applied once at assembly per enabled endpoint. Return
+    next unchanged for other operations. The first middleware is outermost.
 
 type Event struct {
 	ID, Issuer, Kind, Reference string
@@ -656,6 +662,16 @@ type ExchangeIssue struct {
 	TTL            time.Duration
 }
     ExchangeIssue is the authorized target of a token exchange.
+
+type Extensions struct {
+	Device   *DeviceConfig
+	Exchange *ExchangeConfig
+	PAR      *PARConfig
+	JAR      *JARConfig
+	// DPoP checks token endpoint proofs only. Tokens remain Bearer.
+	DPoP *DPoPConfig
+}
+    Extensions contains the optional Fosite protocol extensions.
 
 type FamilyID string
 
@@ -860,7 +876,8 @@ func (l Ledger) ConsumeDPoP(c context.Context, in DPoPVerifyInput) (DPoPProof, e
 
 func (l Ledger) DeliverEvents(c context.Context, limit int, deliver Deliver) (int, error)
     DeliverEvents drains up to limit persisted outbox events in FIFO order using
-    l.Issuer. Prefer DrainEvents when passing the issuer explicitly.
+    l.Issuer for legacy events without an issuer. Never relabel another issuer's
+    event.
 
 func (l Ledger) DeliverLogoutJobs(c context.Context, limit int, notify NotifyLogout) (LogoutDeliveryReport, error)
     DeliverLogoutJobs attempts to deliver up to limit queued back-channel logout
@@ -875,11 +892,6 @@ func (l Ledger) Deny(c context.Context, id, ref, proof, redirect, state string) 
 func (l Ledger) DenyDevice(c context.Context, userCode string) (bool, error)
     DenyDevice atomically denies a pending device authorization request and
     consumes the user_code.
-
-func (l Ledger) DrainEvents(c context.Context, issuer string, limit int, deliver Deliver) (int, error)
-    DrainEvents delivers persisted outbox events in FIFO order per namespace
-    using a lease-protected queue. Supply the issuer bound to this store.
-    Delivery is at least once; consumers must deduplicate by Event.ID.
 
 func (l Ledger) InspectAccessToken(c context.Context, k string) (AccessToken, error)
     InspectAccessToken resolves a live token without decoding protocol data.
@@ -955,15 +967,10 @@ func (l Ledger) Reclaim(c context.Context, kind, id string, after time.Time) err
     preserving exact replay/revocation protection in sharded digest buckets.
     Upgrade every reader before starting compaction.
 
-func (l Ledger) RetryEndSession(c context.Context, ref string, end func(context.Context, string) error) error
-    RetryEndSession retries terminating the exact pending sessionRef without
+func (l Ledger) RetryLogout(c context.Context, ref string, end EndSession) error
+    RetryLogout retries terminating the exact pending sessionRef without
     affecting any newly created session. If End fails again, the revocation
     barrier and pending marker remain intact.
-
-func (l Ledger) RetryLogout(c context.Context, ref string, end EndSession) error
-    RetryLogout completes one pending host session termination for ref,
-    preserving the revocation barrier f/<ref>. It is a no-op if the session is
-    no longer pending.
 
 func (l Ledger) RetryLogouts(c context.Context, limit int, end EndSession) (int, error)
     RetryLogouts discovers and retries pending session ends after a restart.
@@ -1064,19 +1071,6 @@ type Middleware func(http.Handler) http.Handler
 type NotifyLogout func(context.Context, LogoutJob) error
     NotifyLogout delivers one back-channel logout notification to an RP.
 
-type OAuth2Provider interface {
-	Authorize(http.ResponseWriter, *http.Request)
-	Token(http.ResponseWriter, *http.Request)
-}
-    OAuth2Provider handles authorization and token exchange.
-
-type OIDCProvider interface {
-	Discovery(http.ResponseWriter, *http.Request)
-	JWKS(http.ResponseWriter, *http.Request)
-	UserInfo(http.ResponseWriter, *http.Request)
-}
-    OIDCProvider exposes issuer metadata, public keys and UserInfo.
-
 type PARConfig struct {
 	// TTL is the short lifetime of a pushed authorization request_uri
 	// (default 60s, capped at 10m).
@@ -1118,9 +1112,6 @@ type Profile struct {
     scopes. Protocol-reserved claims (such as sub) are always controlled by the
     provider.
 
-type ProfileFunc func(context.Context, string) (string, error)
-    ProfileFunc returns the name permitted by the profile scope.
-
 type Prompt struct {
 	Kind                        PromptKind
 	ID, CSRF, ClientID, Subject string
@@ -1137,13 +1128,6 @@ const (
 	PromptReauthenticate PromptKind = "reauthenticate"
 	PromptConsent        PromptKind = "consent"
 )
-type Provider interface {
-	OAuth2Provider
-	OIDCProvider
-}
-    Provider combines protocol operations. Routing remains an http.Handler
-    concern.
-
 type PublicKey struct {
 	ID        string
 	Algorithm string
@@ -1162,6 +1146,10 @@ func (k PublicKey) Validate() error
 type ReadProfile func(ctx context.Context, subject, clientID string, grantedScopes []string) (Profile, error)
     ReadProfile returns optional identity claims for the subject, client,
     and granted scopes.
+
+func (read ReadProfile) Claims(ctx context.Context, r ClaimsRequest) (map[string]any, error)
+    Claims adapts a profile lookup to a source for the UserInfo endpoint.
+    Skip the lookup when the client cannot receive either profile or email.
 
 type Reader interface {
 	Get(context.Context, string) ([]byte, error)
@@ -1220,6 +1208,9 @@ func (rc RememberedConsent) Covers(requested []string, now time.Time) bool
     Covers reports whether rc is unexpired at now and covers every requested
     scope.
 
+type ResourceAuth func(ctx context.Context, id, secret string) (string, error)
+    ResourceAuth authenticates a resource server and returns its audience.
+
 type RotatingKeySet struct {
 	// Has unexported fields.
 }
@@ -1262,22 +1253,6 @@ type Rotation struct {
 }
     Rotation selects an effective scope subset. Nil inherits the family grant.
 
-type Routes struct{ Authorize, Token, UserInfo, Discovery, JWKS string }
-    Routes names exact endpoint paths relative to the mounted handler. Discovery
-    and JWKS default to the standard discovery path and /jwks.
-
-func (r Routes) Bind(h http.Handler) (Provider, error)
-    Bind adapts a native HTTP router. Methods require their configured request
-    path.
-
-func (r Routes) Decorate(h http.Handler, ds ...Decorator) (http.Handler, error)
-    Decorate preserves the original HTTP router for all non-protocol routes.
-
-func (r Routes) Handler(p Provider, fallback http.Handler, ds ...Decorator) (http.Handler, error)
-    Handler dispatches to the outermost methods, including for a custom
-    composition. A nil fallback returns 404. Engines use their original login
-    and callback router.
-
 type ServiceIdentity struct {
 	ClientID, Audience string
 	Scopes             []string
@@ -1292,17 +1267,7 @@ type ServiceIssue struct {
 	TTL            time.Duration
 }
 
-type SessionEnder interface {
-	End(http.ResponseWriter, *http.Request, string) error
-}
-
 type SessionRef string
-
-type SessionSource interface {
-	Current
-	SessionStatus
-	SessionEnder
-}
 
 type SessionStatus interface {
 	Active(context.Context, string, string) (bool, error)
@@ -1403,6 +1368,14 @@ type TokenExchangeRequest struct {
     TokenExchangeRequest describes a verified RFC 8693 token exchange request
     passed to the host AllowExchange policy hook.
 
+type Tokens struct {
+	AllowService AllowService
+	// ResourceAuth enables introspection and revocation together.
+	ResourceAuth ResourceAuth
+	Refresh      *RefreshConfig
+}
+    Tokens enables service accounts, resource endpoints and refresh rotation.
+
 type Tx interface {
 	Reader
 	Set(context.Context, string, []byte) error
@@ -1419,6 +1392,40 @@ func FormUI(path string, render func(http.ResponseWriter, *http.Request, Prompt)
     deny or approve. Approval uses repeated scope fields and optional
     remember=yes and offline=yes checkboxes. Only the separate offline checkbox
     adds offline_access. For a custom form protocol, implement UI directly.
+
+type WorkReport struct {
+	Sessions      int
+	Notifications LogoutDeliveryReport
+	Events        int
+	Removed       int
+}
+
+type Worker struct {
+	// Has unexported fields.
+}
+    Worker runs maintenance for a single tenant. Construction starts no
+    goroutines.
+
+func (w *Worker) Run(ctx context.Context) error
+    Run performs a pass immediately, then waits Interval after each pass.
+    It never overlaps its own passes and returns the cancellation cause on
+    shutdown.
+
+func (w *Worker) RunOnce(ctx context.Context) (WorkReport, error)
+    RunOnce attempts every enabled queue once. Independent queues still make
+    progress after a failure. Counts include only acknowledged work.
+
+type WorkerConfig struct {
+	Interval     time.Duration // default one minute
+	BatchSize    int           // per queue, default 100, maximum 1000
+	EndSession   EndSession
+	NotifyLogout NotifyLogout
+	Deliver      Deliver
+	// OnError handles failed passes in Run. If nil, Run returns the error.
+	OnError func(error)
+}
+    WorkerConfig enables each delivery queue by supplying its callback. Cleanup
+    always runs. Callbacks must be idempotent and honor cancellation.
 
 
 === ./resource ===
@@ -1556,9 +1563,8 @@ func (f ValidatorFunc) Validate(ctx context.Context, token string) (Principal, e
 === ./providertest ===
 package providertest // import "github.com/apus-run/authxly/providertest"
 
-Package providertest provides a reusable, zero-dependency protocol contract
-and security regression suite for any authxly.Provider or OAuth 2.0 / OIDC
-http.Handler implementation.
+Package providertest provides a reusable, zero-dependency protocol contract and
+security regression suite for any OAuth 2.0 / OIDC http.Handler implementation.
 
 FUNCTIONS
 
@@ -1567,11 +1573,6 @@ func GeneratePKCE() (verifier, challenge string)
 
 func Run(t *testing.T, h Harness)
     Run executes the cross-engine OAuth 2.0 / OIDC contract and security suite.
-
-func RunProviderContract(t *testing.T, p ax.Provider, routes ax.Routes)
-    RunProviderContract verifies that a custom authxly.Provider works cleanly
-    with Routes.Handler and Decorator composition without bypassing outer
-    layers.
 
 
 TYPES

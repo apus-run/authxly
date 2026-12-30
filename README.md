@@ -2,13 +2,13 @@
 
 Authxly 是可嵌入 Go 应用的 OAuth 2.0、OpenID Connect 和 SSO 协议库。宿主提供账号、会话、授权策略和页面。根模块只使用 Go 标准库，协议引擎和持久存储按需引入。
 
-> **v0.3.0 是破坏性升级。** 请同步升级根模块和所用子模块。v0.2.0 宿主按[交互迁移表](tasks/spec-authxly-api-migration.md#第三阶段必改项)更新页面和策略。v0.1.x 宿主还须[切换存储分区并重新授权](docs/SPEC.md#62-第一阶段迁移边界)。
+> **v0.4.0 开发分支，尚未发布。** 当前示例通过 `go.work` 组合本地模块。生产安装请使用 [v0.3.0 的说明和示例](https://github.com/apus-run/authxly/tree/v0.3.0)。开发版有破坏性接口变更，见[第四阶段迁移表](tasks/spec-authxly-api-migration.md#第四阶段必改项)。
 
 Fosite 和 ZITADEL 账本适配器共用 [Interactions](interaction.go) 和[同一套宿主页](examples/hostui.go)。策略先裁剪可选范围，用户再选择批准范围。记忆同意和离线授权均需显式选择。
 
 ## 安装与能力范围
 
-在已有 Go 模块中选择需要的包。根模块要求 Go 1.25.0，子模块的最低版本见[模块清单](docs/RELEASE_CANDIDATE.md#3-模块与依赖)。
+下方命令安装正式版 v0.3.0。表格和后续示例对应本分支。根模块要求 Go 1.25.0，子模块的最低版本见[模块清单](docs/RELEASE_CANDIDATE.md#3-模块与依赖)。
 
 ```sh
 # 保护业务 API，或只使用协议核心
@@ -28,7 +28,7 @@ go get github.com/apus-run/authxly/contrib/oidcclient@v0.3.0
 | 用户授权、SSO 或混合授权 | [`fosite.New`](examples/mount.go) 装配提供方，登录、同意和退出页面见[宿主示例](examples/hostui.go) |
 | 复用已有 ZITADEL OP | [`zitadel.New`](contrib/zitadel/provider.go) 保留原生路由。接入 Authxly 授权状态时，按[装配顺序](docs/SPEC.md#22-zitadel)接入存储和浏览器绑定 |
 
-迁移时按[旧入口替换表](tasks/spec-authxly-api-migration.md#6-旧入口替换表)更新客户端登记和存储实现。请勿混用不同次版本的模块。设备批准使用 `(*fosite.Provider).ApproveDevice`。
+迁移时按[旧入口替换表](tasks/spec-authxly-api-migration.md#6-旧入口替换表)更新客户端登记和存储实现。请勿混用不同次版本的模块。设备批准通过 `fosite.NewDevices` 单独装配。
 
 启用退出时，登录查询故障返回 503，原确认仍可使用。若 `EndSession` 失败，改由宿主[重试结束会话](docs/SPEC.md#9-撤权与退出)。
 
@@ -36,7 +36,7 @@ go get github.com/apus-run/authxly/contrib/oidcclient@v0.3.0
 
 ## 接入登录与同意页面
 
-两个提供方都可以使用 `deps.UI = ax.FormUI("/interaction", render)`。宿主[渲染登录和同意页面](examples/hostui.go)，库处理浏览器绑定、表单提交和跳转。使用自己的表单协议时，按[自定义交互说明](docs/SPEC.md#42-浏览器授权)直接调用 `Interactions`。
+两个提供方都可以使用 `deps.Browser.UI = ax.FormUI("/interaction", render)`。宿主[渲染登录和同意页面](examples/hostui.go)，库处理浏览器绑定、表单提交和跳转。使用自己的表单协议时，按[自定义交互说明](docs/SPEC.md#42-浏览器授权)直接调用 `Interactions`。
 
 ## 运行机器授权示例
 
@@ -46,28 +46,42 @@ go get github.com/apus-run/authxly/contrib/oidcclient@v0.3.0
 (cd examples && go test -mod=readonly -count=1 -run '^Example_service$' -v .)
 ```
 
-[完整示例](examples/service_test.go)用临时凭据发起一次 HTTP Basic 请求，断言返回 `200 no-store`。实际接入时换成持久化 `Store`、自己的机密客户端和 `AllowService` 策略。无需登录页面、回调地址或签名密钥。只有配置 `ResourceAuth` 才同时提供内省和撤销。
+[完整示例](examples/service_test.go)用临时凭据发起一次 HTTP Basic 请求，断言返回 `200 no-store`。实际接入时换成持久化 `Store`、自己的机密客户端和 `ServiceConfig.Allow` 策略。无需登录页面、回调地址或签名密钥。只有配置 `ResourceAuth` 才同时提供内省和撤销。
 
-## 包装已有提供方
+## 装配 HTTP、管理和后台任务
 
-以下片段假设 `op` 是 `fosite.New` 返回的实例，`ax` 是根包别名，`limit` 与 `accessLog` 是已有的 HTTP 中间件。外层记录访问统计，只有令牌端点执行限流。
+两个引擎都返回标准 `http.Handler`。下例使用 Fosite 和本地客户端目录。假设 `store` 已按租户和引擎隔离，`cfg` 配置了 issuer、受众和密钥，`browser` 提供了登录、会话查询、策略和页面。`limit` 是现有的 HTTP 中间件。
 
 ```go
-mw := ax.EndpointMiddleware{Token: limit}
-h, err := op.Decorate(mw.Decorate)
+admin, err := ax.NewAdmin(cfg.Issuer, store)
 if err != nil {
     return err
 }
-mux.Handle("/", ax.Wrap(h, accessLog))
+deps := ax.Dependencies{
+    Store: store, ClientRegistry: admin.Clients(), Browser: browser,
+}
+h, err := fosite.New(cfg, deps, func(ep ax.Endpoint, next http.Handler) http.Handler {
+    if ep == ax.EndpointToken || ep == ax.EndpointIntrospect {
+        return limit(next)
+    }
+    return next
+})
+if err != nil {
+    return err
+}
+mux.Handle("/", h)
 ```
 
-仅处理整个入口时直接使用 `ax.Wrap`。需要覆盖单个协议方法时参见[装饰器示例](examples/decorate.go)。不要记录凭据、查询串或表单。
+中间件只在端点启用时装配。示例中的内省还需配置 `deps.Tokens.ResourceAuth`。整个入口可直接用 `ax.Wrap`，见[组合示例](examples/composition.go)。避免记录凭据、查询串和表单。
+
+管理员调用 `admin.RevokeSession(ctx, ref)` 时，库先阻断会话并登记待办。用同一实例的 `admin.Worker(ax.WorkerConfig{EndSession: browser.EndSession})` 构造任务。已有调度器可调用 `RunOnce(ctx)`，否则由宿主启动 `Run(ctx)`。构造时不会启动 goroutine。详见[管理与任务示例](usage_test.go)及[重试约定](docs/SPEC.md#10-事件与恢复)。
 
 ## 验证与参考
 
 ```sh
 ./verify.sh --root-only
 ./verify.sh --workspace
+python3 scripts/check_consumer.py --preview
 ```
 
 - [协议规格](docs/SPEC.md)说明路由、交互、存储和恢复契约。[轻量接入决策](tasks/spec-authxly-kiss.md)记录参考项目与取舍。
