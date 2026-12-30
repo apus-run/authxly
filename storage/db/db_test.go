@@ -8,12 +8,13 @@ import (
 	"time"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/storebench"
 	"github.com/apus-run/authxly/storetest"
 	galadb "github.com/apus-run/gala/components/db"
 	"gorm.io/driver/sqlite"
 )
 
-func openSQLiteStore(t *testing.T, path string, opts ...Option) (*Store, galadb.Provider) {
+func openSQLiteStore(t testing.TB, path string, opts ...Option) (*Store, galadb.Provider) {
 	t.Helper()
 	p, err := galadb.NewDB(sqlite.Open(path))
 	if err != nil {
@@ -110,4 +111,9 @@ func TestSQLiteUpdateRespectsContextCancel(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func BenchmarkStore(b *testing.B) {
+	s, _ := openSQLiteStore(b, filepath.Join(b.TempDir(), "bench.sqlite")+"?_journal_mode=WAL&_busy_timeout=5000")
+	storebench.Run(b, s)
 }

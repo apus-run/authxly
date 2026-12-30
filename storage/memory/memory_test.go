@@ -7,6 +7,7 @@ import (
 	"time"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/storebench"
 	"github.com/apus-run/authxly/storetest"
 )
 
@@ -57,4 +58,8 @@ func TestReadSnapshotDoesNotBlockOnOpenWriteTx(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+func BenchmarkStore(b *testing.B) {
+	storebench.Run(b, New())
 }

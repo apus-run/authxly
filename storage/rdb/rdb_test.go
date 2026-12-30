@@ -11,11 +11,12 @@ import (
 
 	"github.com/alicebob/miniredis/v2"
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/storebench"
 	"github.com/apus-run/authxly/storetest"
 	galardb "github.com/apus-run/gala/components/rdb"
 )
 
-func openMiniRedisStore(t *testing.T, opts ...Option) (*Store, *miniredis.Miniredis) {
+func openMiniRedisStore(t testing.TB, opts ...Option) (*Store, *miniredis.Miniredis) {
 	t.Helper()
 	mr := miniredis.RunT(t)
 	p, err := galardb.New(&galardb.Options{Addr: mr.Addr()})
@@ -163,4 +164,9 @@ func TestLostCommitReply(t *testing.T) {
 	if got, err := ax.Get(t.Context(), s, "key"); err != nil || string(got) != "committed" {
 		t.Fatal("write was not committed", err)
 	}
+}
+
+func BenchmarkStore(b *testing.B) {
+	s, _ := openMiniRedisStore(b)
+	storebench.Run(b, s)
 }

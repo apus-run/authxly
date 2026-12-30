@@ -2,6 +2,7 @@ package fosite
 
 import (
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/storebench"
 	"github.com/apus-run/authxly/storetest"
 
 	"context"
@@ -31,7 +32,7 @@ func pgStore(db *sql.DB) *dbstore.Store {
 	must(e)
 	return dbstore.New(p)
 }
-func setup(t *testing.T) *sql.DB {
+func setup(t testing.TB) *sql.DB {
 	if os.Getenv("AX_TEST") != "temporary" {
 		t.Skip("run ./run.sh for isolated PostgreSQL tests")
 	}
@@ -102,4 +103,9 @@ func verifyReplica(t *testing.T, primary *sql.DB, token string, expected bool) {
 }
 func TestPostgresStore(t *testing.T) {
 	storetest.Run(t, pgStore(setup(t)))
+}
+
+func BenchmarkStore(b *testing.B) {
+	s := pgStore(setup(b))
+	storebench.Run(b, s)
 }
