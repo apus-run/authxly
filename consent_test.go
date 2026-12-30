@@ -50,7 +50,7 @@ func TestLedgerConsentStoreLifecycleAndInvalidation(t *testing.T) {
 	cs := l.ConsentStore()
 
 	// Register a managed client view.
-	client, err := l.SaveClient(ctx, ax.ClientView{
+	client, err := l.SaveClient(ctx, ax.ClientView{GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode},
 		ID:           "web",
 		Enabled:      true,
 		RedirectURIs: []string{"https://rp.example.org/callback"},
@@ -184,13 +184,14 @@ func TestApproveSilentAndFromLogin(t *testing.T) {
 		Issuer: "https://id.example.org",
 		Now:    func() time.Time { return now },
 	}
-	if _, err := l.SaveClient(ctx, ax.ClientView{
+	web, err := l.SaveClient(ctx, ax.ClientView{GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode},
 		ID:           "web",
 		Enabled:      true,
 		RedirectURIs: []string{"https://rp.example.org/callback"},
 		Scopes:       []string{"openid", "profile"},
 		Audiences:    []string{"api"},
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("SaveClient: %v", err)
 	}
 
@@ -212,7 +213,7 @@ func TestApproveSilentAndFromLogin(t *testing.T) {
 	}
 
 	// ApproveSilentFromLogin consumes the login interaction atomically and prevents replay.
-	if err := l.BeginLogin(ctx, "login-1", "browser-1", "web", "client_id=web", false, nil, now); err != nil {
+	if err := l.BeginLogin(ctx, "login-1", "browser-1", web, "client_id=web", false, nil, now); err != nil {
 		t.Fatalf("BeginLogin: %v", err)
 	}
 	// Wrong browser must fail without consuming login interaction.

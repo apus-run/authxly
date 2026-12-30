@@ -85,27 +85,17 @@ type DeviceState struct {
 
 // DevicePollResult is the outcome of one atomic Ledger.PollDevice call.
 type DevicePollResult struct {
-	Status     DeviceStatus
-	GrantRef   string
-	SessionRef string
-	Subject    string
-	Payload    []byte
-	Interval   time.Duration
+	Status   DeviceStatus
+	Grant    Grant
+	Interval time.Duration
 }
 
 type deviceRecord struct {
-	ClientID   string
-	Audience   string
-	Scopes     []string
-	UserCode   string
-	Status     DeviceStatus
-	Binding    binding
-	Subject    string
-	SessionRef string
-	Payload    []byte
-	Interval   time.Duration
-	LastPoll   time.Time
-	Expires    time.Time
+	UserCode          string
+	Status            DeviceStatus
+	Binding           binding
+	Interval          time.Duration
+	LastPoll, Expires time.Time
 }
 
 type deviceUserIndex struct {
@@ -162,43 +152,20 @@ func NormalizeUserCode(raw string) string {
 
 // BeginDevice atomically persists a pending RFC 8628 device authorization
 // request indexed by both deviceHash and normalized userCode.
-func (l Ledger) BeginDevice(c context.Context, deviceHash, userCode, clientID, audience string, scopes []string, ttl, interval time.Duration) error {
+func (l Ledger) BeginDevice(c context.Context, deviceHash, userCode string, client Client, audience string, scopes []string, ttl, interval time.Duration) error {
 	norm := NormalizeUserCode(userCode)
-	if deviceHash == "" || norm == "" || clientID == "" || audience == "" || len(scopes) == 0 || ttl <= 0 || interval <= 0 {
+	if deviceHash == "" || norm == "" || audience == "" || len(scopes) == 0 || ttl <= 0 || interval <= 0 {
 		return ErrDenied
 	}
-	seen := make(map[string]bool, len(scopes))
-	cloned := make([]string, 0, len(scopes))
-	for _, sc := range scopes {
-		if !validScope(sc) || seen[sc] {
+	return l.updateClient(c, client, GrantTypeDeviceCode, func(t Tx, v Client) error {
+		if !slices.Contains(v.Audiences, audience) || !scopeSubset(scopes, v.Scopes) {
 			return ErrDenied
 		}
-		seen[sc] = true
-		cloned = append(cloned, sc)
-	}
-	return Update(c, l.Store, func(t Tx) error {
 		now := l.now()
-		var v ClientView
-		found, e := load(c, t.Get, "client/"+clientID, &v)
-		if e != nil {
-			return e
-		}
-		if found {
-			if !v.Enabled || !slices.Contains(v.Audiences, audience) {
-				return ErrDenied
-			}
-			for _, sc := range cloned {
-				if !slices.Contains(v.Scopes, sc) {
-					return ErrDenied
-				}
-			}
-		}
+		var e error
 		exp := now.Add(ttl)
 		rec := deviceRecord{
-			ClientID: clientID,
-			Binding:  binding{ClientRevision: v.Revision},
-			Audience: audience,
-			Scopes:   cloned,
+			Binding:  binding{External: l.external(), Grant: Grant{ClientRevision: v.Revision, Issuer: l.Issuer, ClientID: ClientID(v.ID), Audience: audience, Scopes: scopes, GrantType: GrantTypeDeviceCode}},
 			UserCode: norm,
 			Status:   DevicePending,
 			Interval: interval,
@@ -227,6 +194,7 @@ func (l Ledger) LookupDeviceByUserCode(c context.Context, userCode string) (Devi
 	if norm == "" {
 		return DeviceState{}, false, nil
 	}
+	var bindingSnapshot Grant
 	var out DeviceState
 	var found bool
 	err := view(c, l.Store, func(get func(context.Context, string) ([]byte, error)) error {
@@ -241,10 +209,14 @@ func (l Ledger) LookupDeviceByUserCode(c context.Context, userCode string) (Devi
 		if e != nil || !ok || rec.Status != DevicePending || !now.Before(rec.Expires) {
 			return e
 		}
+		if ok, err := l.registered(c, get, rec.Binding); !ok {
+			return err
+		}
+		bindingSnapshot = rec.Binding.Grant
 		out = DeviceState{
-			ClientID:  rec.ClientID,
-			Audience:  rec.Audience,
-			Scopes:    slices.Clone(rec.Scopes),
+			ClientID:  string(rec.Binding.ClientID),
+			Audience:  rec.Binding.Audience,
+			Scopes:    slices.Clone(rec.Binding.Scopes),
 			ExpiresAt: rec.Expires,
 			Status:    rec.Status,
 		}
@@ -254,15 +226,25 @@ func (l Ledger) LookupDeviceByUserCode(c context.Context, userCode string) (Devi
 	if err != nil {
 		return DeviceState{}, false, err
 	}
+	if found {
+		if ok, err := l.externalGrantCurrent(c, bindingSnapshot); !ok {
+			return DeviceState{}, false, err
+		}
+	}
 	return out, found, nil
 }
 
 // ApproveDevice atomically approves a pending device authorization request on
 // behalf of an authenticated host user and consumes the user_code.
-func (l Ledger) ApproveDevice(c context.Context, userCode, subject, sessionRef string, payload []byte) (bool, error) {
+func (l Ledger) ApproveDevice(c context.Context, userCode, subject, sessionRef string) (bool, error) {
 	norm := NormalizeUserCode(userCode)
-	if norm == "" || subject == "" || sessionRef == "" || len(payload) == 0 {
+	if norm == "" || subject == "" || sessionRef == "" {
 		return false, ErrDenied
+	}
+	if l.external() {
+		if _, ok, err := l.LookupDeviceByUserCode(c, userCode); err != nil || !ok {
+			return false, err
+		}
 	}
 	approved := false
 	err := Update(c, l.Store, func(t Tx) error {
@@ -290,31 +272,23 @@ func (l Ledger) ApproveDevice(c context.Context, userCode, subject, sessionRef s
 			}
 			return ErrDenied
 		}
-		var v ClientView
-		foundView, e := load(c, t.Get, "client/"+rec.ClientID, &v)
-		if e != nil {
-			return e
-		}
-		if (foundView && !v.Enabled) || v.Revision != rec.Binding.ClientRevision {
+		if ok, err := l.registered(c, t.Get, rec.Binding); err != nil {
+			return err
+		} else if !ok {
 			return ErrDenied
 		}
 		rec.Status = DeviceApproved
-		rec.Subject = subject
-		rec.SessionRef = sessionRef
-		rec.Payload = slices.Clone(payload)
-		rec.Binding = binding{
-			Subject:         subject,
-			Client:          rec.ClientID,
-			SubjectRevision: sub.Revision,
-			ClientRevision:  v.Revision,
-		}
+		rec.Binding.Subject = SubjectID(subject)
+		rec.Binding.SessionRef = SessionRef(sessionRef)
+		rec.Binding.SubjectRevision = sub.Revision
+		rec.Binding.ID = GrantID(idx.DeviceHash)
 		if e = put(c, t, "dc/"+idx.DeviceHash, rec); e != nil {
 			return e
 		}
 		if e = t.Delete(c, "du/"+norm); e != nil {
 			return e
 		}
-		if e = recordSessionParticipant(c, t, sessionRef, subject, rec.ClientID); e != nil {
+		if e = recordSessionParticipant(c, t, sessionRef, subject, string(rec.Binding.ClientID)); e != nil {
 			return e
 		}
 		if e = l.emit(c, t, EventDeviceApproved, idx.DeviceHash, now); e != nil {
@@ -371,9 +345,9 @@ func (l Ledger) PollDevice(c context.Context, deviceHash, clientID, accessHash s
 }
 
 // PollDeviceChecked checks a live device code owned by clientID before polling.
-// The callback runs outside the transaction. Only DeviceApproved has a session,
-// subject and payload. A failed check never consumes the approval.
-func (l Ledger) PollDeviceChecked(c context.Context, deviceHash, clientID, accessHash string, accessTTL time.Duration, check func(status DeviceStatus, sessionRef string, access Access, payload []byte) error) (DevicePollResult, error) {
+// Only approved requests have a session and subject. A failed check outside
+// the transaction does not consume the approval.
+func (l Ledger) PollDeviceChecked(c context.Context, deviceHash, clientID, accessHash string, accessTTL time.Duration, check func(DeviceStatus, Grant) error) (DevicePollResult, error) {
 	if check == nil {
 		return DevicePollResult{}, ErrDenied
 	}
@@ -389,19 +363,19 @@ func readDevice(c context.Context, get func(context.Context, string) ([]byte, er
 		return deviceRecord{}, nil, err
 	}
 	var rec deviceRecord
-	if err = json.Unmarshal(data, &rec); err != nil || rec.ClientID != clientID {
+	if err = json.Unmarshal(data, &rec); err != nil || string(rec.Binding.ClientID) != clientID {
 		return deviceRecord{}, nil, err
 	}
 	return rec, data, nil
 }
 
-func (l Ledger) pollDevice(c context.Context, deviceHash, clientID, accessHash string, accessTTL time.Duration, check func(DeviceStatus, string, Access, []byte) error) (DevicePollResult, error) {
+func (l Ledger) pollDevice(c context.Context, deviceHash, clientID, accessHash string, accessTTL time.Duration, check func(DeviceStatus, Grant) error) (DevicePollResult, error) {
 	if deviceHash == "" || clientID == "" || accessHash == "" || accessTTL <= 0 {
 		return DevicePollResult{}, ErrDenied
 	}
 	key := "dc/" + deviceHash
 	var checked []byte
-	if check != nil {
+	if check != nil || l.external() {
 		rec, data, err := readDevice(c, l.Store.Get, key, clientID)
 		if err != nil {
 			return DevicePollResult{}, err
@@ -409,9 +383,16 @@ func (l Ledger) pollDevice(c context.Context, deviceHash, clientID, accessHash s
 		if data == nil || !l.now().Before(rec.Expires) {
 			return DevicePollResult{Status: DeviceExpired}, nil
 		}
-		access := Access{Subject: rec.Subject, ClientID: clientID, Audience: rec.Audience, Scopes: rec.Scopes}
-		if err := check(rec.Status, rec.SessionRef, access, rec.Payload); err != nil {
-			return DevicePollResult{}, err
+		if ok, err := l.registered(c, l.Store.Get, rec.Binding); !ok {
+			return DevicePollResult{Status: DeviceAccessDenied}, err
+		}
+		if ok, err := l.externalGrantCurrent(c, rec.Binding.Grant); !ok {
+			return DevicePollResult{Status: DeviceAccessDenied}, err
+		}
+		if check != nil {
+			if err := check(rec.Status, rec.Binding.Grant); err != nil {
+				return DevicePollResult{}, err
+			}
 		}
 		checked = data
 	}
@@ -470,15 +451,15 @@ func (l Ledger) pollDevice(c context.Context, deviceHash, clientID, accessHash s
 			if e = t.Delete(c, key); e != nil {
 				return e
 			}
-			valid, e := rec.Binding.current(c, t.Get)
+			valid, e := l.bindingCurrent(c, t.Get, rec.Binding)
 			if e != nil {
 				return e
 			}
-			if !valid {
+			if !valid || rec.Binding.GrantType != GrantTypeDeviceCode || rec.Binding.ID != GrantID(deviceHash) || rec.Binding.SessionRef == "" {
 				out = DevicePollResult{Status: DeviceAccessDenied}
 				return nil
 			}
-			b, e := blocked(c, t.Get, rec.SessionRef)
+			b, e := blocked(c, t.Get, string(rec.Binding.SessionRef))
 			if e != nil {
 				return e
 			}
@@ -489,8 +470,7 @@ func (l Ledger) pollDevice(c context.Context, deviceHash, clientID, accessHash s
 			tokExp := now.Add(accessTTL)
 			if e = create(c, t, "g/"+deviceHash, grant{
 				Binding: rec.Binding,
-				Ref:     rec.SessionRef,
-				Payload: slices.Clone(rec.Payload),
+				Ref:     string(rec.Binding.SessionRef),
 				Expires: tokExp,
 				Used:    true,
 			}); e != nil {
@@ -499,7 +479,7 @@ func (l Ledger) pollDevice(c context.Context, deviceHash, clientID, accessHash s
 			if e = enqueue(c, t, "g", deviceHash, tokExp.Add(time.Second)); e != nil {
 				return e
 			}
-			if e = create(c, t, "t/"+accessHash, token{Code: deviceHash, Expires: tokExp}); e != nil {
+			if e = create(c, t, "t/"+accessHash, token{Code: deviceHash, Scopes: rec.Binding.Scopes, Audience: rec.Binding.Audience, Expires: tokExp}); e != nil {
 				return e
 			}
 			if e = enqueue(c, t, "t", accessHash, tokExp.Add(time.Second)); e != nil {
@@ -508,14 +488,7 @@ func (l Ledger) pollDevice(c context.Context, deviceHash, clientID, accessHash s
 			if e = l.emit(c, t, EventCodeExchanged, accessHash, now); e != nil {
 				return e
 			}
-			out = DevicePollResult{
-				Status:     DeviceApproved,
-				GrantRef:   deviceHash,
-				SessionRef: rec.SessionRef,
-				Subject:    rec.Subject,
-				Payload:    slices.Clone(rec.Payload),
-				Interval:   rec.Interval,
-			}
+			out = DevicePollResult{Status: DeviceApproved, Grant: rec.Binding.Grant, Interval: rec.Interval}
 			return nil
 		default:
 			out = DevicePollResult{Status: DeviceExpired}

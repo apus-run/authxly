@@ -78,14 +78,8 @@ type Dependencies struct {
 	KeySet KeySet
 	// ClaimsSource optionally supplies custom claims for ID Tokens and UserInfo.
 	// All 19 OIDC/OAuth2 protocol-reserved claims are automatically stripped.
-	ClaimsSource ClaimsSource
-	// LookupClient optionally resolves dynamic ClientView metadata per request
-	// without exposing secrets. Ledger.LookupClient satisfies this signature.
-	LookupClient LookupClient
-	// AuthenticateClient optionally verifies confidential client secrets
-	// independently of ClientView metadata. Ledger.VerifyClientSecret satisfies
-	// this signature.
-	AuthenticateClient ClientAuthenticator
+	ClaimsSource   ClaimsSource
+	ClientRegistry ClientRegistry
 	// Device optionally enables the RFC 8628 Device Authorization Grant.
 	// When nil, device endpoints and grant_type are disabled and omitted from
 	// discovery metadata.
@@ -114,38 +108,6 @@ func (h Dependencies) ConsentDuration() time.Duration {
 
 func (h Dependencies) Bound(ctx context.Context, ref string, a Access) error {
 	return Check(ctx, WithSession(h.Policy, h.Status, ref), a)
-}
-
-// ResolveClient resolves dynamic client metadata via LookupClient if configured,
-// returning defensive copies of slice fields.
-func (h Dependencies) ResolveClient(ctx context.Context, id string) (ClientView, bool, error) {
-	if err := ctx.Err(); err != nil {
-		return ClientView{}, false, err
-	}
-	if h.LookupClient == nil || id == "" {
-		return ClientView{}, false, nil
-	}
-	v, found, err := h.LookupClient(ctx, id)
-	if err != nil || !found {
-		return ClientView{}, false, err
-	}
-	v.RedirectURIs = slices.Clone(v.RedirectURIs)
-	v.LogoutRedirectURIs = slices.Clone(v.LogoutRedirectURIs)
-	v.Scopes = slices.Clone(v.Scopes)
-	v.Audiences = slices.Clone(v.Audiences)
-	return v, true, nil
-}
-
-// VerifyClient authenticates a confidential client secret via AuthenticateClient.
-// Missing authenticator or empty inputs fail closed with ErrDenied.
-func (h Dependencies) VerifyClient(ctx context.Context, clientID, secret string) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if h.AuthenticateClient == nil || clientID == "" || secret == "" {
-		return ErrDenied
-	}
-	return h.AuthenticateClient(ctx, clientID, secret)
 }
 
 // NotifyGrantIssued invokes GrantIssued if configured, isolating any panic
@@ -396,12 +358,9 @@ func AllOf(policies ...Policy) Policy {
 			if err := ctx.Err(); err != nil {
 				return false, err
 			}
-			ok, err := p.Allow(ctx, Access{
-				Subject:  a.Subject,
-				ClientID: a.ClientID,
-				Audience: a.Audience,
-				Scopes:   slices.Clone(a.Scopes),
-			})
+			request := a
+			request.Scopes = slices.Clone(a.Scopes)
+			ok, err := p.Allow(ctx, request)
 			if err != nil || !ok {
 				return false, err
 			}

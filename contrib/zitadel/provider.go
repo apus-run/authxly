@@ -93,13 +93,6 @@ func New(p op.OpenIDProvider, login http.Handler) (*Provider, error) {
 				VerifyHint: func(ctx context.Context, raw string) (string, string, bool) {
 					return verifyIDTokenHint(ctx, raw, op.IssuerFromContext(ctx), st)
 				},
-				FallbackLogoutRedirects: func(ctx context.Context, clientID string) []string {
-					cl, err := st.GetClientByClientID(ctx, clientID)
-					if err != nil || cl == nil {
-						return nil
-					}
-					return cl.PostLogoutRedirectURIs()
-				},
 			}
 			mux.Handle(ep, intercept.Handler(logoutSvc.Handler()))
 		}
@@ -109,15 +102,10 @@ func New(p op.OpenIDProvider, login http.Handler) (*Provider, error) {
 		} else {
 			svc := tokenhttp.Service{Host: st.deps, Issuer: p.IssuerFromRequest,
 				Client: func(c context.Context, id, secret string) error {
-					client, err := st.GetClientByClientID(c, id)
-					if err != nil || client == nil || client.AuthMethod() != oidc.AuthMethodBasic {
-						return ax.ErrDenied
+					if _, err := st.GetClientByClientID(c, id); err != nil {
+						return err
 					}
-					err = st.AuthorizeClientIDSecret(c, id, secret)
-					if err != nil && !errors.Is(err, oidc.ErrServerError()) {
-						return ax.ErrDenied
-					}
-					return err
+					return st.deps.VerifyClient(c, id, secret)
 				},
 				Resolve: func(raw string) (string, string) {
 					plain, e := p.Crypto().Decrypt(raw)
@@ -130,13 +118,7 @@ func New(p op.OpenIDProvider, login http.Handler) (*Provider, error) {
 					}
 					return hash(id), sub
 				},
-				Decode: func(data []byte) (ax.Access, error) {
-					var v request
-					if e := json.Unmarshal(data, &v); e != nil {
-						return ax.Access{}, e
-					}
-					return ax.Access{Subject: v.GetSubject(), ClientID: v.ClientID, Audience: st.audience, Scopes: v.GetScopes()}, nil
-				}}
+			}
 			mux.Handle(ip, intercept.Handler(svc.Handler(false)))
 			mux.Handle(rp, intercept.Handler(svc.Handler(true)))
 		}
@@ -206,7 +188,7 @@ func withDependencyErrors(next http.Handler) http.HandlerFunc {
 }
 
 func dependencyError(ctx context.Context, err error) error {
-	if errors.Is(err, ax.ErrDenied) {
+	if ax.IsDenied(err) {
 		return ax.ErrDenied
 	}
 	if state := endpoint(ctx); state != nil {

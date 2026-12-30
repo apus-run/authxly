@@ -19,7 +19,6 @@ func provider(t *testing.T, deps ax.Dependencies) (http.Handler, string) {
 	}
 	h, err := fosite.New(fosite.Config{
 		Issuer: issuer, Audience: "api", Secret: rand.Text() + rand.Text(), Key: x509.MarshalPKCS1PrivateKey(key),
-		Clients: []fosite.Client{{ID: "web", Secret: rand.Text() + rand.Text(), Redirect: "https://rp.example/callback", Scopes: []string{"openid"}}},
 	}, deps)
 	if err != nil {
 		t.Fatal(err)

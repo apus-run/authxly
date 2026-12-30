@@ -1,7 +1,6 @@
 package fosite
 
 import (
-	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/url"
@@ -16,6 +15,10 @@ func (c Config) rotateRefresh(w http.ResponseWriter, r *http.Request, db ax.Ledg
 	entry, status, code := c.formClient(r, v)
 	if status != 0 {
 		reject(status, code)
+		return
+	}
+	if !slices.Contains(entry.GrantTypes, ax.GrantTypeRefreshToken) {
+		reject(400, "unauthorized_client")
 		return
 	}
 	for k, vals := range v {
@@ -39,17 +42,7 @@ func (c Config) rotateRefresh(w http.ResponseWriter, r *http.Request, db ax.Ledg
 		reject(400, "invalid_grant")
 		return
 	}
-	var rec record
-	if json.Unmarshal(rg.Payload, &rec) != nil {
-		reject(400, "invalid_grant")
-		return
-	}
-	accepted, acceptErr := c.acceptsCtx(r.Context(), rec)
-	if acceptErr != nil {
-		reject(503, "temporarily_unavailable")
-		return
-	}
-	if !accepted || rec.GrantType != "" || rec.ClientID != entry.ID {
+	if string(rg.ClientID) != entry.ID || rg.ClientRevision != entry.Revision || rg.Audience != c.Audience {
 		reject(400, "invalid_grant")
 		return
 	}
@@ -57,9 +50,10 @@ func (c Config) rotateRefresh(w http.ResponseWriter, r *http.Request, db ax.Ledg
 		rejectGrant(w, err, "invalid_dpop_proof")
 		return
 	}
-	owns := func(b []byte) bool { return bytes.Equal(b, rg.Payload) }
+	newRefresh, newAccess := random(), random()
+	rotation := ax.Rotation{ClientID: rg.ClientID, RefreshHash: oldHash, NextRefreshHash: digest(newRefresh), AccessHash: digest(newAccess), TTL: h.Refresh.TTL(rg.Offline)}
 	if reused {
-		_, _, err := db.RotateRefresh(r.Context(), oldHash, random(), random(), h.Refresh.TTL(rg.Offline), owns)
+		_, _, err := db.RotateRefresh(r.Context(), rotation)
 		if err != nil {
 			reject(503, "temporarily_unavailable")
 			return
@@ -67,29 +61,20 @@ func (c Config) rotateRefresh(w http.ResponseWriter, r *http.Request, db ax.Ledg
 		reject(400, "invalid_grant")
 		return
 	}
-	access := rec.access()
+	access := rg.Access()
 	if v.Has("scope") {
-		access.Scopes = requestedScopes(v.Get("scope"), rec.Code.Scopes)
+		access.Scopes = requestedScopes(v.Get("scope"), rg.Scopes)
 		if access.Scopes == nil {
 			reject(400, "invalid_scope")
 			return
 		}
 	}
-	if err := h.BoundRefresh(r.Context(), rg.SessionRef, access, rg.Offline); err != nil {
+	if err := h.BoundRefresh(r.Context(), string(rg.SessionRef), access, rg.OfflineSurvivesLogout); err != nil {
 		rejectGrant(w, err, "invalid_grant")
 		return
 	}
-	var payload []byte
-	if !slices.Equal(access.Scopes, rec.Code.Scopes) {
-		payload, err = c.marshalAccess(rec.GrantType, access, rec.Code.Form.Get("redirect_uri"))
-		if err != nil {
-			reject(503, "temporarily_unavailable")
-			return
-		}
-	}
-	newRefresh := random()
-	newAccess := random()
-	_, rotated, err := db.RotateRefreshWithPayload(r.Context(), oldHash, digest(newRefresh), digest(newAccess), h.Refresh.TTL(rg.Offline), owns, payload)
+	rotation.Scopes = access.Scopes
+	_, rotated, err := db.RotateRefresh(r.Context(), rotation)
 	if err != nil {
 		reject(503, "temporarily_unavailable")
 		return

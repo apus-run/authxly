@@ -20,7 +20,14 @@ func Example_service() {
 	secret := rand.Text() + rand.Text()
 	h, err := fosite.NewService(fosite.Config{
 		Issuer: "https://id.example", Audience: "orders",
-		Clients: []fosite.Client{{ID: "worker", Secret: secret, Scopes: []string{"orders.read"}}},
+		Clients: []fosite.Client{{
+			Secret: secret,
+			Client: ax.Client{
+				ID: "worker", Revision: "v1", Enabled: true,
+				GrantTypes: []ax.GrantType{ax.GrantTypeClientCredentials},
+				Audiences:  []string{"orders"}, Scopes: []string{"orders.read"},
+			},
+		}},
 	}, ax.Dependencies{
 		Store: memory.New(),
 		AllowService: func(_ context.Context, s ax.ServiceIdentity) (bool, error) {

@@ -6,18 +6,17 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
-	"slices"
 	"strconv"
-	"strings"
 	"time"
 )
 
 // Ledger combines transactional CRUD into protocol transitions.
 // Assign a dedicated Store namespace to each issuer.
 type Ledger struct {
-	Store  Store
-	Issuer string
-	Now    func() time.Time
+	Registry ClientRegistry
+	Store    Store
+	Issuer   string
+	Now      func() time.Time
 }
 
 func (l Ledger) now() time.Time {
@@ -42,11 +41,11 @@ type grant struct {
 }
 
 type token struct {
-	// Only present when a rotation grants less than the family.
-	Payload []byte `json:",omitempty"`
-	Code    string
-	Family  string
-	Expires time.Time
+	Code     string
+	Family   string
+	Audience string
+	Scopes   []string
+	Expires  time.Time
 }
 
 type due struct {
@@ -60,27 +59,22 @@ type subjectState struct {
 }
 
 type binding struct {
-	Subject, Client, SubjectRevision, ClientRevision string
-	Standalone                                       bool
+	Grant
+	External, Standalone, Refresh bool
 }
 
-func (b binding) current(c context.Context, get func(context.Context, string) ([]byte, error)) (bool, error) {
-	if b.Standalone {
-		return true, nil
+func (l Ledger) bindingCurrent(c context.Context, get getter, b binding) (bool, error) {
+	if ok, err := l.registered(c, get, b); err != nil || !ok || b.Standalone {
+		return ok, err
 	}
-	if b.Subject == "" || b.Client == "" {
+	if b.Subject == "" || b.ClientID == "" || b.GrantType == "" || b.Audience == "" || len(b.Scopes) == 0 {
 		return false, nil
 	}
-	var s subjectState
-	var v ClientView
-	if _, e := load(c, get, "subject/"+b.Subject, &s); e != nil {
-		return false, e
+	var sub subjectState
+	if _, err := load(c, get, "subject/"+string(b.Subject), &sub); err != nil || sub.Disabled || sub.Revision != b.SubjectRevision {
+		return false, err
 	}
-	found, e := load(c, get, "client/"+b.Client, &v)
-	if e != nil {
-		return false, e
-	}
-	return !s.Disabled && s.Revision == b.SubjectRevision && (!found || v.Enabled) && v.Revision == b.ClientRevision, nil
+	return true, nil
 }
 
 func load(c context.Context, get func(context.Context, string) ([]byte, error), k string, out any) (bool, error) {
@@ -143,42 +137,12 @@ func validGrantInput(id, ref string, a Access, redirect string) bool {
 	return id != "" && ref != "" && redirect != "" && a.Subject != "" && a.ClientID != "" && a.Audience != "" && len(a.Scopes) > 0
 }
 
-// bindAccess checks live restrictions and captures both revisions in the
-// same transaction as the consent or silent grant. Native registration
-// checks remain the adapter's responsibility when there is no client view.
-func bindAccess(c context.Context, t Tx, ref string, a Access, redirect string) (binding, bool, error) {
-	var sub subjectState
-	if _, err := load(c, t.Get, "subject/"+a.Subject, &sub); err != nil || sub.Disabled {
-		return binding{}, false, err
-	}
-	var v ClientView
-	found, err := load(c, t.Get, "client/"+a.ClientID, &v)
-	if err != nil {
-		return binding{}, false, err
-	}
-	if found {
-		matches := func(reg string) bool { return MatchRedirectURI(reg, redirect, v.Public) }
-		if !v.Enabled || !slices.Contains(v.Audiences, a.Audience) || !slices.ContainsFunc(v.RedirectURIs, matches) {
-			return binding{}, false, nil
-		}
-		for _, scope := range a.Scopes {
-			if !slices.Contains(v.Scopes, scope) {
-				return binding{}, false, nil
-			}
-		}
-	}
-	if ended, err := blocked(c, t.Get, ref); err != nil || ended {
-		return binding{}, false, err
-	}
-	return binding{Subject: a.Subject, Client: a.ClientID, SubjectRevision: sub.Revision, ClientRevision: v.Revision}, true, nil
-}
-
 func (l Ledger) Begin(c context.Context, id, ref, proof, q string, at time.Time) error {
-	if id == "" || ref == "" {
+	if id == "" || ref == "" || l.Registry != nil {
 		return ErrDenied
 	}
 	return Update(c, l.Store, func(t Tx) error {
-		return l.startConsent(c, t, id, pending{binding{Standalone: true}, ref, proof, q, at})
+		return l.startConsent(c, t, id, pending{Binding: binding{Standalone: true, Grant: Grant{SessionRef: SessionRef(ref), Issuer: l.Issuer}}, Ref: ref, Proof: proof, Query: q, At: at})
 	})
 }
 
@@ -188,14 +152,18 @@ func (l Ledger) BeginAccess(c context.Context, id, ref, proof, q string, at time
 	if !validGrantInput(id, ref, a, redirect) {
 		return ErrDenied
 	}
+	cl, err := l.externalClient(c, a.ClientID)
+	if err != nil {
+		return err
+	}
 	return Update(c, l.Store, func(t Tx) error {
 		p := pending{Ref: ref, Proof: proof, Query: q, At: at}
-		return l.beginAccess(c, t, id, p, a, redirect)
+		return l.beginAccess(c, t, id, p, a, redirect, cl)
 	})
 }
 
-func (l Ledger) beginAccess(c context.Context, t Tx, id string, p pending, a Access, redirect string) error {
-	b, ok, err := bindAccess(c, t, p.Ref, a, redirect)
+func (l Ledger) beginAccess(c context.Context, t Tx, id string, p pending, a Access, redirect string, cl Client) error {
+	b, ok, err := l.bind(c, t, p.Ref, a, redirect, GrantTypeAuthorizationCode, cl)
 	if err != nil {
 		return err
 	}
@@ -216,11 +184,11 @@ func (l Ledger) startConsent(c context.Context, t Tx, id string, p pending) erro
 	return l.emit(c, t, EventInteractionStarted, id, p.At)
 }
 
-func (p pending) current(c context.Context, get func(context.Context, string) ([]byte, error), ref string, now time.Time) (bool, error) {
+func (l Ledger) pendingCurrent(c context.Context, get getter, p pending, ref string, now time.Time) (bool, error) {
 	if p.Ref != ref || !now.Before(p.At.Add(interactionTTL)) {
 		return false, nil
 	}
-	if valid, err := p.Binding.current(c, get); err != nil || !valid {
+	if valid, err := l.bindingCurrent(c, get, p.Binding); err != nil || !valid {
 		return false, err
 	}
 	ended, err := blocked(c, get, p.Ref)
@@ -229,6 +197,7 @@ func (p pending) current(c context.Context, get func(context.Context, string) ([
 
 func (l Ledger) Pending(c context.Context, id, ref, proof string) (string, time.Time, error) {
 	var q string
+	var auth Grant
 	var at time.Time
 	e := view(c, l.Store, func(get func(context.Context, string) ([]byte, error)) error {
 		var p pending
@@ -236,19 +205,42 @@ func (l Ledger) Pending(c context.Context, id, ref, proof string) (string, time.
 		if e != nil || !ok || p.Proof != proof {
 			return e
 		}
-		if valid, e := p.current(c, get, ref, l.now()); e != nil || !valid {
+		if valid, e := l.pendingCurrent(c, get, p, ref, l.now()); e != nil || !valid {
 			return e
 		}
 		q, at = p.Query, p.At
+		auth = p.Binding.Grant
 		return nil
 	})
 	if e != nil {
 		return "", time.Time{}, e
 	}
+	if q != "" {
+		if ok, err := l.externalGrantCurrent(c, auth); !ok {
+			return "", time.Time{}, err
+		}
+	}
 	return q, at, nil
 }
 
+func (l Ledger) pendingClientCurrent(c context.Context, id string) (bool, error) {
+	if !l.external() {
+		return true, nil
+	}
+	var p pending
+	if ok, err := load(c, l.Store.Get, "p/"+id, &p); err != nil || !ok {
+		return false, err
+	}
+	return l.externalGrantCurrent(c, p.Binding.Grant)
+}
+
 func (l Ledger) Approve(c context.Context, k, ref string, body []byte, id string) (bool, error) {
+	if k == "" {
+		return false, ErrDenied
+	}
+	if valid, err := l.pendingClientCurrent(c, id); !valid {
+		return false, err
+	}
 	approved := false
 	e := Update(c, l.Store, func(t Tx) error {
 		now := l.now()
@@ -257,7 +249,7 @@ func (l Ledger) Approve(c context.Context, k, ref string, body []byte, id string
 		if e != nil || !ok {
 			return e
 		}
-		if valid, e := p.current(c, t.Get, ref, now); e != nil || !valid {
+		if valid, e := l.pendingCurrent(c, t.Get, p, ref, now); e != nil || !valid {
 			return e
 		}
 		if e = t.Delete(c, "p/"+id); e != nil {
@@ -273,14 +265,15 @@ func (l Ledger) Approve(c context.Context, k, ref string, body []byte, id string
 }
 
 func (l Ledger) createGrant(c context.Context, t Tx, k, ref string, body []byte, b binding, now time.Time) error {
+	b.ID = GrantID(k)
 	if e := create(c, t, "g/"+k, grant{Binding: b, Ref: ref, Payload: body, Expires: now.Add(time.Minute)}); e != nil {
 		return e
 	}
 	if e := enqueue(c, t, "g", k, now.Add(661*time.Second)); e != nil {
 		return e
 	}
-	if !b.Standalone && b.Client != "" {
-		if e := recordSessionParticipant(c, t, ref, b.Subject, b.Client); e != nil {
+	if !b.Standalone && b.ClientID != "" {
+		if e := recordSessionParticipant(c, t, ref, string(b.Subject), string(b.ClientID)); e != nil {
 			return e
 		}
 	}
@@ -293,6 +286,11 @@ func (l Ledger) createGrant(c context.Context, t Tx, k, ref string, body []byte,
 // Deny consumes a pending interaction once. Only use a validated registered redirect.
 func (l Ledger) Deny(c context.Context, id, ref, proof, redirect, state string) (string, error) {
 	if !ValidRedirectURI(redirect, true) {
+		return "", ErrDenied
+	}
+	if ok, err := l.pendingClientCurrent(c, id); err != nil {
+		return "", err
+	} else if !ok {
 		return "", ErrDenied
 	}
 	u, e := url.Parse(redirect)
@@ -311,10 +309,10 @@ func (l Ledger) Deny(c context.Context, id, ref, proof, redirect, state string) 
 			return e
 		}
 		now := l.now()
-		if !ok || p.Proof != proof {
+		if !ok || p.Proof != proof || !p.Binding.Standalone && redirect != p.Binding.RedirectURI {
 			return ErrDenied
 		}
-		valid, err := p.current(c, t.Get, ref, now)
+		valid, err := l.pendingCurrent(c, t.Get, p, ref, now)
 		if err != nil {
 			return err
 		}
@@ -338,7 +336,12 @@ func (l Ledger) Deny(c context.Context, id, ref, proof, redirect, state string) 
 }
 
 func (l Ledger) Code(c context.Context, k string) (string, []byte, error) {
-	var ref string
+	g, b, err := l.CodeGrant(c, k)
+	return string(g.SessionRef), b, err
+}
+
+func (l Ledger) CodeGrant(c context.Context, k string) (Grant, []byte, error) {
+	var auth Grant
 	var payload []byte
 	e := view(c, l.Store, func(get func(context.Context, string) ([]byte, error)) error {
 		var g grant
@@ -346,26 +349,31 @@ func (l Ledger) Code(c context.Context, k string) (string, []byte, error) {
 		if !ok || g.Revoked || !l.now().Before(g.Expires) {
 			return e
 		}
-		if valid, e := g.Binding.current(c, get); !valid {
+		if valid, e := l.bindingCurrent(c, get, g.Binding); !valid {
 			return e
 		}
-		ref, payload = g.Ref, g.Payload
+		auth, payload = g.Binding.Grant, g.Payload
 		return nil
 	})
 	if e != nil {
-		return "", nil, e
+		return Grant{}, nil, e
 	}
-	return ref, payload, nil
+	if auth.ID != "" {
+		if ok, err := l.externalGrantCurrent(c, auth); !ok {
+			return Grant{}, nil, err
+		}
+	}
+	return auth, payload, nil
 }
 
 // Both exchange paths must apply the same reuse and revocation rules.
 func (l Ledger) consumeCode(c context.Context, t Tx, key, ref string, now time.Time) (grant, bool, error) {
 	var g grant
 	ok, err := load(c, t.Get, "g/"+key, &g)
-	if err != nil || !ok || g.Ref != ref || g.Revoked || !now.Before(g.Expires) {
+	if err != nil || !ok || g.Ref != ref || g.Revoked || !now.Before(g.Expires) || g.Binding.Issuer != l.Issuer || !g.Binding.Standalone && g.Binding.GrantType != GrantTypeAuthorizationCode {
 		return grant{}, false, err
 	}
-	if valid, err := g.Binding.current(c, t.Get); err != nil || !valid {
+	if valid, err := l.bindingCurrent(c, t.Get, g.Binding); err != nil || !valid {
 		return grant{}, false, err
 	}
 	if b, err := blocked(c, t.Get, ref); err != nil || b {
@@ -386,14 +394,23 @@ func (l Ledger) consumeCode(c context.Context, t Tx, key, ref string, now time.T
 }
 
 func (l Ledger) Publish(c context.Context, k, ref, hash string) (bool, error) {
+	if k == "" || ref == "" || hash == "" {
+		return false, ErrDenied
+	}
+	if l.external() {
+		g, _, err := l.CodeGrant(c, k)
+		if err != nil || g.ID == "" {
+			return false, err
+		}
+	}
 	issued := false
 	e := Update(c, l.Store, func(t Tx) error {
 		now := l.now()
-		_, ok, e := l.consumeCode(c, t, k, ref, now)
+		g, ok, e := l.consumeCode(c, t, k, ref, now)
 		if !ok {
 			return e
 		}
-		if e = create(c, t, "t/"+hash, token{Code: k, Expires: now.Add(599 * time.Second)}); e != nil {
+		if e = create(c, t, "t/"+hash, token{Code: k, Audience: g.Binding.Audience, Scopes: g.Binding.Scopes, Expires: now.Add(599 * time.Second)}); e != nil {
 			return e
 		}
 		if e = enqueue(c, t, "t", hash, now.Add(600*time.Second)); e != nil {
@@ -415,66 +432,71 @@ func (l Ledger) Token(c context.Context, k string) (string, []byte, error) {
 
 // InspectToken reads one live binding. The caller must recheck session and policy.
 func (l Ledger) InspectToken(c context.Context, k string) (string, []byte, time.Time, error) {
-	ref, payload, expiry, _, err := l.InspectAccessToken(c, k)
-	return ref, payload, expiry, err
+	a, body, err := l.inspectAccess(c, k)
+	return string(a.SessionRef), body, a.Expires, err
 }
 
-// InspectAccessToken reads one live access token binding and reports whether it
-// belongs to an offline_access refresh family configured to survive central logout.
-func (l Ledger) InspectAccessToken(c context.Context, k string) (string, []byte, time.Time, bool, error) {
-	var ref string
-	var payload []byte
-	var expiry time.Time
-	var offlineSurvives bool
+// InspectAccessToken resolves a live token without decoding protocol data.
+func (l Ledger) InspectAccessToken(c context.Context, k string) (AccessToken, error) {
+	a, _, err := l.inspectAccess(c, k)
+	return a, err
+}
 
-	e := view(c, l.Store, func(get func(context.Context, string) ([]byte, error)) error {
+func (l Ledger) inspectAccess(c context.Context, k string) (AccessToken, []byte, error) {
+	var out AccessToken
+	var protocol []byte
+	err := view(c, l.Store, func(get func(context.Context, string) ([]byte, error)) error {
 		now := l.now()
 		var a token
-		ok, e := load(c, get, "t/"+k, &a)
-		if e != nil || !ok || !now.Before(a.Expires) {
+		if ok, e := load(c, get, "t/"+k, &a); e != nil || !ok || !now.Before(a.Expires) {
 			return e
 		}
+		var b binding
 		if a.Family != "" {
 			var rf refreshFamily
-			ok, e = load(c, get, "rf/"+a.Family, &rf)
-			if e != nil || !ok || rf.Code != a.Code {
+			if ok, e := load(c, get, "rf/"+a.Family, &rf); e != nil || !ok || rf.Code != a.Code {
 				return e
 			}
-			if valid, err := rf.active(c, get, now); !valid {
-				return err
+			if valid, e := l.familyActive(c, get, rf, now); !valid {
+				return e
 			}
-			survives := rf.Offline && rf.OfflineSurvivesLogout
-			ref = rf.Ref
-			payload = a.payload(rf)
-			expiry = a.Expires
-			offlineSurvives = survives
+			b = rf.Binding
+			out.OfflineSurvivesLogout = rf.Offline && rf.OfflineSurvivesLogout
+		} else {
+			var g grant
+			if ok, e := load(c, get, "g/"+a.Code, &g); e != nil || !ok || !g.Used || g.Revoked {
+				return e
+			}
+			if valid, e := l.bindingCurrent(c, get, g.Binding); !valid {
+				return e
+			}
+			if ended, e := blocked(c, get, g.Ref); ended {
+				return e
+			}
+			b = g.Binding
+			protocol = g.Payload
+		}
+		if b.ID != GrantID(a.Code) || !b.Standalone && (b.Audience != a.Audience || !scopeSubset(a.Scopes, b.Scopes)) {
 			return nil
 		}
-		var candidate grant
-		ok, e = load(c, get, "g/"+a.Code, &candidate)
-		if e != nil || !ok || !candidate.Used || candidate.Revoked {
-			return e
-		}
-		if valid, e := candidate.Binding.current(c, get); e != nil || !valid {
-			return e
-		}
-		if b, e := blocked(c, get, candidate.Ref); e != nil || b {
-			return e
-		}
-		ref = candidate.Ref
-		payload = candidate.Payload
-		expiry = a.Expires
+		out.Grant = b.Grant
+		out.Scopes = a.Scopes
+		out.FamilyID = FamilyID(a.Family)
+		out.Expires = a.Expires
 		return nil
 	})
-	if e != nil {
-		return "", nil, time.Time{}, false, e
+	if err != nil || out.ID == "" {
+		return AccessToken{}, nil, err
 	}
-	return ref, payload, expiry, offlineSurvives, nil
+	if ok, err := l.externalGrantCurrent(c, out.Grant); !ok {
+		return AccessToken{}, nil, err
+	}
+	return out, protocol, nil
 }
 
 // RevokeToken conditionally removes one token, preserving its parent grant.
 // owns must be a pure in-memory check; do not call the store from inside it.
-func (l Ledger) RevokeToken(c context.Context, k string, owns func([]byte) bool) error {
+func (l Ledger) RevokeToken(c context.Context, k string, owns func(Grant) bool) error {
 	if owns == nil {
 		return ErrDenied
 	}
@@ -488,13 +510,13 @@ func (l Ledger) RevokeToken(c context.Context, k string, owns func([]byte) bool)
 		if a.Family != "" {
 			var rf refreshFamily
 			ok, e = load(c, t.Get, "rf/"+a.Family, &rf)
-			if !ok || rf.Code != a.Code || rf.Revoked || !owns(a.payload(rf)) {
+			if !ok || rf.Code != a.Code || rf.Revoked || rf.Binding.Issuer != l.Issuer || !owns(rf.Binding.Grant) {
 				return e
 			}
 		} else {
 			var g grant
 			ok, e = load(c, t.Get, "g/"+a.Code, &g)
-			if !ok || !g.Used || g.Revoked || !owns(g.Payload) {
+			if !ok || !g.Used || g.Revoked || g.Binding.Issuer != l.Issuer || !owns(g.Binding.Grant) {
 				return e
 			}
 		}
@@ -616,36 +638,10 @@ func (l Ledger) LookupClient(c context.Context, id string) (ClientView, bool, er
 // A confidential client without browser or logout routes may omit RedirectURIs.
 // Such a client cannot start an authorization code flow.
 func (l Ledger) SaveClient(c context.Context, v ClientView) (ClientView, error) {
-	if v.ID == "" || len(v.Scopes) == 0 || len(v.Audiences) == 0 {
-		return ClientView{}, ErrDenied
+	if !v.valid() {
+		return Client{}, ErrDenied
 	}
-	if len(v.RedirectURIs) == 0 && (v.Public || len(v.LogoutRedirectURIs) != 0 || v.BackChannelLogoutURI != "") {
-		return ClientView{}, ErrDenied
-	}
-	if v.BackChannelLogoutURI != "" && !ValidRedirectURI(v.BackChannelLogoutURI, false) {
-		return ClientView{}, ErrDenied
-	}
-	for _, list := range [][]string{v.RedirectURIs, v.LogoutRedirectURIs} {
-		for _, raw := range list {
-			if !ValidRedirectURI(raw, v.Public) {
-				return ClientView{}, ErrDenied
-			}
-		}
-	}
-	for _, x := range v.Scopes {
-		if !validScope(x) {
-			return ClientView{}, ErrDenied
-		}
-	}
-	for _, x := range v.Audiences {
-		if strings.TrimSpace(x) == "" {
-			return ClientView{}, ErrDenied
-		}
-	}
-	v.RedirectURIs = slices.Clone(v.RedirectURIs)
-	v.LogoutRedirectURIs = slices.Clone(v.LogoutRedirectURIs)
-	v.Scopes = slices.Clone(v.Scopes)
-	v.Audiences = slices.Clone(v.Audiences)
+	v = v.clone()
 	e := Update(c, l.Store, func(t Tx) error {
 		var old ClientView
 		found, e := load(c, t.Get, "client/"+v.ID, &old)

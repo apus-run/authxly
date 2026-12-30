@@ -7,8 +7,6 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -22,23 +20,16 @@ import (
 )
 
 func (c Config) checkBinding(ctx context.Context, db ax.Ledger, h Dependencies, hash string, userInfo bool) (string, ax.Access, error) {
-	ref, body, _, offlineSurvives, err := db.InspectAccessToken(ctx, hash)
+	token, err := db.InspectAccessToken(ctx, hash)
 	if err != nil {
 		return "", ax.Access{}, err
 	}
-	var rec record
-	if body == nil || json.Unmarshal(body, &rec) != nil || userInfo && (!rec.Open || rec.Audience != c.Audience) {
+	if token.ID == "" || userInfo && (!slices.Contains(token.Scopes, "openid") || token.Audience != c.Audience) {
 		return "", ax.Access{}, ax.ErrDenied
 	}
-	ok, err := c.acceptsCtx(ctx, rec)
-	if err != nil {
-		return "", ax.Access{}, err
-	}
-	if !ok {
-		return "", ax.Access{}, ax.ErrDenied
-	}
-	a := rec.access()
-	return ref, a, h.BoundRefresh(ctx, ref, a, offlineSurvives)
+	a := token.Access()
+	ref := string(token.SessionRef)
+	return ref, a, h.BoundRefresh(ctx, ref, a, token.OfflineSurvivesLogout)
 }
 
 // One local issuer. The host supplies login and policy, never protocol routes.
@@ -103,10 +94,10 @@ func New(c Config, h Dependencies) (*Provider, error) {
 	if err := check.Host(h.Store, h.Login, h.Status, h.Policy); err != nil {
 		return nil, err
 	}
-	if err := c.prepareClients(h); err != nil {
+	if err := c.prepareClients(&h); err != nil {
 		return nil, err
 	}
-	db := ax.Ledger{Store: h.Store, Issuer: c.Issuer}
+	db := ax.Ledger{Store: h.Store, Issuer: c.Issuer, Registry: h.ClientRegistry}
 	c.Key = slices.Clone(c.Key)
 	keys := jose.JSONWebKeySet{}
 	if h.KeySet != nil {
@@ -141,7 +132,6 @@ func New(c Config, h Dependencies) (*Provider, error) {
 	}
 	mux := http.NewServeMux()
 	metadata := c.mountOAuth(mux, db, h)
-	hasBackChannel := slices.ContainsFunc(c.Clients, func(v Client) bool { return v.BackChannelLogoutURI != "" })
 	mux.HandleFunc("GET /.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
 		signingAlgs := []string{"RS256"}
 		if h.KeySet != nil {
@@ -181,7 +171,7 @@ func New(c Config, h Dependencies) (*Provider, error) {
 		}
 		if h.EndSession != nil {
 			m["end_session_endpoint"] = c.Issuer + "/logout"
-			if hasBackChannel {
+			if c.BackChannelLogout {
 				m["backchannel_logout_supported"] = true
 				m["backchannel_logout_session_supported"] = true
 			}
@@ -241,7 +231,7 @@ func New(c Config, h Dependencies) (*Provider, error) {
 		}
 		_, access, err := c.checkBinding(r.Context(), db, h, digest(token), true)
 		if err != nil {
-			if errors.Is(err, ax.ErrDenied) {
+			if ax.IsDenied(err) {
 				w.Header().Set("WWW-Authenticate", `Bearer realm="authxly", error="invalid_token"`)
 				w.WriteHeader(401)
 				return

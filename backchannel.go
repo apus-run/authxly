@@ -31,12 +31,16 @@ type LogoutJob struct {
 	SID        string
 }
 
+// ErrNoLogoutTarget marks an intentionally skipped notification, not a failed delivery.
+var ErrNoLogoutTarget = errors.New("authxly: no logout target")
+
 // NotifyLogout delivers one back-channel logout notification to an RP.
 type NotifyLogout func(context.Context, LogoutJob) error
 
 // LogoutDeliveryReport summarizes one DeliverLogoutJobs pass.
 type LogoutDeliveryReport struct {
 	Delivered int
+	Skipped   int
 	Failed    int
 }
 
@@ -202,6 +206,7 @@ func (l Ledger) DeliverLogoutJobs(c context.Context, limit int, notify NotifyLog
 			break
 		}
 		notifyErr := notify(c, job)
+		skipped := errors.Is(notifyErr, ErrNoLogoutTarget)
 		var processed bool
 		err = Update(c, l.Store, func(t Tx) error {
 			var cur uint64
@@ -218,6 +223,10 @@ func (l Ledger) DeliverLogoutJobs(c context.Context, limit int, notify NotifyLog
 				return e
 			}
 			now := l.now()
+			if skipped {
+				processed = true
+				return nil
+			}
 			if notifyErr == nil {
 				processed = true
 				return l.emit(c, t, EventBackChannelLogoutSent, job.EventID, now)
@@ -239,7 +248,9 @@ func (l Ledger) DeliverLogoutJobs(c context.Context, limit int, notify NotifyLog
 			return report, err
 		}
 		if processed {
-			if notifyErr == nil {
+			if skipped {
+				report.Skipped++
+			} else if notifyErr == nil {
 				report.Delivered++
 			} else {
 				report.Failed++

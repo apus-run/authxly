@@ -152,7 +152,7 @@ func TestOutboxDeliveryAndRedaction(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("Publish: ok=%v err=%v", ok, err)
 	}
-	if err := l.RevokeToken(ctx, "tok-hash-1", func([]byte) bool { return true }); err != nil {
+	if err := l.RevokeToken(ctx, "tok-hash-1", func(ax.Grant) bool { return true }); err != nil {
 		t.Fatalf("RevokeToken: %v", err)
 	}
 	// Reuse code triggers EventCodeReused.
@@ -174,7 +174,7 @@ func TestOutboxDeliveryAndRedaction(t *testing.T) {
 	if ok, err := l.Approve(ctx, "grant-2", "sess-3a", []byte(`{}`), "int-3"); err != nil || !ok {
 		t.Fatalf("Approve grant-2: ok=%v err=%v", ok, err)
 	}
-	if _, err := l.SaveClient(ctx, ax.ClientView{
+	if _, err := l.SaveClient(ctx, ax.ClientView{GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode},
 		ID:           "c1",
 		Enabled:      false,
 		RedirectURIs: []string{"https://app.example.com/cb"},
@@ -335,8 +335,9 @@ func TestClockBoundariesAndOrphanConfirmedCleanup(t *testing.T) {
 	}
 
 	// 3. LoginState expires at exactly +10m.
+	client := registerTestClient(t, l, "c1", ax.GrantTypeAuthorizationCode)
 	loginStart := now
-	if err := l.BeginLogin(ctx, "l1", "br1", "c1", "q=1", false, nil, loginStart); err != nil {
+	if err := l.BeginLogin(ctx, "l1", "br1", client, "q=1", false, nil, loginStart); err != nil {
 		t.Fatalf("BeginLogin: %v", err)
 	}
 	now = loginStart.Add(10*time.Minute - time.Nanosecond)

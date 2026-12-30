@@ -4,14 +4,17 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GO_BIN="${GO_BIN:-go}"
 ROOT_ONLY=0
+WORKSPACE=off
 export GOWORK=off
 
 for arg in "$@"; do
   case "$arg" in
     --root-only) ROOT_ONLY=1 ;;
+    --workspace) WORKSPACE="$ROOT_DIR/go.work" ;;
     -h|--help)
-      echo "Usage: ./verify.sh [--root-only]"
+      echo "Usage: ./verify.sh [--root-only] [--workspace]"
       echo "  --root-only   Only verify root module (zero external deps, Go 1.25+)."
+      echo "  --workspace   Link the repository modules through the local go.work after checking core."
       echo "  AUTHXLY_PG=1  Include PostgreSQL-dependent tests in contrib/fosite."
       exit 0
       ;;
@@ -42,6 +45,7 @@ if [ "$ROOT_ONLY" -eq 1 ]; then
   exit 0
 fi
 
+export GOWORK="$WORKSPACE"
 for dir in storage/db storage/rdb contrib/{authnly,authzly,oidcclient,zitadel} examples; do
   run_mod "$dir"
 done
@@ -62,5 +66,19 @@ else
 fi
 
 run_mod "internal/providercheck"
+
+if [ "$WORKSPACE" != off ]; then
+  (
+    cd "$ROOT_DIR"
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' EXIT
+    cp scripts/testdata/logout_test.go "$tmp/"
+    for engine in fosite zitadel; do
+      echo "==> [$engine] consumer logout"
+      cp "scripts/testdata/$engine/provider_test.go" "$tmp/"
+      "$GO_BIN" test -mod=readonly -race -count=1 "$tmp/"*.go
+    done
+  )
+fi
 
 echo "OK: all module verifications passed."

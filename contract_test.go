@@ -36,6 +36,17 @@ type fullContract interface {
 	oidcContract
 }
 
+type registryContract interface {
+	Client(context.Context, ax.ClientID) (ax.Client, error)
+	VerifySecret(context.Context, ax.ClientID, string) error
+}
+
+func TestClientDirectoryContract(t *testing.T) {
+	var _ registryContract = ax.Ledger{}
+	var _ registryContract = (*ax.StaticClients)(nil)
+	var _ ax.ClientRegistry = registryContract(nil)
+}
+
 type kvContract interface {
 	Get(context.Context, string) ([]byte, error)
 	Set(context.Context, string, []byte) error

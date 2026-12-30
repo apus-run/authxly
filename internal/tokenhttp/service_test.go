@@ -44,9 +44,11 @@ func TestServiceTokenIntrospectAndRevoke(t *testing.T) {
 		},
 	}
 
-	ledger := ax.Ledger{Store: store}
-	payload, _ := json.Marshal(ax.ServiceIdentity{ClientID: "svc-a", Audience: "case-api", Scopes: []string{"case.read"}})
-	if ok, err := ledger.PublishService(ctx, "tok-svc-1", "svc-a", "case-api", payload, 10*time.Minute); err != nil || !ok {
+	ledger := ax.Ledger{Store: store, Issuer: "https://id.example.org"}
+	if _, err := ledger.SaveClient(ctx, ax.Client{ID: "svc-a", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeClientCredentials}, RedirectURIs: []string{"https://app.example.com/cb"}, Scopes: []string{"case.read"}, Audiences: []string{"case-api"}}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := ledger.PublishService(ctx, ax.ServiceIssue{AccessHash: "tok-svc-1", Identity: ax.ServiceIdentity{ClientID: "svc-a", Audience: "case-api", Scopes: []string{"case.read"}}, TTL: 10 * time.Minute}); err != nil || !ok {
 		t.Fatalf("PublishService: ok=%v err=%v", ok, err)
 	}
 
@@ -60,11 +62,6 @@ func TestServiceTokenIntrospectAndRevoke(t *testing.T) {
 			return ax.ErrDenied
 		},
 		Resolve: func(raw string) (string, string) { return raw, "" },
-		Decode:  func([]byte) (ax.Access, error) { return ax.Access{}, ax.ErrDenied },
-		DecodeService: func(b []byte) (ax.ServiceIdentity, error) {
-			var out ax.ServiceIdentity
-			return out, json.Unmarshal(b, &out)
-		},
 	}
 
 	post := func(h http.Handler, user, pw, tok string) *httptest.ResponseRecorder {

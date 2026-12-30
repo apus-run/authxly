@@ -40,7 +40,7 @@ func runSSOM14(t *testing.T, engine string) {
 	admin := ax.Ledger{Store: store}
 
 	// Register ClientView for web and sign before issuing grants so LogoutRedirectURIs are active.
-	_, err := admin.SaveClient(t.Context(), ax.ClientView{
+	_, err := admin.SaveClient(t.Context(), ax.ClientView{GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode},
 		ID:                 "web",
 		Enabled:            true,
 		RedirectURIs:       []string{callback},
@@ -49,7 +49,7 @@ func runSSOM14(t *testing.T, engine string) {
 		Audiences:          []string{"api"},
 	})
 	check(t, err)
-	_, err = admin.SaveClient(t.Context(), ax.ClientView{
+	_, err = admin.SaveClient(t.Context(), ax.ClientView{GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode},
 		ID:                 "sign",
 		Enabled:            true,
 		RedirectURIs:       []string{callback},
@@ -129,6 +129,9 @@ func runSSOM14(t *testing.T, engine string) {
 	issuer := "https://" + srv.Listener.Addr().String()
 	secret := oauth2.GenerateVerifier()
 
+	registerSecret(t, admin, "web", secret)
+	registerSecret(t, admin, "sign", "b-"+secret)
+	deps.ClientRegistry = admin
 	srv.Config.Handler = build(t, engine, issuer, secret, deps)
 	srv.StartTLS()
 	t.Cleanup(srv.Close)

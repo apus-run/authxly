@@ -84,7 +84,7 @@ func TestLogoutServiceEndToEnd(t *testing.T) {
 	ledger := ax.Ledger{Store: store}
 	ctx := t.Context()
 
-	_, err := ledger.SaveClient(ctx, ax.ClientView{
+	_, err := ledger.SaveClient(ctx, ax.ClientView{GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode},
 		ID:                 "web",
 		Enabled:            true,
 		RedirectURIs:       []string{"https://rp.example/cb"},
@@ -112,7 +112,7 @@ func TestLogoutServiceEndToEnd(t *testing.T) {
 
 	var failEnd atomic.Bool
 	var endedRef atomic.Value
-	deps := ax.Dependencies{
+	deps := ax.Dependencies{ClientRegistry: ledger,
 		Store: store,
 		Login: ax.CurrentFunc(func(r *http.Request) (ax.Identity, error) {
 			c, err := r.Cookie("op")

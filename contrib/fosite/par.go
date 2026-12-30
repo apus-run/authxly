@@ -2,7 +2,6 @@ package fosite
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
 	"time"
 
@@ -20,7 +19,7 @@ func (c Config) pushAuthRequest(w http.ResponseWriter, r *http.Request, db ax.Le
 	}
 	// PAR includes authorization parameters, so Basic clients may also
 	// supply a matching client_id. Other grants forbid this combination.
-	var entry Client
+	var entry ax.Client
 	var status int
 	var code string
 	if len(r.Header.Values("Authorization")) == 0 {
@@ -64,17 +63,13 @@ func (c Config) pushAuthRequest(w http.ResponseWriter, r *http.Request, db ax.Le
 		return
 	}
 	v.Set("client_id", entry.ID)
-	if !c.registered(r.Context(), v) {
-		reject(400, "invalid_request")
+	if err := c.validateRegistration(entry, v, h.Refresh); err != nil {
+		rejectGrant(w, err, "invalid_request")
 		return
 	}
 	reqURI := ax.PARRequestURIPrefix + random()
-	if _, err := db.PushAuthRequest(r.Context(), digest(reqURI), entry.ID, v.Encode(), h.PAR.Lifetime()); err != nil {
-		if errors.Is(err, ax.ErrDenied) {
-			reject(400, "invalid_request")
-			return
-		}
-		reject(503, "temporarily_unavailable")
+	if _, err := db.PushAuthRequest(r.Context(), digest(reqURI), entry, v.Encode(), h.PAR.Lifetime()); err != nil {
+		rejectGrant(w, err, "invalid_request")
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")

@@ -16,6 +16,7 @@ const DefaultConsentTTL = 30 * 24 * time.Hour
 // ConsentKey identifies one remembered consent scope set bound to a specific
 // subject, client, client revision, and audience.
 type ConsentKey struct {
+	External                                    bool
 	Subject, ClientID, ClientRevision, Audience string
 }
 
@@ -73,7 +74,7 @@ func (l Ledger) ConsentStore() ConsentStore {
 }
 
 func (s ledgerConsentStore) Find(c context.Context, k ConsentKey) (RememberedConsent, bool, error) {
-	if k.Subject == "" || k.ClientID == "" || k.Audience == "" {
+	if k.Subject == "" || k.ClientID == "" || k.ClientRevision == "" || k.Audience == "" {
 		return RememberedConsent{}, false, nil
 	}
 	var out RememberedConsent
@@ -95,16 +96,15 @@ func (s ledgerConsentStore) Find(c context.Context, k ConsentKey) (RememberedCon
 		if sub.Disabled || sub.Revision != sc.SubjectRevision {
 			return nil
 		}
-		var v ClientView
-		cFound, e := load(c, get, "client/"+k.ClientID, &v)
-		if e != nil {
-			return e
-		}
-		if cFound && (!v.Enabled || v.Revision != k.ClientRevision) {
-			return nil
-		}
-		if !cFound && k.ClientRevision != "" {
-			return nil
+		if !k.External {
+			var v ClientView
+			cFound, e := load(c, get, "client/"+k.ClientID, &v)
+			if e != nil {
+				return e
+			}
+			if !cFound || v.Revision != k.ClientRevision || !v.Allows(GrantTypeAuthorizationCode, k.Audience, sc.Scopes) {
+				return nil
+			}
 		}
 		out = RememberedConsent{
 			Scopes:    slices.Clone(sc.Scopes),
@@ -117,7 +117,7 @@ func (s ledgerConsentStore) Find(c context.Context, k ConsentKey) (RememberedCon
 }
 
 func (s ledgerConsentStore) Save(c context.Context, k ConsentKey, rc RememberedConsent) error {
-	if k.Subject == "" || k.ClientID == "" || k.Audience == "" || len(rc.Scopes) == 0 {
+	if k.Subject == "" || k.ClientID == "" || k.ClientRevision == "" || k.Audience == "" || len(rc.Scopes) == 0 {
 		return ErrDenied
 	}
 	scopes := make([]string, 0, len(rc.Scopes))
@@ -145,28 +145,18 @@ func (s ledgerConsentStore) Save(c context.Context, k ConsentKey, rc RememberedC
 		if sub.Disabled {
 			return ErrDenied
 		}
-		var v ClientView
-		cFound, e := load(c, t.Get, "client/"+k.ClientID, &v)
-		if e != nil {
-			return e
-		}
-		if cFound {
-			if !v.Enabled {
-				return ErrDenied
+		if !k.External {
+			var v ClientView
+			cFound, e := load(c, t.Get, "client/"+k.ClientID, &v)
+			if e != nil {
+				return e
 			}
-			if v.Revision != k.ClientRevision {
+			if !cFound || v.Revision != k.ClientRevision {
 				return ErrConflict
 			}
-			if !slices.Contains(v.Audiences, k.Audience) {
+			if !v.Allows(GrantTypeAuthorizationCode, k.Audience, scopes) {
 				return ErrDenied
 			}
-			for _, sc := range scopes {
-				if !slices.Contains(v.Scopes, sc) {
-					return ErrDenied
-				}
-			}
-		} else if k.ClientRevision != "" {
-			return ErrConflict
 		}
 		h := consentKeyDigest(k)
 		rec := storedConsent{
@@ -186,7 +176,7 @@ func (s ledgerConsentStore) Save(c context.Context, k ConsentKey, rc RememberedC
 }
 
 func (s ledgerConsentStore) Delete(c context.Context, k ConsentKey) error {
-	if k.Subject == "" || k.ClientID == "" || k.Audience == "" {
+	if k.Subject == "" || k.ClientID == "" || k.ClientRevision == "" || k.Audience == "" {
 		return ErrDenied
 	}
 	return Update(c, s.ledger.Store, func(t Tx) error {
@@ -210,6 +200,13 @@ func (l Ledger) ConsentKeyFor(c context.Context, subject, clientID, audience str
 	if subject == "" || clientID == "" || audience == "" {
 		return ConsentKey{}, false, nil
 	}
+	cl, err := l.externalClient(c, clientID)
+	if IsDenied(err) {
+		return ConsentKey{}, false, nil
+	}
+	if err != nil {
+		return ConsentKey{}, false, err
+	}
 	var key ConsentKey
 	var ok bool
 	e := view(c, l.Store, func(get func(context.Context, string) ([]byte, error)) error {
@@ -220,15 +217,15 @@ func (l Ledger) ConsentKeyFor(c context.Context, subject, clientID, audience str
 		if sub.Disabled {
 			return nil
 		}
-		var v ClientView
-		cFound, e := load(c, get, "client/"+clientID, &v)
+		v, cFound, e := clientAt(c, get, clientID, cl)
 		if e != nil {
 			return e
 		}
-		if cFound && !v.Enabled {
+		if !cFound || !v.Enabled || !slices.Contains(v.Audiences, audience) || !slices.Contains(v.GrantTypes, GrantTypeAuthorizationCode) {
 			return nil
 		}
 		key = ConsentKey{
+			External:       cl.ID != "",
 			Subject:        subject,
 			ClientID:       clientID,
 			ClientRevision: v.Revision,
@@ -261,20 +258,29 @@ func (l Ledger) approveSilent(c context.Context, loginID, browser, k, ref string
 	if !validGrantInput(k, ref, a, redirect) {
 		return false, ErrDenied
 	}
+	cl, err := l.externalClient(c, a.ClientID)
+	if err != nil {
+		return false, err
+	}
 	approved := false
 	e := Update(c, l.Store, func(t Tx) error {
 		now := l.now()
+		var loginRevision string
 		if loginID != "" {
 			st, ok, err := loadLogin(c, t.Get, loginID, browser, now)
+			loginRevision = st.ClientRevision
 			if err != nil || !ok || st.ClientID != a.ClientID {
 				return err
 			}
 		}
-		b, ok, err := bindAccess(c, t, ref, a, redirect)
+		b, ok, err := l.bind(c, t, ref, a, redirect, GrantTypeAuthorizationCode, cl)
 		if err != nil || !ok {
 			return err
 		}
 		if loginID != "" {
+			if b.ClientRevision != loginRevision {
+				return ErrDenied
+			}
 			if e := t.Delete(c, "l/"+loginID); e != nil {
 				return e
 			}

@@ -14,13 +14,13 @@ import (
 
 // An absent login may start an interaction. An unavailable identity source must not.
 func loginUnavailable(err error) bool {
-	return err != nil && !errors.Is(err, ax.ErrDenied) && !errors.Is(err, http.ErrNoCookie)
+	return err != nil && !ax.IsDenied(err) && !errors.Is(err, http.ErrNoCookie)
 }
 
 // Only redirect errors for previously validated authorization requests.
 func (c Config) redirectAccessError(w http.ResponseWriter, r *http.Request, q url.Values, err error) {
 	code := "temporarily_unavailable"
-	if errors.Is(err, ax.ErrDenied) {
+	if ax.IsDenied(err) {
 		code = "access_denied"
 	}
 	ssohttp.RedirectError(w, r, q.Get("redirect_uri"), code, q.Get("state"), c.Issuer)
@@ -34,22 +34,30 @@ func interaction(mux *http.ServeMux, db ax.Ledger, h Dependencies, c Config) {
 			return
 		}
 		q, parseErr := url.ParseQuery(r.URL.RawQuery)
-		if parseErr != nil {
+		if parseErr != nil || len(q["client_id"]) != 1 {
+			w.WriteHeader(400)
+			return
+		}
+		client, found, err := c.resolveClient(r.Context(), q.Get("client_id"))
+		if err != nil {
+			w.WriteHeader(503)
+			return
+		}
+		if !found {
 			w.WriteHeader(400)
 			return
 		}
 		if q.Has("request_uri") {
-			if h.PAR == nil || len(q) != 2 || len(q["client_id"]) != 1 || len(q["request_uri"]) != 1 {
+			if h.PAR == nil || len(q) != 2 || len(q["request_uri"]) != 1 {
 				w.WriteHeader(400)
 				return
 			}
 			reqURI := q.Get("request_uri")
-			clientID := q.Get("client_id")
-			if clientID == "" || !strings.HasPrefix(reqURI, ax.PARRequestURIPrefix) {
+			if !strings.HasPrefix(reqURI, ax.PARRequestURIPrefix) {
 				w.WriteHeader(400)
 				return
 			}
-			rawQuery, ok, err := db.ConsumeAuthRequest(r.Context(), digest(reqURI), clientID)
+			rawQuery, ok, err := db.ConsumeAuthRequest(r.Context(), digest(reqURI), client)
 			if err != nil {
 				w.WriteHeader(503)
 				return
@@ -69,7 +77,7 @@ func interaction(mux *http.ServeMux, db ax.Ledger, h Dependencies, c Config) {
 			w.WriteHeader(400)
 			return
 		} else if q.Has("request") {
-			if h.JAR == nil || len(q["client_id"]) != 1 || len(q["request"]) != 1 {
+			if h.JAR == nil || len(q["request"]) != 1 {
 				w.WriteHeader(400)
 				return
 			}
@@ -104,8 +112,8 @@ func interaction(mux *http.ServeMux, db ax.Ledger, h Dependencies, c Config) {
 			w.WriteHeader(400)
 			return
 		}
-		if !c.registered(r.Context(), q) {
-			w.WriteHeader(400)
+		if err := c.validateRegistration(client, q, h.Refresh); err != nil {
+			registrationError(w, err, 400)
 			return
 		}
 		force, promptConsent, none, pErr := ssohttp.ParsePrompt(q.Get("prompt"))
@@ -114,7 +122,7 @@ func interaction(mux *http.ServeMux, db ax.Ledger, h Dependencies, c Config) {
 			ssohttp.RedirectError(w, r, q.Get("redirect_uri"), "invalid_request", q.Get("state"), c.Issuer)
 			return
 		}
-		p, _ := c.protocol(r.Context(), q.Get("client_id"), q.Get("redirect_uri"))
+		p, _ := c.protocol(client, q.Get("redirect_uri"), c.priv)
 		ar, err := p.NewAuthorizeRequest(r.Context(), r)
 		if err != nil {
 			w.WriteHeader(400)
@@ -139,26 +147,27 @@ func interaction(mux *http.ServeMux, db ax.Ledger, h Dependencies, c Config) {
 			}
 			handle := random()
 			needForce := force || (maxAge != nil && *maxAge == 0)
-			if err := db.BeginLogin(r.Context(), digest(handle), browserHash, q.Get("client_id"), q.Encode(), needForce, maxAge, ar.GetRequestedAt()); err != nil {
-				w.WriteHeader(503)
+			if err := db.BeginLogin(r.Context(), digest(handle), browserHash, client, q.Encode(), needForce, maxAge, ar.GetRequestedAt()); err != nil {
+				registrationError(w, err, 403)
 				return
 			}
 			h.BeginLogin(w, r, ax.LoginRequest{InteractionID: handle, ClientID: q.Get("client_id"), Force: needForce, MaxAge: maxAge})
 			return
 		}
 
-		if err := h.Bound(r.Context(), id.SessionRef, ax.Access{Subject: id.Subject, ClientID: ar.GetClient().GetID(), Audience: c.Audience, Scopes: ar.GetRequestedScopes()}); err != nil {
+		access := ax.Access{ClientRevision: client.Revision, Subject: id.Subject, ClientID: client.ID, Audience: c.Audience, Scopes: ar.GetRequestedScopes()}
+		if err := h.Bound(r.Context(), id.SessionRef, access); err != nil {
 			c.redirectAccessError(w, r, q, err)
 			return
 		}
 		if !promptConsent && h.Consents != nil {
-			remembered, err := c.hasRememberedConsent(r.Context(), db, h, id.Subject, ar.GetClient().GetID(), ar.GetRequestedScopes())
+			_, remembered, err := c.rememberedConsent(r.Context(), db, h, id.Subject, client)
 			if err != nil {
 				ssohttp.RedirectError(w, r, q.Get("redirect_uri"), "temporarily_unavailable", q.Get("state"), c.Issuer)
 				return
 			}
-			if remembered {
-				c.authorize(db, h, w, r, "", "", "", false, ar.GetRequestedAt(), id)
+			if remembered.Covers(access.Scopes, time.Now()) {
+				c.authorize(db, h, w, r, client, "", "", "", false, ar.GetRequestedAt(), id)
 				return
 			}
 		}
@@ -167,13 +176,9 @@ func interaction(mux *http.ServeMux, db ax.Ledger, h Dependencies, c Config) {
 			return
 		}
 		handle, csrf := random(), random()
-		err = db.BeginAccess(r.Context(), digest(handle), id.SessionRef, browserProof(c, id, csrf, browserHash), q.Encode(), ar.GetRequestedAt(), ax.Access{Subject: id.Subject, ClientID: q.Get("client_id"), Audience: c.Audience, Scopes: ar.GetRequestedScopes()}, q.Get("redirect_uri"))
-		if errors.Is(err, ax.ErrDenied) {
-			w.WriteHeader(403)
-			return
-		}
+		err = db.BeginAccess(r.Context(), digest(handle), id.SessionRef, browserProof(c, id, csrf, browserHash), q.Encode(), ar.GetRequestedAt(), access, q.Get("redirect_uri"))
 		if err != nil {
-			w.WriteHeader(503)
+			registrationError(w, err, 403)
 			return
 		}
 		h.Consent(w, r, Consent{ID: handle, CSRF: csrf, ClientID: ar.GetClient().GetID(), Subject: id.Subject, Scopes: slices.Clone(ar.GetRequestedScopes())})
@@ -215,41 +220,42 @@ func interaction(mux *http.ServeMux, db ax.Ledger, h Dependencies, c Config) {
 			return
 		}
 		origQ := rebuilt.URL.Query()
-		if !c.registered(r.Context(), origQ) {
+		client, err := c.registration(r.Context(), origQ, h.Refresh)
+		if err != nil {
+			registrationError(w, err, 403)
+			return
+		}
+		if client.Revision != st.ClientRevision {
 			w.WriteHeader(403)
 			return
 		}
-		p, _ := c.protocol(r.Context(), origQ.Get("client_id"), origQ.Get("redirect_uri"))
+		p, _ := c.protocol(client, origQ.Get("redirect_uri"), c.priv)
 		ar, err := p.NewAuthorizeRequest(r.Context(), rebuilt)
 		if err != nil {
 			w.WriteHeader(400)
 			return
 		}
-		access := ax.Access{Subject: id.Subject, ClientID: ar.GetClient().GetID(), Audience: c.Audience, Scopes: ar.GetRequestedScopes()}
+		access := ax.Access{ClientRevision: client.Revision, Subject: id.Subject, ClientID: ar.GetClient().GetID(), Audience: c.Audience, Scopes: ar.GetRequestedScopes()}
 		if err := h.Bound(r.Context(), id.SessionRef, access); err != nil {
 			c.redirectAccessError(w, r, origQ, err)
 			return
 		}
 		_, promptConsent, _, _ := ssohttp.ParsePrompt(origQ.Get("prompt"))
 		if !promptConsent && h.Consents != nil {
-			remembered, err := c.hasRememberedConsent(r.Context(), db, h, id.Subject, ar.GetClient().GetID(), ar.GetRequestedScopes())
+			_, remembered, err := c.rememberedConsent(r.Context(), db, h, id.Subject, client)
 			if err != nil {
 				ssohttp.RedirectError(w, r, origQ.Get("redirect_uri"), "temporarily_unavailable", origQ.Get("state"), c.Issuer)
 				return
 			}
-			if remembered {
-				c.authorize(db, h, w, rebuilt, "", digest(handle), browserHash, false, st.At, id)
+			if remembered.Covers(access.Scopes, time.Now()) {
+				c.authorize(db, h, w, rebuilt, client, "", digest(handle), browserHash, false, st.At, id)
 				return
 			}
 		}
 		consentHandle, csrf := random(), random()
 		err = db.CompleteLogin(r.Context(), digest(handle), browserHash, digest(consentHandle), id.SessionRef, browserProof(c, id, csrf, browserHash), st.Query, st.At, access, origQ.Get("redirect_uri"))
-		if errors.Is(err, ax.ErrDenied) {
-			w.WriteHeader(403)
-			return
-		}
 		if err != nil {
-			w.WriteHeader(503)
+			registrationError(w, err, 403)
 			return
 		}
 		h.Consent(w, r, Consent{ID: consentHandle, CSRF: csrf, ClientID: ar.GetClient().GetID(), Subject: id.Subject, Scopes: slices.Clone(ar.GetRequestedScopes())})
@@ -337,34 +343,27 @@ func interaction(mux *http.ServeMux, db ax.Ledger, h Dependencies, c Config) {
 			return
 		}
 
+		q := rebuilt.URL.Query()
+		client, err := c.registration(r.Context(), q, h.Refresh)
+		if err != nil {
+			registrationError(w, err, 403)
+			return
+		}
 		if isDeny {
-			q := rebuilt.URL.Query()
-			if !c.registered(r.Context(), q) {
-				w.WriteHeader(403)
-				return
-			}
 			dest, e := db.Deny(r.Context(), digest(r.PostForm.Get("id")), id.SessionRef, pf, q.Get("redirect_uri"), q.Get("state"))
 			if e != nil {
-				if errors.Is(e, ax.ErrDenied) {
-					w.WriteHeader(403)
-					return
-				}
-				w.WriteHeader(503)
+				registrationError(w, e, 403)
 				return
 			}
 			http.Redirect(w, r, dest, 303)
 			return
 		}
-		reqScopes := strings.Split(rebuilt.URL.Query().Get("scope"), " ")
+		reqScopes := strings.Split(q.Get("scope"), " ")
 		wantsOffline := slices.Contains(reqScopes, "offline_access")
-		if wantsOffline && (h.Refresh == nil || !hasOfflineConsent) {
+		if wantsOffline != hasOfflineConsent {
 			w.WriteHeader(400)
 			return
 		}
-		if !wantsOffline && hasOfflineConsent {
-			w.WriteHeader(400)
-			return
-		}
-		c.authorize(db, h, w, rebuilt, digest(r.PostForm.Get("id")), "", "", remember, at, id)
+		c.authorize(db, h, w, rebuilt, client, digest(r.PostForm.Get("id")), "", "", remember, at, id)
 	})
 }

@@ -2,6 +2,7 @@ package consumer
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -44,6 +45,17 @@ func TestLogoutFailure(t *testing.T) {
 			return nil
 		},
 	}
+	clients, err := ax.NewStaticClients(ax.StaticClient{
+		Client: ax.Client{ID: "web", Enabled: true, Revision: "1",
+			GrantTypes:   []ax.GrantType{ax.GrantTypeAuthorizationCode},
+			RedirectURIs: []string{"https://rp.example/callback"},
+			Scopes:       []string{"openid"}, Audiences: []string{"api"}},
+		Secret: rand.Text() + rand.Text(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deps.ClientRegistry = clients
 	handler, endpoint := provider(t, deps)
 	request := func(method string, form url.Values, cookies []*http.Cookie, want int) []*http.Cookie {
 		t.Helper()

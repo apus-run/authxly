@@ -1,7 +1,6 @@
 package fosite
 
 import (
-	"errors"
 	"io"
 	"mime"
 	"net/http"
@@ -22,13 +21,13 @@ func (c Config) tokenHandler(db ax.Ledger, h Dependencies) ([]string, http.Handl
 		grants[name] = handle
 	}
 	if !c.serviceOnly {
-		add("authorization_code", c.redeem)
+		add(ax.GrantTypeAuthorizationCode, c.redeem)
 	}
 	if h.Refresh != nil {
-		add("refresh_token", c.rotateRefresh)
+		add(ax.GrantTypeRefreshToken, c.rotateRefresh)
 	}
 	if h.AllowService != nil {
-		add("client_credentials", c.issueServiceToken)
+		add(ax.GrantTypeClientCredentials, c.issueServiceToken)
 	}
 	if h.Device != nil {
 		add(ax.GrantTypeDeviceCode, c.pollDevice)
@@ -78,7 +77,7 @@ func (c Config) consumeProof(r *http.Request, db ax.Ledger, h Dependencies) erro
 // A failed commit can wrap ErrDenied even when the write took effect.
 func rejectGrant(w http.ResponseWriter, err error, denial string) {
 	reject := oauthErrorWriter(w)
-	if errors.Is(err, ax.ErrCommitUnknown) || !errors.Is(err, ax.ErrDenied) {
+	if !ax.IsDenied(err) {
 		reject(503, "temporarily_unavailable")
 		return
 	}

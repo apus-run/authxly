@@ -143,10 +143,9 @@ func RedirectError(w http.ResponseWriter, r *http.Request, redirectURI, errCode,
 
 // LogoutService serves the RP-Initiated /logout confirmation and execution endpoint.
 type LogoutService struct {
-	Host                    ax.Dependencies
-	Issuer                  func(*http.Request) string
-	VerifyHint              func(ctx context.Context, raw string) (clientID, subject string, ok bool)
-	FallbackLogoutRedirects func(ctx context.Context, clientID string) []string
+	Host       ax.Dependencies
+	Issuer     func(*http.Request) string
+	VerifyHint func(ctx context.Context, raw string) (clientID, subject string, ok bool)
 }
 
 var defaultLogoutPage = template.Must(template.New("logout").Parse(
@@ -216,7 +215,7 @@ func (s LogoutService) Handler() http.Handler {
 // A missing session is a normal logout outcome. A lookup failure is not.
 func (s LogoutService) current(r *http.Request) (ax.Identity, error) {
 	id, err := s.Host.Login.Current(r)
-	if errors.Is(err, ax.ErrDenied) || errors.Is(err, http.ErrNoCookie) {
+	if ax.IsDenied(err) || errors.Is(err, http.ErrNoCookie) {
 		return ax.Identity{}, nil
 	}
 	if id.SessionRef == "" || id.AuthTime.IsZero() {
@@ -271,7 +270,7 @@ func (s LogoutService) renderConfirm(w http.ResponseWriter, r *http.Request, db 
 
 	redirectURI := ""
 	if rawRedirect := params.Get("post_logout_redirect_uri"); rawRedirect != "" && clientID != "" {
-		if s.allowedLogoutRedirect(r.Context(), db, clientID, rawRedirect) {
+		if s.logoutRedirect(r.Context(), clientID, rawRedirect) != nil {
 			redirectURI = rawRedirect
 		}
 	}
@@ -305,22 +304,17 @@ func (s LogoutService) renderConfirm(w http.ResponseWriter, r *http.Request, db 
 	_ = defaultLogoutPage.Execute(w, conf)
 }
 
-func (s LogoutService) allowedLogoutRedirect(ctx context.Context, db ax.Ledger, clientID, target string) bool {
-	u, err := url.Parse(target)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || strings.Contains(target, "#") {
-		return false
+func (s LogoutService) logoutRedirect(ctx context.Context, clientID, target string) *url.URL {
+	if target == "" || clientID == "" {
+		return nil
 	}
-	view, found, err := db.LookupClient(ctx, clientID)
-	if err != nil {
-		return false
+	// ResolveClient validates every registered logout URI as HTTPS.
+	client, found, err := s.Host.ResolveClient(ctx, clientID)
+	if err != nil || !found || !slices.Contains(client.LogoutRedirectURIs, target) {
+		return nil
 	}
-	if found {
-		return slices.Contains(view.LogoutRedirectURIs, target)
-	}
-	if s.FallbackLogoutRedirects != nil {
-		return slices.Contains(s.FallbackLogoutRedirects(ctx, clientID), target)
-	}
-	return false
+	u, _ := url.Parse(target)
+	return u
 }
 
 func (s LogoutService) executeConfirm(w http.ResponseWriter, r *http.Request, db ax.Ledger, issuer string, form url.Values) {
@@ -363,7 +357,7 @@ func (s LogoutService) executeConfirm(w http.ResponseWriter, r *http.Request, db
 
 	if decision == "cancel" {
 		if err := db.CancelLogout(r.Context(), handleHash, id.SessionRef, browserHash, proof); err != nil {
-			if errors.Is(err, ax.ErrDenied) {
+			if ax.IsDenied(err) {
 				w.WriteHeader(http.StatusForbidden)
 				return
 			}
@@ -378,7 +372,7 @@ func (s LogoutService) executeConfirm(w http.ResponseWriter, r *http.Request, db
 
 	st, err := db.ConfirmLogout(r.Context(), handleHash, id.SessionRef, browserHash, proof, time.Now())
 	if err != nil {
-		if errors.Is(err, ax.ErrDenied) {
+		if ax.IsDenied(err) {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
@@ -399,17 +393,14 @@ func (s LogoutService) executeConfirm(w http.ResponseWriter, r *http.Request, db
 		return
 	}
 
-	if st.RedirectURI != "" {
-		u, err := url.Parse(st.RedirectURI)
-		if err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil && u.Fragment == "" {
-			if st.State != "" {
-				q := u.Query()
-				q.Set("state", st.State)
-				u.RawQuery = q.Encode()
-			}
-			http.Redirect(w, r, u.String(), http.StatusSeeOther)
-			return
+	if u := s.logoutRedirect(r.Context(), st.ClientID, st.RedirectURI); u != nil {
+		if st.State != "" {
+			q := u.Query()
+			q.Set("state", st.State)
+			u.RawQuery = q.Encode()
 		}
+		http.Redirect(w, r, u.String(), http.StatusSeeOther)
+		return
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(http.StatusOK)

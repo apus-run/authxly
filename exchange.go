@@ -141,51 +141,41 @@ func (h Dependencies) AuthorizeExchange(ctx context.Context, req TokenExchangeRe
 	}, nil
 }
 
-// PublishExchange atomically commits an RFC 8693 exchanged access token bound
-// to the current subject, optional source session, and requesting confidential
-// client revision, using standard g/ and t/ keys so InspectToken, RevokeToken,
-// RevokeGrant, RevokeSubject, and RevokeSession apply uniformly.
-func (l Ledger) PublishExchange(c context.Context, grantRef, accessHash, sessionRef, clientID, subject, audience string, payload []byte, ttl time.Duration) (bool, error) {
-	if grantRef == "" || accessHash == "" || clientID == "" || subject == "" || audience == "" || len(payload) == 0 || ttl <= 0 {
+// ExchangeIssue is the authorized target of a token exchange.
+type ExchangeIssue struct {
+	ClientRevision string // Registration used for authentication, if supplied.
+	GrantID        GrantID
+	AccessHash     string
+	SessionRef     SessionRef
+	ClientID       ClientID
+	Subject        SubjectID
+	Audience       string
+	Scopes         []string
+	TTL            time.Duration
+}
+
+func (l Ledger) PublishExchange(c context.Context, in ExchangeIssue) (bool, error) {
+	grantRef, accessHash, sessionRef, ttl := string(in.GrantID), in.AccessHash, string(in.SessionRef), in.TTL
+	if grantRef == "" || accessHash == "" || sessionRef == "" || ttl <= 0 {
 		return false, ErrDenied
 	}
+	a := Access{ClientRevision: in.ClientRevision, Subject: string(in.Subject), ClientID: string(in.ClientID), Audience: in.Audience, Scopes: in.Scopes}
+	cl, err := l.externalClient(c, a.ClientID)
+	if err != nil {
+		return false, err
+	}
 	issued := false
-	err := Update(c, l.Store, func(t Tx) error {
+	err = Update(c, l.Store, func(t Tx) error {
 		now := l.now()
-		var sub subjectState
-		if _, e := load(c, t.Get, "subject/"+subject, &sub); e != nil {
+		bind, valid, e := l.bind(c, t, sessionRef, a, "", GrantTypeTokenExchange, cl)
+		if e != nil || !valid {
 			return e
 		}
-		if sub.Disabled {
-			return nil
-		}
-		if sessionRef != "" {
-			b, e := blocked(c, t.Get, sessionRef)
-			if e != nil || b {
-				return e
-			}
-		}
-		var v ClientView
-		foundView, e := load(c, t.Get, "client/"+clientID, &v)
-		if e != nil {
-			return e
-		}
-		if foundView {
-			if !v.Enabled || v.Public || !slices.Contains(v.Audiences, audience) {
-				return nil
-			}
-		}
+		bind.ID = in.GrantID
 		exp := now.Add(ttl)
-		bind := binding{
-			Subject:         subject,
-			Client:          clientID,
-			SubjectRevision: sub.Revision,
-			ClientRevision:  v.Revision,
-		}
 		if e = create(c, t, "g/"+grantRef, grant{
 			Binding: bind,
 			Ref:     sessionRef,
-			Payload: slices.Clone(payload),
 			Expires: exp,
 			Used:    true,
 		}); e != nil {
@@ -194,7 +184,7 @@ func (l Ledger) PublishExchange(c context.Context, grantRef, accessHash, session
 		if e = enqueue(c, t, "g", grantRef, exp.Add(time.Second)); e != nil {
 			return e
 		}
-		if e = create(c, t, "t/"+accessHash, token{Code: grantRef, Expires: exp}); e != nil {
+		if e = create(c, t, "t/"+accessHash, token{Code: grantRef, Audience: in.Audience, Scopes: in.Scopes, Expires: exp}); e != nil {
 			return e
 		}
 		if e = enqueue(c, t, "t", accessHash, exp.Add(time.Second)); e != nil {

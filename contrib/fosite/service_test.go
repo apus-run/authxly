@@ -19,7 +19,7 @@ func TestServiceOnly(t *testing.T) {
 	const issuer = "https://id.example"
 	const secret = "client-secret-used-only-in-tests-123"
 	cfg := fosite.Config{Issuer: issuer, Audience: "orders", Clients: []fosite.Client{
-		{ID: "worker", Secret: secret, Scopes: []string{"read", "write", "openid"}},
+		{Secret: secret, Client: ax.Client{Revision: "v1", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeClientCredentials}, Audiences: []string{"orders"}, ID: "worker", Scopes: []string{"read", "write", "openid"}}},
 	}}
 	deps := ax.Dependencies{
 		Store: memory.New(),
@@ -108,11 +108,10 @@ func TestServiceOnly(t *testing.T) {
 	if info["active"] != true || info["client_id"] != "worker" || info["sub"] != nil {
 		t.Fatal("expected a live service identity")
 	}
-	// The built-in directory also accepts confidential clients without a
-	// redirect. Registering a live revision invalidates the earlier token.
+	// A registration in a different directory must not affect this token.
 	ledger := ax.Ledger{Store: deps.Store, Issuer: issuer}
 	_, err = ledger.SaveClient(t.Context(), ax.ClientView{
-		ID: "worker", Enabled: true, Scopes: []string{"read"}, Audiences: []string{"orders"},
+		ID: "worker", GrantTypes: []ax.GrantType{ax.GrantTypeClientCredentials}, Enabled: true, Scopes: []string{"read"}, Audiences: []string{"orders"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -124,22 +123,24 @@ func TestServiceOnly(t *testing.T) {
 	if err := ledger.SaveClientSecrets(t.Context(), "worker", []ax.ClientSecret{{ID: "current", Hash: hash}}); err != nil {
 		t.Fatal(err)
 	}
-	if request("/introspect", "api", check, 200)["active"] != false {
-		t.Fatal("old token survived a client revision change")
+	if request("/introspect", "api", check, 200)["active"] != true {
+		t.Fatal("unrelated ledger registration overrode static directory")
 	}
 	lookups := 0
-	deps.LookupClient = func(ctx context.Context, id string) (ax.ClientView, bool, error) {
+	deps.ClientRegistry = testRegistry{lookup: func(ctx context.Context, id string) (ax.ClientView, bool, error) {
 		lookups++
 		if ctx.Value(requestKey{}) != "service" {
 			t.Error("client lookup lost request context")
 		}
 		return ledger.LookupClient(ctx, id)
-	}
-	deps.AuthenticateClient = ledger.VerifyClientSecret
+	}, verify: ledger.VerifyClientSecret}
 	cfg.Clients = nil
 	h, err = fosite.NewService(cfg, deps)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if request("/introspect", "api", check, 200)["active"] != false {
+		t.Fatal("old token survived directory change")
 	}
 	result = request("/token", "worker", form, 200)
 	token, _ = result["access_token"].(string)
@@ -163,7 +164,7 @@ func TestServiceOnly(t *testing.T) {
 
 func TestServiceRequirements(t *testing.T) {
 	cfg := fosite.Config{Issuer: "https://op.example", Audience: "api", Clients: []fosite.Client{
-		{ID: "worker", Secret: strings.Repeat("s", 32), Scopes: []string{"read"}},
+		{Secret: strings.Repeat("s", 32), Client: ax.Client{Revision: "v1", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeClientCredentials}, Audiences: []string{"api"}, ID: "worker", Scopes: []string{"read"}}},
 	}}
 	allow := func(context.Context, ax.ServiceIdentity) (bool, error) { return true, nil }
 	var missing *memory.Store
@@ -184,40 +185,47 @@ func TestServiceRequirements(t *testing.T) {
 
 func TestDynamicServiceClient(t *testing.T) {
 	cfg := fosite.Config{Issuer: "https://issuer.example", Audience: "orders"}
-	view := ax.ClientView{ID: "batch", Enabled: true, Scopes: []string{"read"}, Audiences: []string{"orders"}}
+	var updateDuringPolicy bool
+	view := ax.ClientView{ID: "batch", Revision: "v1", GrantTypes: []ax.GrantType{ax.GrantTypeClientCredentials}, Enabled: true, Scopes: []string{"read"}, Audiences: []string{"orders"}}
 	deps := ax.Dependencies{
 		Store: memory.New(),
-		LookupClient: func(_ context.Context, id string) (ax.ClientView, bool, error) {
-			return view, id == "batch", nil
-		},
 		AllowService: func(_ context.Context, svc ax.ServiceIdentity) (bool, error) {
+			if updateDuringPolicy {
+				view.Revision = "v2"
+			}
 			return svc.ClientID == "batch", nil
 		},
 	}
 	if _, err := fosite.NewService(cfg, deps); err == nil {
 		t.Fatal("dynamic clients require separate authentication")
 	}
-	deps.AuthenticateClient = func(_ context.Context, id, secret string) error {
+	deps.ClientRegistry = testRegistry{lookup: func(_ context.Context, id string) (ax.Client, bool, error) { return view, id == "batch", nil }, verify: func(_ context.Context, id, secret string) error {
 		if id != "batch" || secret != "fixture" {
 			return ax.ErrDenied
 		}
 		return nil
-	}
+	}}
 	h, err := fosite.NewService(cfg, deps)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		name, secret string
-		public       bool
-		want         int
+		name, secret   string
+		public, update bool
+		want           int
 	}{
-		{"missing secret", "", false, 401},
-		{"wrong secret", "wrong", false, 401},
-		{"public", "fixture", true, 401},
-		{"confidential", "fixture", false, 200},
+		{"missing secret", "", false, false, 401},
+		{"wrong secret", "wrong", false, false, 401},
+		{"public", "fixture", true, false, 401},
+		{"confidential", "fixture", false, false, 200},
+		{"changed during policy", "fixture", false, true, 400},
 	} {
 		view.Public = tc.public
+		view.GrantTypes = []ax.GrantType{ax.GrantTypeClientCredentials}
+		if tc.public {
+			view.GrantTypes = []ax.GrantType{ax.GrantTypeDeviceCode}
+		}
+		updateDuringPolicy = tc.update
 		r := httptest.NewRequest("POST", "/token", strings.NewReader("grant_type=client_credentials&scope=read"))
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		r.SetBasicAuth("batch", tc.secret)
@@ -275,15 +283,9 @@ func (tx uncertainTx) Commit() error {
 func TestServiceUnknownCommit(t *testing.T) {
 	store := &uncertainStore{Store: memory.New()}
 	cfg := fosite.Config{Issuer: "https://op.example", Audience: "api",
-		Clients: []fosite.Client{{ID: "worker", Scopes: []string{"read"}}}}
+		Clients: []fosite.Client{{Secret: strings.Repeat("s", 32), Client: ax.Client{Revision: "v1", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeClientCredentials}, Audiences: []string{"api"}, ID: "worker", Scopes: []string{"read"}}}}}
 	h, err := fosite.NewService(cfg, ax.Dependencies{
-		Store: store,
-		AuthenticateClient: func(_ context.Context, id, secret string) error {
-			if id != "worker" || secret != "fixture" {
-				return ax.ErrDenied
-			}
-			return nil
-		},
+		Store:        store,
 		AllowService: func(context.Context, ax.ServiceIdentity) (bool, error) { return true, nil },
 	})
 	if err != nil {
@@ -291,10 +293,26 @@ func TestServiceUnknownCommit(t *testing.T) {
 	}
 	r := httptest.NewRequest("POST", "/token", strings.NewReader("grant_type=client_credentials&scope=read"))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	r.SetBasicAuth("worker", "fixture")
+	r.SetBasicAuth("worker", strings.Repeat("s", 32))
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
 	if store.commits != 1 || w.Code != 503 || w.Body.String() != `{"error":"temporarily_unavailable"}` {
 		t.Fatalf("ambiguous commit: %d commits, HTTP %d, expected only temporarily_unavailable", store.commits, w.Code)
 	}
+}
+
+type testRegistry struct {
+	lookup func(context.Context, string) (ax.Client, bool, error)
+	verify func(context.Context, string, string) error
+}
+
+func (r testRegistry) Client(c context.Context, id ax.ClientID) (ax.Client, error) {
+	v, ok, err := r.lookup(c, string(id))
+	if err == nil && !ok {
+		err = ax.ErrNotFound
+	}
+	return v, err
+}
+func (r testRegistry) VerifySecret(c context.Context, id ax.ClientID, secret string) error {
+	return r.verify(c, string(id), secret)
 }

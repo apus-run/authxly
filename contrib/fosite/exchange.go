@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,6 +20,10 @@ func (c Config) exchangeToken(w http.ResponseWriter, r *http.Request, db ax.Ledg
 	entry, status, code := c.basicClient(r)
 	if status != 0 {
 		reject(status, code)
+		return
+	}
+	if !slices.Contains(entry.GrantTypes, ax.GrantTypeTokenExchange) {
+		reject(400, "unauthorized_client")
 		return
 	}
 	for k, vals := range v {
@@ -107,19 +112,15 @@ func (c Config) exchangeToken(w http.ResponseWriter, r *http.Request, db ax.Ledg
 		rejectGrant(w, err, "access_denied")
 		return
 	}
-	if !entry.allowsScopes(dec.Scopes) || !entry.allowsExchange(dec.Audience) {
+	if !entry.Allows(ax.GrantTypeTokenExchange, dec.Audience, dec.Scopes) {
 		reject(400, "access_denied")
 		return
 	}
-	exBody, err := c.marshalAccess(ax.GrantTypeTokenExchange, ax.Access{
-		Subject: source.Subject, ClientID: entry.ID, Audience: dec.Audience, Scopes: dec.Scopes,
-	}, "")
-	if err != nil {
-		reject(503, "temporarily_unavailable")
-		return
-	}
 	newTok := random()
-	issued, err := db.PublishExchange(r.Context(), digest(random()), digest(newTok), ref, entry.ID, source.Subject, dec.Audience, exBody, dec.TTL)
+	issued, err := db.PublishExchange(r.Context(), ax.ExchangeIssue{
+		ClientRevision: entry.Revision, GrantID: ax.GrantID(digest(random())), AccessHash: digest(newTok), SessionRef: ax.SessionRef(ref),
+		ClientID: ax.ClientID(entry.ID), Subject: ax.SubjectID(source.Subject), Audience: dec.Audience, Scopes: dec.Scopes, TTL: dec.TTL,
+	})
 	if err != nil {
 		rejectGrant(w, err, "invalid_grant")
 		return

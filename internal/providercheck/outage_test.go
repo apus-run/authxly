@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -136,15 +137,7 @@ func outageProvider(t *testing.T, engine, issuer, secret string, fail func(strin
 			}
 			return true, nil
 		}),
-		AuthenticateClient: func(_ context.Context, id, pass string) error {
-			if fail("client") {
-				return unavailable
-			}
-			if id != "web" || pass != secret {
-				return ax.ErrDenied
-			}
-			return nil
-		},
+		ClientRegistry: outageClients{testClients(t, secret), fail},
 		ResourceAuth: func(ctx context.Context, id, pass string) (string, error) {
 			if fail("resource") {
 				return "", unavailable
@@ -371,7 +364,7 @@ func testOutages(t *testing.T, engine string) {
 	if w := call("", denied); w.Code != 401 || !strings.Contains(w.Body.String(), "invalid_client") {
 		t.Fatalf("client rejection: %d", w.Code)
 	}
-	for _, fault := range []string{"client", "status", "policy", "sign"} {
+	for _, fault := range []string{"directory", "directory-unknown", "client", "secret-unknown", "status", "policy", "sign"} {
 		serverError(fault, exchange())
 	}
 	w := call("", exchange())
@@ -381,7 +374,7 @@ func testOutages(t *testing.T, engine string) {
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &token) != nil || token.Access == "" {
 		t.Fatalf("exchange after recovery: %d", w.Code)
 	}
-	for _, fault := range []string{"status", "policy", "profile", ""} {
+	for _, fault := range []string{"directory", "directory-unknown", "status", "policy", "profile", ""} {
 		r := get(meta.UserInfo)
 		r.Header.Set("Authorization", "Bearer "+token.Access)
 		if fault == "" {
@@ -393,17 +386,44 @@ func testOutages(t *testing.T, engine string) {
 		}
 	}
 	form := url.Values{"token": {token.Access}}
-	for _, fault := range []string{"resource", "status", "policy"} {
+	for _, fault := range []string{"directory", "directory-unknown", "resource", "status", "policy"} {
 		r := post(meta.Inspect, form)
 		r.SetBasicAuth("rs", "resource-test")
 		serverError(fault, r)
 	}
-	r := post(meta.Revoke, form)
-	r.SetBasicAuth("web", secret)
-	serverError("client", r)
-	r = post(meta.Inspect, form)
+	for _, fault := range []string{"directory", "directory-unknown", "client", "secret-unknown"} {
+		r := post(meta.Revoke, form)
+		r.SetBasicAuth("web", secret)
+		serverError(fault, r)
+	}
+	r := post(meta.Inspect, form)
 	r.SetBasicAuth("rs", "resource-test")
 	if w := call("", r); w.Code != 200 || !strings.Contains(w.Body.String(), `"active":true`) {
 		t.Fatal("token lost after failed revocation")
 	}
+}
+
+type outageClients struct {
+	ax.ClientRegistry
+	fail func(string) bool
+}
+
+func (r outageClients) Client(ctx context.Context, id ax.ClientID) (ax.Client, error) {
+	if r.fail("directory-unknown") {
+		return ax.Client{}, errors.Join(ax.ErrCommitUnknown, ax.ErrDenied)
+	}
+	if r.fail("directory") {
+		return ax.Client{}, unavailable
+	}
+	return r.ClientRegistry.Client(ctx, id)
+}
+
+func (r outageClients) VerifySecret(ctx context.Context, id ax.ClientID, secret string) error {
+	if r.fail("secret-unknown") {
+		return errors.Join(ax.ErrCommitUnknown, ax.ErrDenied)
+	}
+	if r.fail("client") {
+		return unavailable
+	}
+	return r.ClientRegistry.VerifySecret(ctx, id, secret)
 }

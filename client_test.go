@@ -82,7 +82,7 @@ func TestPublicClientViewLedgerAndServiceRejection(t *testing.T) {
 	loopbackEphemeral := schemeHTTP + "127.0.0.1:54321/cb"
 
 	// SaveClient rejects loopback URI for confidential client, accepts for Public client.
-	if _, err := l.SaveClient(ctx, ax.ClientView{
+	if _, err := l.SaveClient(ctx, ax.ClientView{GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode},
 		ID:           "desktop",
 		Enabled:      true,
 		Public:       false,
@@ -93,7 +93,7 @@ func TestPublicClientViewLedgerAndServiceRejection(t *testing.T) {
 		t.Fatalf("confidential SaveClient must reject loopback URI, got %v", err)
 	}
 
-	view, err := l.SaveClient(ctx, ax.ClientView{
+	view, err := l.SaveClient(ctx, ax.ClientView{GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode},
 		ID:           "desktop",
 		Enabled:      true,
 		Public:       true,
@@ -120,7 +120,7 @@ func TestPublicClientViewLedgerAndServiceRejection(t *testing.T) {
 	}
 
 	// Public client MUST be rejected from client_credentials PublishService.
-	if ok, err := l.PublishService(ctx, "st-pub", "desktop", "api", []byte(`{}`), 10*time.Minute); ok || !errors.Is(err, ax.ErrDenied) {
+	if ok, err := l.PublishService(ctx, ax.ServiceIssue{AccessHash: "st-pub", Identity: ax.ServiceIdentity{ClientID: "desktop", Audience: "api", Scopes: []string{"case.read"}}, TTL: 10 * time.Minute}); ok || !errors.Is(err, ax.ErrDenied) {
 		t.Fatalf("public client must be denied PublishService: ok=%v err=%v", ok, err)
 	}
 }
@@ -184,12 +184,13 @@ func TestServiceTokenLifecycleAndClientRevocation(t *testing.T) {
 	}
 
 	// A machine client needs no synthetic browser callback.
-	client := ax.ClientView{ID: "svc-a", Enabled: true, Scopes: []string{"case.read"}, Audiences: []string{"case-api"}}
+	client := ax.ClientView{GrantTypes: []ax.GrantType{ax.GrantTypeClientCredentials}, ID: "svc-a", Enabled: true, Scopes: []string{"case.read"}, Audiences: []string{"case-api"}}
 	for _, invalid := range []ax.ClientView{
 		{ID: "public", Public: true, Scopes: client.Scopes, Audiences: client.Audiences},
 		{ID: "logout", LogoutRedirectURIs: []string{"https://rp.example/logout"}, Scopes: client.Scopes, Audiences: client.Audiences},
 		{ID: "backchannel", BackChannelLogoutURI: "https://rp.example/end", Scopes: client.Scopes, Audiences: client.Audiences},
 	} {
+		invalid.GrantTypes = []ax.GrantType{ax.GrantTypeClientCredentials}
 		if _, err := l.SaveClient(ctx, invalid); !errors.Is(err, ax.ErrDenied) {
 			t.Errorf("%s without redirect: %v", invalid.ID, err)
 		}
@@ -204,12 +205,12 @@ func TestServiceTokenLifecycleAndClientRevocation(t *testing.T) {
 	}
 
 	// Wrong audience rejected by ClientView.
-	if ok, err := l.PublishService(ctx, "st-bad-aud", "svc-a", "other-api", []byte(`{"client":"svc-a"}`), 10*time.Minute); !errors.Is(err, ax.ErrDenied) || ok {
+	if ok, err := l.PublishService(ctx, ax.ServiceIssue{AccessHash: "st-bad-aud", Identity: ax.ServiceIdentity{ClientID: "svc-a", Audience: "other-api", Scopes: []string{"case.read"}}, TTL: 10 * time.Minute}); !errors.Is(err, ax.ErrDenied) || ok {
 		t.Fatalf("PublishService wrong aud = (%v, %v), want (false, ErrDenied)", ok, err)
 	}
 
 	// Valid service token issuance + Committed check + outbox event.
-	ok, err := l.PublishService(ctx, "st-1", "svc-a", "case-api", []byte(`{"client":"svc-a","scope":"case.read"}`), 10*time.Minute)
+	ok, err := l.PublishService(ctx, ax.ServiceIssue{AccessHash: "st-1", Identity: ax.ServiceIdentity{ClientID: "svc-a", Audience: "case-api", Scopes: []string{"case.read"}}, TTL: 10 * time.Minute})
 	if err != nil || !ok {
 		t.Fatalf("PublishService st-1 = (%v, %v)", ok, err)
 	}
@@ -232,13 +233,13 @@ func TestServiceTokenLifecycleAndClientRevocation(t *testing.T) {
 	// Exact clock boundary: valid at expires-1ns, expired at expires.
 	now = now.Add(10*time.Minute - time.Nanosecond)
 	body, exp, err := l.InspectServiceToken(ctx, "st-1")
-	if err != nil || len(body) == 0 || exp.IsZero() {
-		t.Fatalf("InspectServiceToken at expires-1ns = (%q, %v, %v)", body, exp, err)
+	if err != nil || body.ClientID == "" || exp.IsZero() {
+		t.Fatalf("InspectServiceToken at expires-1ns = (%v, %v, %v)", body, exp, err)
 	}
 	now = now.Add(time.Nanosecond)
 	body, _, err = l.InspectServiceToken(ctx, "st-1")
-	if err != nil || body != nil {
-		t.Fatalf("InspectServiceToken at exact expiry = (%q, %v), want nil", body, err)
+	if err != nil || body.ClientID != "" {
+		t.Fatalf("InspectServiceToken at exact expiry = (%v, %v), want nil", body, err)
 	}
 
 	// Cleanup physically removes expired st/ record.
@@ -248,34 +249,35 @@ func TestServiceTokenLifecycleAndClientRevocation(t *testing.T) {
 	}
 
 	// Second token: disabling client immediately invalidates it.
-	if ok, err := l.PublishService(ctx, "st-2", "svc-a", "case-api", []byte(`{"client":"svc-a"}`), 10*time.Minute); err != nil || !ok {
+	if ok, err := l.PublishService(ctx, ax.ServiceIssue{AccessHash: "st-2", Identity: ax.ServiceIdentity{ClientID: "svc-a", Audience: "case-api", Scopes: []string{"case.read"}}, TTL: 10 * time.Minute}); err != nil || !ok {
 		t.Fatalf("PublishService st-2 = (%v, %v)", ok, err)
 	}
 	view.Enabled = false
 	if _, err := l.SaveClient(ctx, view); err != nil {
 		t.Fatalf("disable client: %v", err)
 	}
-	if body, _, err := l.InspectServiceToken(ctx, "st-2"); err != nil || body != nil {
-		t.Fatalf("InspectServiceToken after client disable = (%q, %v), want nil", body, err)
+	if body, _, err := l.InspectServiceToken(ctx, "st-2"); err != nil || body.ClientID != "" {
+		t.Fatalf("InspectServiceToken after client disable = (%v, %v), want nil", body, err)
 	}
 
 	// Third token (no ClientView): owner-checked RevokeServiceToken deletes it and emits EventTokenRevoked.
-	if ok, err := l.PublishService(ctx, "st-3", "svc-b", "case-api", []byte(`svc-b`), 10*time.Minute); err != nil || !ok {
+	registerTestClient(t, l, "svc-b", ax.GrantTypeClientCredentials)
+	if ok, err := l.PublishService(ctx, ax.ServiceIssue{AccessHash: "st-3", Identity: ax.ServiceIdentity{ClientID: "svc-b", Audience: "case-api", Scopes: []string{"case.read"}}, TTL: 10 * time.Minute}); err != nil || !ok {
 		t.Fatalf("PublishService st-3 = (%v, %v)", ok, err)
 	}
 	// Non-owner revoke is a no-op.
-	if err := l.RevokeServiceToken(ctx, "st-3", func(b []byte) bool { return string(b) == "svc-other" }); err != nil {
+	if err := l.RevokeServiceToken(ctx, "st-3", "svc-other"); err != nil {
 		t.Fatalf("non-owner RevokeServiceToken: %v", err)
 	}
-	if body, _, err := l.InspectServiceToken(ctx, "st-3"); err != nil || string(body) != "svc-b" {
-		t.Fatalf("st-3 should survive non-owner revoke, got (%q, %v)", body, err)
+	if body, _, err := l.InspectServiceToken(ctx, "st-3"); err != nil || body.ClientID != "svc-b" {
+		t.Fatalf("st-3 should survive non-owner revoke, got (%v, %v)", body, err)
 	}
 	// Owner revoke deletes it.
-	if err := l.RevokeServiceToken(ctx, "st-3", func(b []byte) bool { return string(b) == "svc-b" }); err != nil {
+	if err := l.RevokeServiceToken(ctx, "st-3", "svc-b"); err != nil {
 		t.Fatalf("owner RevokeServiceToken: %v", err)
 	}
-	if body, _, err := l.InspectServiceToken(ctx, "st-3"); err != nil || body != nil {
-		t.Fatalf("st-3 after owner revoke = (%q, %v), want nil", body, err)
+	if body, _, err := l.InspectServiceToken(ctx, "st-3"); err != nil || body.ClientID != "" {
+		t.Fatalf("st-3 after owner revoke = (%v, %v), want nil", body, err)
 	}
 }
 
@@ -346,7 +348,7 @@ func TestDecoupledClientCredentialsAndDependencies(t *testing.T) {
 	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
 	l := ax.Ledger{Store: memory.New(), Now: func() time.Time { return now }}
 
-	view, err := l.SaveClient(ctx, ax.ClientView{
+	view, err := l.SaveClient(ctx, ax.ClientView{GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode},
 		ID:           "dyn-web",
 		Enabled:      true,
 		RedirectURIs: []string{"https://app.example.com/cb"},
@@ -377,8 +379,7 @@ func TestDecoupledClientCredentialsAndDependencies(t *testing.T) {
 
 	// Wire Dependencies directly with Ledger method values.
 	deps := ax.Dependencies{
-		LookupClient:       l.LookupClient,
-		AuthenticateClient: l.VerifyClientSecret,
+		ClientRegistry: l,
 	}
 	gotView, found, err := deps.ResolveClient(ctx, "dyn-web")
 	if err != nil || !found || gotView.ID != "dyn-web" {
@@ -431,7 +432,7 @@ func TestDecoupledClientCredentialsAndDependencies(t *testing.T) {
 	}
 
 	// Public client is always rejected by VerifyClientSecret.
-	if _, err := l.SaveClient(ctx, ax.ClientView{
+	if _, err := l.SaveClient(ctx, ax.ClientView{GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode},
 		ID:           "dyn-pub",
 		Enabled:      true,
 		Public:       true,
@@ -461,14 +462,7 @@ func TestDecoupledClientCredentialsAndDependencies(t *testing.T) {
 
 	// Operational error propagates fail-closed.
 	backendDown := errors.New("vault unreachable")
-	errDeps := ax.Dependencies{
-		LookupClient: func(context.Context, string) (ax.ClientView, bool, error) {
-			return ax.ClientView{}, false, backendDown
-		},
-		AuthenticateClient: func(context.Context, string, string) error {
-			return backendDown
-		},
-	}
+	errDeps := ax.Dependencies{ClientRegistry: failedRegistry{backendDown}}
 	if _, _, err := errDeps.ResolveClient(ctx, "dyn-web"); !errors.Is(err, backendDown) {
 		t.Fatalf("ResolveClient operational error: got %v", err)
 	}
@@ -483,3 +477,10 @@ func TestDecoupledClientCredentialsAndDependencies(t *testing.T) {
 		t.Fatalf("VerifyClient cancelled: got %v", err)
 	}
 }
+
+type failedRegistry struct{ err error }
+
+func (r failedRegistry) Client(context.Context, ax.ClientID) (ax.Client, error) {
+	return ax.Client{}, r.err
+}
+func (r failedRegistry) VerifySecret(context.Context, ax.ClientID, string) error { return r.err }

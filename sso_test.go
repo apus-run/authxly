@@ -53,12 +53,14 @@ func TestLedgerLoginAndMultiTabIsolation(t *testing.T) {
 	ctx := t.Context()
 	l := ax.Ledger{Store: memory.New()}
 	now := time.Now()
+	appA := registerTestClient(t, l, "app-a", ax.GrantTypeAuthorizationCode)
+	appB := registerTestClient(t, l, "app-b", ax.GrantTypeAuthorizationCode)
 	zero := time.Duration(0)
 
-	if err := l.BeginLogin(ctx, "login-a", "browser-1", "app-a", "client_id=app-a", true, &zero, now); err != nil {
+	if err := l.BeginLogin(ctx, "login-a", "browser-1", appA, "client_id=app-a", true, &zero, now); err != nil {
 		t.Fatalf("begin login-a: %v", err)
 	}
-	if err := l.BeginLogin(ctx, "login-b", "browser-1", "app-b", "client_id=app-b", false, nil, now); err != nil {
+	if err := l.BeginLogin(ctx, "login-b", "browser-1", appB, "client_id=app-b", false, nil, now); err != nil {
 		t.Fatalf("begin login-b: %v", err)
 	}
 
@@ -196,7 +198,8 @@ func TestConsentAfterLogin(t *testing.T) {
 			l := ax.Ledger{Store: memory.New(), Now: func() time.Time { return now }}
 			a := ax.Access{Subject: "alice", ClientID: "web", Audience: "api", Scopes: []string{"read"}}
 			const redirect = "https://app.example/callback"
-			if err := l.BeginLogin(ctx, "login", "browser", "web", "request", false, nil, start); err != nil {
+			web := registerTestClient(t, l, "web", ax.GrantTypeAuthorizationCode)
+			if err := l.BeginLogin(ctx, "login", "browser", web, "request", false, nil, start); err != nil {
 				t.Fatal(err)
 			}
 			now = start.Add(9 * time.Minute)
@@ -242,6 +245,7 @@ func TestConsentBinding(t *testing.T) {
 	now := time.Now()
 	a := ax.Access{Subject: "alice", ClientID: "app", Audience: "api", Scopes: []string{"read"}}
 	const redirect = "https://app.example/callback"
+	registerTestClient(t, l, "app", ax.GrantTypeAuthorizationCode)
 	if err := l.BeginAccess(ctx, "", "session", "proof", "request", now, a, redirect); !errors.Is(err, ax.ErrDenied) {
 		t.Errorf("empty interaction id: %v", err)
 	}

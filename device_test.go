@@ -45,7 +45,8 @@ func TestDeviceAuthorizationLifecycleSlowDownAndRevocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ledger.BeginDevice(ctx, "dev-hash-1", userCode, "cli-app", "api", []string{"read"}, 5*time.Minute, 5*time.Second); err != nil {
+	client := registerTestClient(t, ledger, "cli-app", ax.GrantTypeDeviceCode)
+	if err := ledger.BeginDevice(ctx, "dev-hash-1", userCode, client, "api", []string{"read"}, 5*time.Minute, 5*time.Second); err != nil {
 		t.Fatalf("BeginDevice: %v", err)
 	}
 
@@ -82,7 +83,7 @@ func TestDeviceAuthorizationLifecycleSlowDownAndRevocation(t *testing.T) {
 	}
 
 	// User approves the device code on the verification page.
-	ok, err := ledger.ApproveDevice(ctx, userCode, "alice", "sess-1", []byte(`{"sub":"alice"}`))
+	ok, err := ledger.ApproveDevice(ctx, userCode, "alice", "sess-1")
 	if err != nil || !ok {
 		t.Fatalf("ApproveDevice = (%v, %v), want (true, nil)", ok, err)
 	}
@@ -94,7 +95,7 @@ func TestDeviceAuthorizationLifecycleSlowDownAndRevocation(t *testing.T) {
 
 	// Next poll redeems once and issues a standard Ledger token binding.
 	res, err = ledger.PollDevice(ctx, "dev-hash-1", "cli-app", "tok-1", 10*time.Minute)
-	if err != nil || res.Status != ax.DeviceApproved || res.Subject != "alice" || string(res.Payload) != `{"sub":"alice"}` {
+	if err != nil || res.Status != ax.DeviceApproved || res.Grant.Subject != "alice" || res.Grant.GrantType != ax.GrantTypeDeviceCode {
 		t.Fatalf("approved poll = (%+v, %v)", res, err)
 	}
 
@@ -105,15 +106,15 @@ func TestDeviceAuthorizationLifecycleSlowDownAndRevocation(t *testing.T) {
 	}
 
 	// Issued access token is inspectable via standard Ledger.Token and revoked by RevokeSession.
-	ref, body, err := ledger.Token(ctx, "tok-1")
-	if err != nil || ref != "sess-1" || string(body) != `{"sub":"alice"}` {
-		t.Fatalf("Ledger.Token = (%q, %q, %v)", ref, body, err)
+	token, err := ledger.InspectAccessToken(ctx, "tok-1")
+	if err != nil || token.SessionRef != "sess-1" || token.Subject != "alice" {
+		t.Fatal("wrong device token", token, err)
 	}
 	if err := ledger.RevokeSession(ctx, "sess-1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, body, err := ledger.Token(ctx, "tok-1"); err != nil || body != nil {
-		t.Fatalf("token should be revoked after RevokeSession, got body=%q err=%v", body, err)
+	if token, err := ledger.InspectAccessToken(ctx, "tok-1"); err != nil || token.ID != "" {
+		t.Fatal("token should be revoked", err)
 	}
 }
 
@@ -124,7 +125,8 @@ func TestDeviceDenyAndA26ExpiryBoundary(t *testing.T) {
 
 	// Deny flow.
 	code1, _ := ax.GenerateUserCode()
-	if err := ledger.BeginDevice(ctx, "dev-deny", code1, "cli", "api", []string{"read"}, 5*time.Minute, 5*time.Second); err != nil {
+	client := registerTestClient(t, ledger, "cli", ax.GrantTypeDeviceCode)
+	if err := ledger.BeginDevice(ctx, "dev-deny", code1, client, "api", []string{"read"}, 5*time.Minute, 5*time.Second); err != nil {
 		t.Fatal(err)
 	}
 	ok, err := ledger.DenyDevice(ctx, code1)
@@ -138,7 +140,7 @@ func TestDeviceDenyAndA26ExpiryBoundary(t *testing.T) {
 
 	// A26 exact expiry boundary: now == ExpiresAt must expire immediately.
 	code2, _ := ax.GenerateUserCode()
-	if err := ledger.BeginDevice(ctx, "dev-exp", code2, "cli", "api", []string{"read"}, 5*time.Minute, 5*time.Second); err != nil {
+	if err := ledger.BeginDevice(ctx, "dev-exp", code2, client, "api", []string{"read"}, 5*time.Minute, 5*time.Second); err != nil {
 		t.Fatal(err)
 	}
 	now = now.Add(5 * time.Minute)
@@ -161,14 +163,16 @@ func TestCheckedDeviceRedemption(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = l.BeginDevice(ctx, "device", code, "tv", "api", []string{"read"}, time.Minute, time.Second); err != nil {
+	client := registerTestClient(t, l, "tv", ax.GrantTypeDeviceCode)
+	if err = l.BeginDevice(ctx, "device", code, client, "api", []string{"read"}, time.Minute, time.Second); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := l.ApproveDevice(ctx, code, "alice", "session", []byte("approved")); err != nil || !ok {
+	if ok, err := l.ApproveDevice(ctx, code, "alice", "session"); err != nil || !ok {
 		t.Fatalf("approve: %v %v", ok, err)
 	}
-	check := func(status ax.DeviceStatus, ref string, a ax.Access, payload []byte) error {
-		if status != ax.DeviceApproved || ref != "session" || a.Subject != "alice" || a.ClientID != "tv" || a.Audience != "api" || len(a.Scopes) != 1 || a.Scopes[0] != "read" || string(payload) != "approved" {
+	check := func(status ax.DeviceStatus, g ax.Grant) error {
+		ref, a := g.SessionRef, g.Access()
+		if status != ax.DeviceApproved || ref != "session" || a.Subject != "alice" || a.ClientID != "tv" || a.Audience != "api" || len(a.Scopes) != 1 || a.Scopes[0] != "read" || g.ID != "device" {
 			t.Fatal("wrong approval")
 		}
 		return ax.ErrDenied
@@ -180,8 +184,8 @@ func TestCheckedDeviceRedemption(t *testing.T) {
 		t.Fatal("token committed before approval check")
 	}
 	// The policy may itself read or update the store. Recheck session state at commit.
-	out, err := l.PollDeviceChecked(ctx, "device", "tv", "second", time.Minute, func(_ ax.DeviceStatus, ref string, _ ax.Access, _ []byte) error {
-		return l.RevokeSession(ctx, ref)
+	out, err := l.PollDeviceChecked(ctx, "device", "tv", "second", time.Minute, func(_ ax.DeviceStatus, g ax.Grant) error {
+		return l.RevokeSession(ctx, string(g.SessionRef))
 	})
 	if err != nil || out.Status != ax.DeviceAccessDenied {
 		t.Fatalf("logout: %v %v", out.Status, err)
@@ -191,18 +195,21 @@ func TestCheckedDeviceRedemption(t *testing.T) {
 func TestDeviceClientRevision(t *testing.T) {
 	ctx := t.Context()
 	l := ax.Ledger{Store: memory.New()}
-	client, err := l.SaveClient(ctx, ax.ClientView{ID: "tv", Enabled: true, Audiences: []string{"api"}, Scopes: []string{"read"}})
+	client, err := l.SaveClient(ctx, ax.ClientView{GrantTypes: []ax.GrantType{ax.GrantTypeDeviceCode}, ID: "tv", Enabled: true, Audiences: []string{"api"}, Scopes: []string{"read"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	const code = "BCDF-GHJK"
-	if err := l.BeginDevice(ctx, "device", code, "tv", "api", []string{"read"}, time.Minute, time.Second); err != nil {
+	if err := l.BeginDevice(ctx, "device", code, client, "api", []string{"read"}, time.Minute, time.Second); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := l.SaveClient(ctx, client); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := l.ApproveDevice(ctx, code, "alice", "sid", []byte("record")); ok || err != ax.ErrDenied {
+	if _, found, err := l.LookupDeviceByUserCode(ctx, code); err != nil || found {
+		t.Error("stale device request visible", err)
+	}
+	if ok, err := l.ApproveDevice(ctx, code, "alice", "sid"); ok || err != ax.ErrDenied {
 		t.Fatalf("stale approval: %v %v", ok, err)
 	}
 }
@@ -212,8 +219,9 @@ func TestExpiredDevicePreservesReassignedUserCode(t *testing.T) {
 	now := time.Unix(1700000000, 0)
 	l := ax.Ledger{Store: memory.New(), Now: func() time.Time { return now }}
 	const userCode = "BCDF-GHJK"
+	client := registerTestClient(t, l, "tv", ax.GrantTypeDeviceCode)
 	begin := func(id string) {
-		if err := l.BeginDevice(ctx, id, userCode, "tv", "api", []string{"read"}, time.Minute, time.Second); err != nil {
+		if err := l.BeginDevice(ctx, id, userCode, client, "api", []string{"read"}, time.Minute, time.Second); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -228,5 +236,25 @@ func TestExpiredDevicePreservesReassignedUserCode(t *testing.T) {
 	}
 	if _, found, err := l.LookupDeviceByUserCode(ctx, userCode); err != nil || !found {
 		t.Fatal("new user code lost", err)
+	}
+}
+
+func TestExternalDeviceRevision(t *testing.T) {
+	ctx := t.Context()
+	dir := ax.Ledger{Store: memory.New()}
+	client := registerTestClient(t, dir, "tv", ax.GrantTypeDeviceCode)
+	l := ax.Ledger{Store: memory.New(), Registry: dir}
+	const code = "BCDF-GHJK"
+	if err := l.BeginDevice(ctx, "device", code, client, "api", []string{"read"}, time.Minute, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := l.ApproveDevice(ctx, code, "alice", "sid"); !ok || err != nil {
+		t.Fatal("approve", err)
+	}
+	if _, err := dir.SaveClient(ctx, client); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := l.PollDevice(ctx, "device", "tv", "token", time.Minute); err != nil || got.Status != ax.DeviceAccessDenied {
+		t.Fatal("stale client registration", got.Status, err)
 	}
 }

@@ -30,7 +30,7 @@ if core in modules and not (args.released or args.version):
 releases = {}
 if args.released:
     report = (root / "docs/RELEASE_CANDIDATE.md").read_text(encoding="utf-8")
-    for mod in modules:
+    for mod in dict.fromkeys([core, *modules]):
         path = core_name if mod == core else mod.parent.relative_to(root).as_posix()
         versions = re.findall(rf"^\| *`{re.escape(path)}` *\| *`(v\d+\.\d+\.\d+)` *\|", report, re.M)
         if len(versions) != 1:
@@ -43,6 +43,15 @@ settings = json.loads(subprocess.check_output(
 go = Path(settings["GOROOT"]) / "bin/go"
 cache = Path(settings["GOMODCACHE"]) / "cache/download"
 base = dict(os.environ, GOWORK="off", GOTOOLCHAIN="local", GOROOT=settings["GOROOT"], GOFLAGS="")
+
+
+def fixture(path):
+    # The root release contains the matching consumer suite for both adapters.
+    # Older adapter tags may predate the shared logout tests.
+    if args.released or args.version:
+        tag = releases[core] if args.released else f"contrib/fosite/{args.version}"
+        return subprocess.check_output(["git", "show", f"refs/tags/{tag}:{path}"], cwd=root)
+    return (root / path).read_bytes()
 
 
 def preview(mod, name, work, env):
@@ -85,12 +94,12 @@ for mod in modules:
         tests = []
         expected = {name: version}
         if name.endswith("/contrib/fosite"):
-            (work / "service_test.go").write_bytes((root / "examples/service_test.go").read_bytes())
+            (work / "service_test.go").write_bytes(fixture("examples/service_test.go"))
             tests.append("Example_service")
         if not args.version and name.endswith(("/contrib/fosite", "/contrib/zitadel")):
-            fixtures = root / "scripts/testdata"
+            fixtures = Path("scripts/testdata")
             for src in (fixtures / "logout_test.go", fixtures / mod.parent.name / "provider_test.go"):
-                (work / src.name).write_bytes(src.read_bytes())
+                (work / src.name).write_bytes(fixture(src))
             tests.append("TestLogoutFailure")
             if args.released:
                 # Adapters are versioned independently and may pin different core releases.

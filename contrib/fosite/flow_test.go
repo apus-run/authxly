@@ -102,7 +102,8 @@ func exchange(in input) result {
 	w := httptest.NewRecorder()
 	st := probe{pgStore(db), in}
 	d := Dependencies{Store: st, Status: ax.StatusFunc(func(context.Context, string, string) (bool, error) { return true, nil }), Policy: ax.PolicyFunc(func(context.Context, ax.Access) (bool, error) { return true, nil })}
-	_, token := c.tokenHandler(ax.Ledger{Store: st}, d)
+	must(c.prepareClients(&d))
+	_, token := c.tokenHandler(ax.Ledger{Store: st, Issuer: c.Issuer, Registry: d.ClientRegistry}, d)
 	token(w, r)
 	return result{w.Code, os.Getpid(), w.Body.Bytes()}
 }
@@ -139,7 +140,7 @@ func runFlow(t *testing.T, db *sql.DB, backend ax.Store) {
 	mux := http.NewServeMux()
 	srv := httptest.NewTLSServer(ax.Wrap(mux))
 	defer srv.Close()
-	c := Config{Audience: "api", Issuer: srv.URL, Secret: random(), Key: x509.MarshalPKCS1PrivateKey(key), Clients: []Client{{ID: "web", Redirect: callback, Secret: random(), Scopes: []string{"openid", "profile", "read"}}, {ID: "sign", Redirect: second, Secret: random(), Scopes: []string{"openid", "profile"}}}}
+	c := Config{Audience: "api", Issuer: srv.URL, Secret: random(), Key: x509.MarshalPKCS1PrivateKey(key), Clients: []Client{{Secret: random(), Client: ax.Client{Revision: "v1", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode}, Audiences: []string{"api"}, ID: "web", RedirectURIs: []string{callback}, Scopes: []string{"openid", "profile", "read"}}}, {Secret: random(), Client: ax.Client{Revision: "v1", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode}, Audiences: []string{"api"}, ID: "sign", RedirectURIs: []string{second}, Scopes: []string{"openid", "profile"}}}}}
 	loginProof := random()
 	mux.HandleFunc("POST /test-login", func(w http.ResponseWriter, r *http.Request) {
 		if r.FormValue("proof") != loginProof {

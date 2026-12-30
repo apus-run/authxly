@@ -19,6 +19,12 @@ var (
 // proof of rollback. Never replay issuance or release a credential on this error.
 var ErrCommitUnknown = errors.New("authxly: commit outcome unknown")
 
+// IsDenied reports a definitive rejection. A commit failure may wrap
+// ErrDenied but must still be handled as an unknown outcome.
+func IsDenied(err error) bool {
+	return errors.Is(err, ErrDenied) && !errors.Is(err, ErrCommitUnknown)
+}
+
 // Standard transactional protocol event kinds (SPEC §10).
 const (
 	EventInteractionStarted      = "interaction.started"
@@ -130,6 +136,8 @@ type SessionSource interface {
 
 // Access describes an authorization decision tuple.
 type Access struct {
+	// ClientRevision pins a previously checked registration when supplied.
+	ClientRevision              string
 	Subject, ClientID, Audience string
 	Scopes                      []string
 }
@@ -185,14 +193,6 @@ type LogoutConfirmation struct {
 // EndSession terminates the exact host session identified by sessionRef.
 // Implementations must be idempotent and never revoke other sessions.
 type EndSession func(ctx context.Context, sessionRef string) error
-
-// ClientView restricts a native registration. It never holds client secrets.
-type ClientView struct {
-	ID, Revision                                        string
-	Enabled, Public                                     bool
-	BackChannelLogoutURI                                string
-	RedirectURIs, LogoutRedirectURIs, Scopes, Audiences []string
-}
 
 // ServiceIdentity identifies a non-interactive client_credentials grant request.
 // It carries no human subject or browser session.

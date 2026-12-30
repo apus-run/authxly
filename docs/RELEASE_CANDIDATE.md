@@ -16,7 +16,7 @@
 | A06 | 静默授权 | [TestSSOM14](../internal/providercheck/sso_test.go) 未登录或缺少同意时不展示 UI。[TestP1M2FositeEndToEnd](../internal/providercheck/p1_m2_test.go) 验证已记住同意时可静默换码 |
 | A07 | 拒绝同意 | [TestCompare](../internal/providercheck/compare_test.go) 的 `deny` 检查 `access_denied`、原 state、无 code 及重复拒绝失败 |
 | A08 | 未登记回调与重复参数 | [TestClientBoundary](../contrib/fosite/provider_test.go) 拒绝其他回调。[TestMemoryFlow](../contrib/fosite/flow_test.go) 检查重复回调返回 400 且无 Location |
-| A09 | 确认前变更客户端版本 | [TestCompare](../internal/providercheck/compare_test.go) 的 `revision` 在双引擎展示同意页后仅更新客户端版本。旧请求被拒绝，无重定向、无授权通知。新请求只签发一次授权并完成换码、验签和 UserInfo 校验 |
+| A09 | 确认前变更客户端版本 | [TestCompare](../internal/providercheck/compare_test.go) 的 `revision` 与 `external-revision` 在两个引擎分别使用同库和外部目录，展示同意页后仅更新版本。旧请求被拒绝，无重定向、无授权通知。新请求只签发一次授权并完成换码、验签和 UserInfo 校验 |
 | A10 | 策略拒绝与部分范围 | [TestPolicyAllowAndDeny](../contrib/authzly/adapter_test.go) 覆盖范围、受众和依赖错误。[TestCompare](../internal/providercheck/compare_test.go) 的 `policy-before` 检查兑换前撤权 |
 | A11 | 依赖不可用 | [TestDependencyOutages](../internal/providercheck/outage_test.go) 在双引擎的授权、确认、换码、UserInfo、内省、撤销、退出及 JWKS 路径注入故障，验证脱敏和不交付凭据，区分提交前取钥失败与提交后清理失败。[TestSSOM14](../internal/providercheck/sso_test.go) 验证登录服务恢复后可继续原交互。[刷新测试](../internal/providercheck/hardening_review_test.go) 另验 Fosite 原刷新令牌可用 |
 | A12 | 同码并发和重用 | [TestCompare](../internal/providercheck/compare_test.go) 的 `concurrent` 只允许一次成功。[TestFlow](../contrib/fosite/flow_test.go) 用 PostgreSQL 双进程检查重用撤权 |
@@ -37,16 +37,30 @@
 
 ### 1.1 刷新、设备授权、令牌交换与 DPoP 回归
 
-本次发布包含以下 P0 修复。已发布模块及对应提交见 [§5.3](#53-正式版本安装验收)。现有凭据的处理见 [SPEC §10](SPEC.md#10-事件与恢复)。
+[§5.3 的维护版](#53-正式版本安装验收)已包含这些 P0 修复，存量凭据处理见 [SPEC §10](SPEC.md#10-事件与恢复)。下表按工作区源码复验。第一阶段改版尚未发布，切换要求见 [SPEC §6.2](SPEC.md#62-第一阶段迁移边界)。
 
 | 场景 | 验收证据 |
 |---|---|
 | 刷新族撤销 | [TestRefreshGrantLifetime](../refresh_test.go) 将时钟推进到授权记录清理后，验证正常刷新族仍可用，清理前后主动撤销、两条换码路径的授权码重用、旧记录撤销均持续生效。[TestExpiredRefreshHasNoEffectBeforeCleanup](../refresh_test.go) 验证过期凭据不能撤销后继令牌 |
 | 刷新范围 | [TestP1M2FositeEndToEnd](../internal/providercheck/p1_m2_test.go) 验证移除 `profile` 后 UserInfo 不再返回姓名。[扩展端到端测试](../internal/providercheck/rfc_extensions_test.go) 验证移除 `openid` 后返回 401，原访问令牌和刷新族范围不变 |
-| 设备与交换 | [TestCheckedDeviceRedemption](../device_test.go) 验证策略拒绝及提交前退出。[TestDeviceClientRevision](../device_test.go) 验证客户端登记变化使旧申请失效。[TestGrantRegistration](../contrib/fosite/provider_test.go) 核对授权类型、回调、登记范围与动态受众。[TestP2RFCExtensionsFositeEndToEnd](../internal/providercheck/rfc_extensions_test.go) 验证无效设备记录不签发、收窄令牌用于交换时的范围、受众隔离与撤销归属。清理后复查已撤销令牌，并以一枚未撤销的令牌作对照 |
+| 设备与交换 | [TestCheckedDeviceRedemption](../device_test.go) 验证策略拒绝及提交前退出。[TestDeviceClientRevision](../device_test.go) 和 [TestExternalDeviceRevision](../device_test.go) 验证本地及外部目录更新后，旧申请无法继续批准或轮询签发。[TestGrantRegistration](../contrib/fosite/provider_test.go) 在客户端认证期间更新登记，验证 PAR 和设备申请拒绝旧版本，重试可成功。[TestP2RFCExtensionsFositeEndToEnd](../internal/providercheck/rfc_extensions_test.go) 验证无效设备记录不签发、收窄令牌用于交换时的范围、受众隔离与撤销归属。清理后复查已撤销令牌，并以一枚未撤销的令牌作对照 |
 | DPoP 记录时机 | 同一扩展测试覆盖授权码、刷新、设备、交换和机器授权。客户端认证失败后同一证明仍可用于合法请求，成功消费后再次使用被拒绝 |
 | 交换边界与清理 | [TestExchangeDecisionBounds](../exchange_test.go) 核对策略结果的受众和范围。[TestExchangeCleanupAtScheduledTime](../exchange_test.go) 检查交换授权与令牌按期删除 |
 | 提交结果未知 | [TestRefreshUnknownCommit](../refresh_test.go) 检查轮换失败不交付授权、已提交的撤销仍生效。扩展端到端测试在设备申请、交换签发和 DPoP 写入提交后模拟回执丢失，要求 503 且无凭据 |
+
+### 1.2 第一阶段工作区验收
+
+| 行为 | 回归测试 |
+|---|---|
+| 单一目录 | [TestClientRegistry](../registry_test.go) 对照静态与账本目录，检查密钥、未知客户端、切片隔离和空白名单。[TestServiceOnly](../contrib/fosite/service_test.go) 验证无关的账本登记不会覆盖静态目录 |
+| 强类型授权 | [TestTypedGrantIsAuthoritative](../registry_test.go) 在协议数据与账本冲突时检查主体、受众、实际范围、刷新上限及归属。越界轮换失败后原凭据仍可用 |
+| 创建与消费请求 | [TestRequestRegistrationRevision](../registry_test.go) 在同库和外部目录复核登录、PAR、设备请求的登记版本。[TestPARCommitUnknown](../par_test.go) 检查消费回执丢失后不返回请求，也不允许重复消费 |
+| 版本与白名单 | [TestExternalRegistryRevision](../registry_test.go) 检查登录、PAR、批准与拒绝、静默同意、访问和刷新，并确认漏传外部目录时凭据不可用。[TestGrantTypesAreExplicit](../registry_test.go) 和 [TestP2RFCExtensionsFositeEndToEnd](../internal/providercheck/rfc_extensions_test.go) 检查实例已启用但客户端未获准的授权类型 |
+| 签发与目录故障 | [TestDynamicServiceClient](../contrib/fosite/service_test.go) 验证策略执行期间版本变化后不签发机器令牌。[TestExchangeOnlyClient](../contrib/fosite/provider_test.go) 验证静态客户端可只登记交换目标受众。[TestDependencyOutages](../internal/providercheck/outage_test.go) 验证换码、UserInfo、内省和撤销遇到目录故障时返回 503，包括提交结果未知与拒绝同时发生的情况 |
+| 外部目录完整流程 | [TestP1M2FositeEndToEnd](../internal/providercheck/p1_m2_test.go) 只在外部目录登记，检查换码、公共客户端不附赠刷新令牌、撤销、退出回跳、目录故障或缺少版本后的重试、仅向新地址投递及无目标时的跳过统计。[TestConsentReadFailure](../contrib/fosite/provider_test.go) 检查历史同意读取失败后不覆盖原记录 |
+| 退出地址复查 | [TestRegistryLogoutRecheck](../internal/providercheck/registry_test.go) 在两个引擎覆盖静态地址、提交前撤下地址、停用及目录故障。协议库中残留相同地址也不回退 |
+
+本阶段只验收授权模型和目录，不涉及事务重试接口、统一交互、替换路由或 Worker。工作区联调不能证明未发布模块可以通过正式版本独立安装。
 
 ## 2. 提供方能力矩阵
 
@@ -61,7 +75,7 @@ ZITADEL 一列仅指使用 [`*zitadel.Storage`](../contrib/zitadel/storage.go) �
 | 内省与撤销 | `ResourceAuth` | `ResourceAuth` | `ResourceAuth`。关闭时从发现文档移除，路径返回 404 |
 | RP 发起退出 | `EndSession` | 不支持 | `EndSession`。关闭时从发现文档移除，路径返回 404 |
 | 刷新轮换、长期同意、后通道退出 | 按配置启用 | 不支持 | 未接入 |
-| 动态客户端 | `LookupClient`、`AuthenticateClient` | 动态目录须配凭据验证器 | 原生存储提供登记信息，可委托 `AuthenticateClient` |
+| 客户端目录 | 静态配置或 `ClientRegistry` | 仅机密客户端 | `ClientRegistry` 生成原生客户端，限 Basic 授权码 |
 | 动态密钥与扩展声明 | 活跃签名器须为 RSA 私钥，支持 ID Token 和 UserInfo 扩展声明 | 无 OIDC 签名与声明 | `WithKeySet` 提供动态 JWKS，保留原生签名器。扩展声明接入 UserInfo |
 | 设备授权、令牌交换、PAR、JAR | 按配置启用 | 不支持 | 未接入 |
 | DPoP | 仅令牌端点证明校验与防重放 | 同左 | 未接入 |
@@ -93,16 +107,16 @@ DPoP 校验成功后仍签发 Bearer。完整的发送方约束不在上述能�
 
 ### 5.1 自动化验收复跑
 
-从仓库根目录执行。普通 `go test ./...` 只遍历当前 Go 模块。[verify.sh](../verify.sh) 关闭工作区，检查根模块依赖并逐模块运行只读 `go vet` 和竞态测试。全量运行需备齐对应 Go 工具链和依赖，SQLite 测试需要 CGO 与 C 编译器。
+从仓库根目录执行。普通 `go test ./...` 只遍历当前 Go 模块。[verify.sh](../verify.sh) 始终关闭工作区检查根模块零依赖。当前分支用 `--workspace` 联调子模块并逐模块运行只读 `go vet` 和竞态测试。未指定该选项时，子模块只读取各自的版本依赖，尚未包含本地新接口。全量运行需备齐对应 Go 工具链和依赖，SQLite 测试需要 CGO 与 C 编译器。
 
 ```sh
 ./verify.sh --root-only
-./verify.sh
-AUTHXLY_PG=1 ./verify.sh
-(cd contrib/fosite && GOWORK=off go test -mod=readonly -tags standalone -race -count=1 ./...)
+./verify.sh --workspace
+AUTHXLY_PG=1 ./verify.sh --workspace
+(cd contrib/fosite && go test -mod=readonly -tags standalone -race -count=1 ./...)
 ```
 
-[双引擎测试](../internal/providercheck/go.mod)通过本地替换组合当前源码。核对发布版本的实际依赖与退出行为，请按 §5.2 在独立项目中复验。
+[双引擎测试](../internal/providercheck/go.mod)通过本地替换组合当前源码。`--workspace` 还会用当前源码复验两套[退出故障测试](../scripts/testdata/logout_test.go)。核对发布版本的实际依赖与退出行为，请按 §5.2 在独立项目中复验。
 
 带 `AUTHXLY_PG=1` 的命令包含全量检查。[临时主备脚本](../contrib/fosite/run.sh)要求以普通用户运行，PATH 中有 `initdb`、`pg_ctl`、`psql`、`pg_basebackup` 和 `openssl`，本地端口 55439、55440 空闲。默认运行跳过需要临时 PostgreSQL 的用例。
 
@@ -121,6 +135,8 @@ AUTHXLY_PG=1 ./verify.sh
 ```
 
 ### 5.2 子模块发布与验证
+
+下面是发布流程，须在新根模块可解析并更新适配器依赖后执行。复查 §5.3 时，脚本从该表指定的根模块 Git 标签读取机器授权示例和两个引擎的退出测试，须在本地保留该标签。工作区联调使用当前源码。
 
 1. 对外模块只能依赖可解析的版本，不能依赖本地 `replace` 或占位版本。若多个模块同时变更，按根模块、存储模块、适配器的依赖顺序逐个执行验证和发布。
 2. 运行全量验证以准备依赖缓存。执行 `python3 scripts/check_consumer.py`，在临时文件代理中预演本地子模块。临时版本不会上传。

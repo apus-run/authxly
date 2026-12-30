@@ -1,0 +1,55 @@
+package zitadel
+
+import (
+	"context"
+	"net/url"
+	"slices"
+	"time"
+
+	ax "github.com/apus-run/authxly"
+	"github.com/zitadel/oidc/v3/pkg/oidc"
+	"github.com/zitadel/oidc/v3/pkg/op"
+)
+
+// Only the native code flow with Basic authentication and opaque tokens
+// is implemented by this adapter. Native storage supplies keys, not clients.
+type codeClient struct{ registration ax.Client }
+
+func (s *Storage) GetClientByClientID(ctx context.Context, id string) (op.Client, error) {
+	v, ok, err := s.deps.ResolveClient(ctx, id)
+	if err != nil {
+		return nil, dependencyError(ctx, err)
+	}
+	if !ok || v.Public || !v.Allows(ax.GrantTypeAuthorizationCode, s.audience, []string{"openid"}) {
+		return nil, ax.ErrDenied
+	}
+	return codeClient{v}, nil
+}
+func (c codeClient) GetID() string          { return c.registration.ID }
+func (c codeClient) RedirectURIs() []string { return slices.Clone(c.registration.RedirectURIs) }
+func (c codeClient) PostLogoutRedirectURIs() []string {
+	return slices.Clone(c.registration.LogoutRedirectURIs)
+}
+func (codeClient) ApplicationType() op.ApplicationType { return op.ApplicationTypeWeb }
+func (codeClient) AuthMethod() oidc.AuthMethod         { return oidc.AuthMethodBasic }
+func (codeClient) ResponseTypes() []oidc.ResponseType {
+	return []oidc.ResponseType{oidc.ResponseTypeCode}
+}
+func (codeClient) GrantTypes() []oidc.GrantType { return []oidc.GrantType{oidc.GrantTypeCode} }
+func (codeClient) LoginURL(id string) string {
+	return "/login/username?authRequestID=" + url.QueryEscape(id)
+}
+func (codeClient) AccessTokenType() op.AccessTokenType { return op.AccessTokenTypeBearer }
+func (codeClient) IDTokenLifetime() time.Duration      { return time.Hour }
+func (codeClient) DevMode() bool                       { return false }
+func (codeClient) RestrictAdditionalIdTokenScopes() func([]string) []string {
+	return slices.Clone[[]string]
+}
+func (codeClient) RestrictAdditionalAccessTokenScopes() func([]string) []string {
+	return slices.Clone[[]string]
+}
+func (c codeClient) IsScopeAllowed(scope string) bool {
+	return slices.Contains(c.registration.Scopes, scope)
+}
+func (codeClient) IDTokenUserinfoClaimsAssertion() bool { return false }
+func (codeClient) ClockSkew() time.Duration             { return 0 }

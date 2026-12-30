@@ -3,7 +3,6 @@ package fosite
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/url"
 	"slices"
@@ -14,100 +13,93 @@ import (
 	"github.com/ory/fosite/handler/openid"
 )
 
-func (c Config) registered(ctx context.Context, q url.Values) bool {
+func (c Config) registration(ctx context.Context, q url.Values, refresh *ax.RefreshConfig) (ax.Client, error) {
+	client, found, err := c.resolveClient(ctx, q.Get("client_id"))
+	if err != nil {
+		return ax.Client{}, err
+	}
+	if !found {
+		return ax.Client{}, ax.ErrDenied
+	}
+	return client, c.validateRegistration(client, q, refresh)
+}
+
+func (c Config) validateRegistration(client ax.Client, q url.Values, refresh *ax.RefreshConfig) error {
 	if q.Get("response_type") != "code" {
-		return false
+		return ax.ErrDenied
 	}
 	for k, values := range q {
 		switch k {
 		case "client_id", "redirect_uri", "scope", "state", "code_challenge", "code_challenge_method", "response_type", "nonce", "prompt", "max_age":
 		default:
-			return false
+			return ax.ErrDenied
 		}
 		if len(values) != 1 {
-			return false
+			return ax.ErrDenied
 		}
 		for _, ch := range values[0] {
 			if ch < 0x20 || ch == 0x7f {
-				return false
+				return ax.ErrDenied
 			}
 		}
 	}
 	for _, k := range []string{"client_id", "redirect_uri", "scope", "state", "code_challenge", "code_challenge_method", "response_type"} {
 		if len(q[k]) != 1 || q.Get(k) == "" {
-			return false
+			return ax.ErrDenied
 		}
 	}
-	client, found, err := c.resolveClient(ctx, q.Get("client_id"))
-	if err != nil || !found || !c.matchClientRedirect(client, q.Get("redirect_uri")) || q.Get("code_challenge_method") != "S256" {
-		return false
+	if client.ID != q.Get("client_id") || !client.MatchesRedirect(q.Get("redirect_uri")) || q.Get("code_challenge_method") != "S256" {
+		return ax.ErrDenied
 	}
 	scopes := strings.Split(q.Get("scope"), " ")
-	seen := map[string]bool{}
-	for _, sc := range scopes {
-		if seen[sc] || !slices.Contains(client.Scopes, sc) {
-			return false
+	if !client.Allows(ax.GrantTypeAuthorizationCode, c.Audience, scopes) {
+		return ax.ErrDenied
+	}
+	if slices.Contains(scopes, "offline_access") && (refresh == nil || !slices.Contains(client.GrantTypes, ax.GrantTypeRefreshToken)) {
+		return ax.ErrDenied
+	}
+	if slices.Contains(scopes, "openid") {
+		if q.Get("nonce") == "" {
+			return ax.ErrDenied
 		}
-		seen[sc] = true
+	} else if q.Has("nonce") || slices.Contains(scopes, "profile") || slices.Contains(scopes, "email") {
+		return ax.ErrDenied
 	}
-	if seen["openid"] {
-		return q.Get("nonce") != ""
-	}
-	return !q.Has("nonce") && !seen["profile"] && !seen["email"]
+	return nil
 }
 
-// isNativePublicClient returns true for RFC 8252 native public clients (non-HTTPS
-// loopback or private-use URI scheme). Per RFC 8252 §8.6, native public clients
-// must never silently bypass interactive user consent.
-func (c Config) isNativePublicClient(ctx context.Context, clientID string) bool {
-	cl, ok, err := c.resolveClient(ctx, clientID)
-	if err != nil || !ok || !cl.Public {
-		return false
+func registrationError(w http.ResponseWriter, err error, denied int) {
+	if !ax.IsDenied(err) {
+		denied = http.StatusServiceUnavailable
 	}
-	if len(cl.redirects) > 0 {
-		for _, u := range cl.redirects {
-			if !strings.HasPrefix(u, "https://") {
-				return true
-			}
-		}
-		return false
-	}
-	return !strings.HasPrefix(cl.Redirect, "https://")
+	w.WriteHeader(denied)
 }
 
-func (c Config) hasRememberedConsent(ctx context.Context, db ax.Ledger, h Dependencies, subject, clientID string, scopes []string) (bool, error) {
-	if h.Consents == nil || c.isNativePublicClient(ctx, clientID) {
-		return false, nil
+// Native public clients always require interactive consent. Both lookup and
+// saving must refer to the same registration that was shown to the user.
+func (c Config) rememberedConsent(ctx context.Context, db ax.Ledger, h Dependencies, subject string, client ax.Client) (ax.ConsentKey, ax.RememberedConsent, error) {
+	if client.Public && slices.ContainsFunc(client.RedirectURIs, func(u string) bool { return !strings.HasPrefix(u, "https://") }) {
+		return ax.ConsentKey{}, ax.RememberedConsent{}, nil
 	}
-	key, ok, err := db.ConsentKeyFor(ctx, subject, clientID, c.Audience)
-	if err != nil || !ok {
-		return false, err
+	key, ok, err := db.ConsentKeyFor(ctx, subject, client.ID, c.Audience)
+	if err != nil || !ok || key.ClientRevision != client.Revision {
+		return ax.ConsentKey{}, ax.RememberedConsent{}, err
 	}
 	rc, found, err := h.Consents.Find(ctx, key)
-	if err != nil || !found {
-		return false, err
+	if !found {
+		rc = ax.RememberedConsent{}
 	}
-	now := time.Now()
-	if db.Now != nil {
-		now = db.Now()
-	}
-	return rc.Covers(scopes, now), nil
+	return key, rc, err
 }
 
-func (c Config) saveRememberedConsent(ctx context.Context, db ax.Ledger, h Dependencies, subject, clientID string, approved []string) {
-	if h.Consents == nil || len(approved) == 0 || c.isNativePublicClient(ctx, clientID) {
-		return
-	}
-	key, ok, err := db.ConsentKeyFor(ctx, subject, clientID, c.Audience)
-	if err != nil || !ok {
+func (c Config) saveRememberedConsent(ctx context.Context, db ax.Ledger, h Dependencies, subject string, client ax.Client, approved []string) {
+	key, prev, err := c.rememberedConsent(ctx, db, h, subject, client)
+	if err != nil || key.ClientID == "" {
 		return
 	}
 	now := time.Now()
-	if db.Now != nil {
-		now = db.Now()
-	}
 	merged := slices.Clone(approved)
-	if prev, found, err := h.Consents.Find(ctx, key); err == nil && found && (prev.ExpiresAt.IsZero() || now.Before(prev.ExpiresAt)) {
+	if prev.ExpiresAt.IsZero() || now.Before(prev.ExpiresAt) {
 		for _, sc := range prev.Scopes {
 			if !slices.Contains(merged, sc) {
 				merged = append(merged, sc)
@@ -120,27 +112,21 @@ func (c Config) saveRememberedConsent(ctx context.Context, db ax.Ledger, h Depen
 	})
 }
 
-func (c Config) authorize(db ax.Ledger, h Dependencies, w http.ResponseWriter, r *http.Request, pending, loginID, browser string, remember bool, at time.Time, id ax.Identity) {
+func (c Config) authorize(db ax.Ledger, h Dependencies, w http.ResponseWriter, r *http.Request, client ax.Client, pending, loginID, browser string, remember bool, at time.Time, id ax.Identity) {
 	ctx := r.Context()
 	q := r.URL.Query()
-	if !c.registered(ctx, q) {
-		http.Error(w, "bad request", 400)
-		return
-	}
-	p, m := c.protocol(ctx, q.Get("client_id"), q.Get("redirect_uri"))
+	p, m := c.protocol(client, q.Get("redirect_uri"), c.priv)
 	ar, err := p.NewAuthorizeRequest(ctx, r)
 	if err != nil {
 		http.Error(w, "request rejected", 400)
 		return
 	}
-	access := ax.Access{Subject: id.Subject, ClientID: ar.GetClient().GetID(), Audience: c.Audience, Scopes: slices.Clone(ar.GetRequestedScopes())}
+	access := ax.Access{ClientRevision: client.Revision, Subject: id.Subject, ClientID: ar.GetClient().GetID(), Audience: c.Audience, Scopes: slices.Clone(ar.GetRequestedScopes())}
 	if err := h.Bound(ctx, id.SessionRef, access); err != nil {
 		if pending == "" {
 			c.redirectAccessError(w, r, q, err)
-		} else if errors.Is(err, ax.ErrDenied) {
-			w.WriteHeader(403)
 		} else {
-			w.WriteHeader(503)
+			registrationError(w, err, 403)
 		}
 		return
 	}
@@ -168,7 +154,7 @@ func (c Config) authorize(db ax.Ledger, h Dependencies, w http.ResponseWriter, r
 		w.WriteHeader(500)
 		return
 	}
-	rec := record{Version: 1, Issuer: c.Issuer, Audience: c.Audience, ClientID: ar.GetClient().GetID()}
+	var rec record
 	for _, a := range m.AuthorizeCodes {
 		rec.Code = pack(a.Requester)
 	}
@@ -176,10 +162,9 @@ func (c Config) authorize(db ax.Ledger, h Dependencies, w http.ResponseWriter, r
 		rec.PKCE = pack(a)
 	}
 	if a := m.IDSessions[code]; a != nil {
-		rec.Open = true
 		rec.OIDC = pack(a)
 	}
-	if rec.Code.ID == "" || rec.PKCE.ID != rec.Code.ID || rec.Open != ar.GetGrantedScopes().Has("openid") || (rec.Open && rec.OIDC.ID != rec.Code.ID) {
+	if rec.Code.ID == "" || rec.PKCE.ID != rec.Code.ID || ar.GetGrantedScopes().Has("openid") && rec.OIDC.ID != rec.Code.ID {
 		w.WriteHeader(500)
 		return
 	}
@@ -199,7 +184,7 @@ func (c Config) authorize(db ax.Ledger, h Dependencies, w http.ResponseWriter, r
 		ok, e = db.ApproveSilent(ctx, digest(code), id.SessionRef, b, access, q.Get("redirect_uri"))
 	}
 	if e != nil {
-		w.WriteHeader(503)
+		registrationError(w, e, 403)
 		return
 	}
 	if !ok {
@@ -207,17 +192,12 @@ func (c Config) authorize(db ax.Ledger, h Dependencies, w http.ResponseWriter, r
 		return
 	}
 	if pending != "" && remember && h.Consents != nil {
-		c.saveRememberedConsent(ctx, db, h, id.Subject, rec.ClientID, rec.Code.Scopes)
+		c.saveRememberedConsent(ctx, db, h, id.Subject, client, access.Scopes)
 	}
-	h.NotifyGrantIssued(ctx, digest(code), ax.Access{Subject: id.Subject, ClientID: rec.ClientID, Audience: c.Audience, Scopes: slices.Clone(rec.Code.Scopes)})
+	h.NotifyGrantIssued(ctx, digest(code), access)
 	resp.AddParameter("iss", c.Issuer)
 	p.WriteAuthorizeResponse(ctx, w, ar, resp)
 }
-func proof(c Config, id ax.Identity, csrf string) string {
-	raw, _ := json.Marshal([]string{c.Issuer, c.Audience, id.Subject, id.SessionRef, csrf})
-	return digest(string(raw))
-}
-
 func browserProof(c Config, id ax.Identity, csrf, browserHash string) string {
 	raw, _ := json.Marshal([]string{c.Issuer, c.Audience, id.Subject, id.SessionRef, csrf, browserHash})
 	return digest(string(raw))

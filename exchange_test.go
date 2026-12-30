@@ -136,7 +136,7 @@ func TestLedgerPublishExchangeAndRevocation(t *testing.T) {
 	}
 
 	// Register confidential client allowed for target audience api-b.
-	if _, err := l.SaveClient(ctx, ax.ClientView{
+	if _, err := l.SaveClient(ctx, ax.ClientView{GrantTypes: []ax.GrantType{ax.GrantTypeTokenExchange},
 		ID:           "svc-a",
 		Enabled:      true,
 		RedirectURIs: []string{"https://" + "svc-a.example.org/cb"},
@@ -147,42 +147,42 @@ func TestLedgerPublishExchangeAndRevocation(t *testing.T) {
 	}
 
 	// Disallowed target audience is rejected.
-	ok, err := l.PublishExchange(ctx, "xg-bad-aud", "xt-bad-aud", "sess-1", "svc-a", "u1", "api-other", []byte(`{"sub":"u1"}`), 5*time.Minute)
+	ok, err := l.PublishExchange(ctx, ax.ExchangeIssue{GrantID: "xg-bad-aud", AccessHash: "xt-bad-aud", SessionRef: "sess-1", ClientID: "svc-a", Subject: "u1", Audience: "api-other", Scopes: []string{"read"}, TTL: 5 * time.Minute})
 	if err != nil || ok {
 		t.Fatalf("expected disallowed audience rejected, ok=%v err=%v", ok, err)
 	}
 
 	// Valid exchange commits and is inspectable via InspectAccessToken.
-	ok, err = l.PublishExchange(ctx, "xg-1", "xt-1", "sess-1", "svc-a", "u1", "api-b", []byte(`{"sub":"u1"}`), 5*time.Minute)
+	ok, err = l.PublishExchange(ctx, ax.ExchangeIssue{GrantID: "xg-1", AccessHash: "xt-1", SessionRef: "sess-1", ClientID: "svc-a", Subject: "u1", Audience: "api-b", Scopes: []string{"read"}, TTL: 5 * time.Minute})
 	if err != nil || !ok {
 		t.Fatalf("PublishExchange failed: ok=%v err=%v", ok, err)
 	}
-	ref, body, exp, _, err := l.InspectAccessToken(ctx, "xt-1")
-	if err != nil || ref != "sess-1" || string(body) != `{"sub":"u1"}` || !exp.Equal(now.Add(5*time.Minute)) {
-		t.Fatalf("InspectAccessToken mismatch: ref=%q body=%q exp=%v err=%v", ref, string(body), exp, err)
+	token, err := l.InspectAccessToken(ctx, "xt-1")
+	if err != nil || token.Subject != "u1" || token.Audience != "api-b" || token.SessionRef != "sess-1" || !token.Expires.Equal(now.Add(5*time.Minute)) {
+		t.Fatal("invalid access", token, err)
 	}
 
 	// A26 exact expiration boundary: at now == exp, token is inactive.
 	now = now.Add(5 * time.Minute)
-	_, body, _, _, err = l.InspectAccessToken(ctx, "xt-1")
-	if err != nil || body != nil {
-		t.Fatalf("expected token inactive at exact expiry boundary, body=%q err=%v", string(body), err)
+	token, err = l.InspectAccessToken(ctx, "xt-1")
+	if err != nil || token.ID != "" {
+		t.Fatalf("expected token inactive at exact expiry boundary, token=%v err=%v", token, err)
 	}
 
 	// RevokeSession blocks newly exchanged tokens and invalidates existing ones.
 	now = now.Add(-4 * time.Minute)
-	ok, err = l.PublishExchange(ctx, "xg-2", "xt-2", "sess-2", "svc-a", "u1", "api-b", []byte(`{"sub":"u1"}`), 5*time.Minute)
+	ok, err = l.PublishExchange(ctx, ax.ExchangeIssue{GrantID: "xg-2", AccessHash: "xt-2", SessionRef: "sess-2", ClientID: "svc-a", Subject: "u1", Audience: "api-b", Scopes: []string{"read"}, TTL: 5 * time.Minute})
 	if err != nil || !ok {
 		t.Fatalf("PublishExchange 2 failed: ok=%v err=%v", ok, err)
 	}
 	if err := l.RevokeSession(ctx, "sess-2"); err != nil {
 		t.Fatalf("RevokeSession: %v", err)
 	}
-	_, body, _, _, err = l.InspectAccessToken(ctx, "xt-2")
-	if err != nil || body != nil {
-		t.Fatalf("expected exchanged token revoked with session, body=%q err=%v", string(body), err)
+	token, err = l.InspectAccessToken(ctx, "xt-2")
+	if err != nil || token.ID != "" {
+		t.Fatalf("expected exchanged token revoked with session, token=%v err=%v", token, err)
 	}
-	ok, err = l.PublishExchange(ctx, "xg-3", "xt-3", "sess-2", "svc-a", "u1", "api-b", []byte(`{"sub":"u1"}`), 5*time.Minute)
+	ok, err = l.PublishExchange(ctx, ax.ExchangeIssue{GrantID: "xg-3", AccessHash: "xt-3", SessionRef: "sess-2", ClientID: "svc-a", Subject: "u1", Audience: "api-b", Scopes: []string{"read"}, TTL: 5 * time.Minute})
 	if err != nil || ok {
 		t.Fatalf("expected exchange rejected on revoked session, ok=%v err=%v", ok, err)
 	}
@@ -213,7 +213,8 @@ func TestExchangeCleanupAtScheduledTime(t *testing.T) {
 	ctx := t.Context()
 	now := time.Unix(1700000000, 0)
 	l := ax.Ledger{Store: memory.New(), Now: func() time.Time { return now }}
-	if ok, err := l.PublishExchange(ctx, "exchange", "at", "sid", "app", "alice", "api", []byte("record"), time.Minute); err != nil || !ok {
+	registerTestClient(t, l, "app", ax.GrantTypeTokenExchange)
+	if ok, err := l.PublishExchange(ctx, ax.ExchangeIssue{GrantID: "exchange", AccessHash: "at", SessionRef: "sid", ClientID: "app", Subject: "alice", Audience: "api", Scopes: []string{"read"}, TTL: time.Minute}); err != nil || !ok {
 		t.Fatal(err)
 	}
 	now = now.Add(time.Minute + time.Second)

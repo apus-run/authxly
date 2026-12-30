@@ -39,33 +39,26 @@ func (c *PARConfig) Lifetime() time.Duration {
 }
 
 type parRecord struct {
-	ClientID string
-	Query    string
-	Expires  time.Time
+	ClientID, ClientRevision string
+	Query                    string
+	Expires                  time.Time
 }
 
 // PushAuthRequest atomically stores a pre-validated RFC 9126 authorization
 // request query keyed by the SHA-256 hash of its request_uri.
-func (l Ledger) PushAuthRequest(c context.Context, uriHash, clientID, query string, ttl time.Duration) (time.Time, error) {
-	if uriHash == "" || clientID == "" || query == "" || ttl <= 0 || ttl > maxPARTTL {
+func (l Ledger) PushAuthRequest(c context.Context, uriHash string, client Client, query string, ttl time.Duration) (time.Time, error) {
+	if uriHash == "" || query == "" || ttl <= 0 || ttl > maxPARTTL {
 		return time.Time{}, ErrDenied
 	}
 	var exp time.Time
-	err := Update(c, l.Store, func(t Tx) error {
+	err := l.updateClient(c, client, GrantTypeAuthorizationCode, func(t Tx, v Client) error {
 		now := l.now()
-		var v ClientView
-		found, e := load(c, t.Get, "client/"+clientID, &v)
-		if e != nil {
-			return e
-		}
-		if found && !v.Enabled {
-			return ErrDenied
-		}
+		var e error
 		exp = now.Add(ttl)
 		if e = create(c, t, "par/"+uriHash, parRecord{
-			ClientID: clientID,
-			Query:    query,
-			Expires:  exp,
+			ClientID: v.ID, ClientRevision: v.Revision,
+			Query:   query,
+			Expires: exp,
 		}); e != nil {
 			return e
 		}
@@ -83,13 +76,13 @@ func (l Ledger) PushAuthRequest(c context.Context, uriHash, clientID, query stri
 // ConsumeAuthRequest atomically verifies client ownership and A26 exact
 // expiration, then consumes (deletes) the pushed authorization request so the
 // request_uri is strictly single-use (RFC 9126 §2.2 / §4).
-func (l Ledger) ConsumeAuthRequest(c context.Context, uriHash, clientID string) (string, bool, error) {
+func (l Ledger) ConsumeAuthRequest(c context.Context, uriHash string, client Client) (string, bool, error) {
+	clientID := client.ID
 	if uriHash == "" || clientID == "" {
 		return "", false, nil
 	}
 	var query string
-	var ok bool
-	err := Update(c, l.Store, func(t Tx) error {
+	err := l.updateClient(c, client, GrantTypeAuthorizationCode, func(t Tx, v Client) error {
 		now := l.now()
 		var rec parRecord
 		found, e := load(c, t.Get, "par/"+uriHash, &rec)
@@ -97,21 +90,25 @@ func (l Ledger) ConsumeAuthRequest(c context.Context, uriHash, clientID string) 
 			return e
 		}
 		if !now.Before(rec.Expires) {
-			_ = t.Delete(c, "par/"+uriHash)
-			return nil
+			return t.Delete(c, "par/"+uriHash)
 		}
 		if rec.ClientID != clientID {
+			return nil
+		}
+		if rec.ClientRevision != v.Revision {
 			return nil
 		}
 		if e = t.Delete(c, "par/"+uriHash); e != nil {
 			return e
 		}
 		query = rec.Query
-		ok = true
 		return nil
 	})
+	if IsDenied(err) {
+		return "", false, nil
+	}
 	if err != nil {
 		return "", false, err
 	}
-	return query, ok, nil
+	return query, query != "", nil
 }

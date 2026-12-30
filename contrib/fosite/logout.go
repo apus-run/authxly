@@ -65,17 +65,17 @@ func (p *Provider) NotifyLogout(httpClient *http.Client) ax.NotifyLogout {
 		if job.ClientID == "" || job.EventID == "" || (job.Subject == "" && job.SID == "") {
 			return ax.ErrDenied
 		}
-		var targetURI string
-		if cv, found, err := p.db.LookupClient(ctx, job.ClientID); err != nil {
+		if !p.cfg.BackChannelLogout {
+			return ax.ErrNoLogoutTarget
+		}
+		client, found, err := p.cfg.resolveClient(ctx, job.ClientID)
+		if err != nil {
 			return err
-		} else if found && cv.BackChannelLogoutURI != "" {
-			targetURI = cv.BackChannelLogoutURI
-		} else if cl, ok := p.cfg.client(job.ClientID); ok && cl.BackChannelLogoutURI != "" {
-			targetURI = cl.BackChannelLogoutURI
 		}
-		if targetURI == "" {
-			return nil
+		if !found || client.BackChannelLogoutURI == "" {
+			return ax.ErrNoLogoutTarget
 		}
+		targetURI := client.BackChannelLogoutURI
 		now := time.Now()
 		if p.db.Now != nil {
 			now = p.db.Now()

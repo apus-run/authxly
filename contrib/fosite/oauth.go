@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"slices"
 
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/internal/tokenhttp"
@@ -19,7 +18,8 @@ func (c Config) mountOAuth(mux *http.ServeMux, db ax.Ledger, h Dependencies) map
 	grantTypes, token := c.tokenHandler(db, h)
 	mux.HandleFunc("POST "+tokenPath, token)
 	methods := []string{"client_secret_basic"}
-	if slices.ContainsFunc(c.Clients, func(v Client) bool { return v.Public }) {
+	static, known := h.ClientRegistry.(*ax.StaticClients)
+	if !c.serviceOnly && (!known || static.HasPublicClients()) {
 		methods = append(methods, "none")
 	}
 	metadata := map[string]any{
@@ -39,77 +39,33 @@ func (c Config) mountOAuth(mux *http.ServeMux, db ax.Ledger, h Dependencies) map
 	return metadata
 }
 
-// Introspection checks the current registration in the request context.
-// Revocation authenticates the caller first. Its ownership callbacks run
-// inside a write transaction and must only decode the stored record.
+// Client authentication runs before the ledger opens its write transaction.
 func (c Config) resourceHandler(h Dependencies, revoke bool) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		svc := tokenhttp.Service{Host: h, Issuer: func(*http.Request) string { return c.Issuer },
-			Client: func(ctx context.Context, id, secret string) error {
-				v, ok, err := c.resolveClient(ctx, id)
-				if err != nil {
-					return err
-				}
-				if !ok {
-					return ax.ErrDenied
-				}
-				return c.verifyClientSecret(ctx, v, secret)
-			},
-			PublicClient: func(ctx context.Context, id string) error {
-				v, ok, err := c.resolveClient(ctx, id)
-				if err != nil {
-					return err
-				}
-				if !ok || !v.Public {
-					return ax.ErrDenied
-				}
-				return nil
-			},
-			Resolve: func(raw string) (string, string) { return digest(raw), "" },
-			Decode: func(data []byte) (ax.Access, error) {
-				if c.serviceOnly {
-					return ax.Access{}, ax.ErrDenied
-				}
-				var rec record
-				if err := json.Unmarshal(data, &rec); err != nil {
-					return ax.Access{}, err
-				}
-				if revoke && !c.validRecord(rec) {
-					return ax.Access{}, ax.ErrDenied
-				}
-				if !revoke {
-					ok, err := c.acceptsCtx(r.Context(), rec)
-					if err != nil {
-						return ax.Access{}, err
-					}
-					if !ok {
-						return ax.Access{}, ax.ErrDenied
-					}
-				}
-				return rec.access(), nil
-			},
-			DecodeService: func(data []byte) (ax.ServiceIdentity, error) {
-				var rec serviceRecord
-				if err := json.Unmarshal(data, &rec); err != nil {
-					return ax.ServiceIdentity{}, err
-				}
-				if rec.Version != 1 || rec.Issuer != c.Issuer || rec.Audience != c.Audience || rec.ClientID == "" || len(rec.Scopes) == 0 {
-					return ax.ServiceIdentity{}, ax.ErrDenied
-				}
-				if !revoke {
-					cl, ok, err := c.resolveClient(r.Context(), rec.ClientID)
-					if err != nil {
-						return ax.ServiceIdentity{}, err
-					}
-					if !ok || cl.Public || !cl.allowsScopes(rec.Scopes) {
-						return ax.ServiceIdentity{}, ax.ErrDenied
-					}
-				}
-				return ax.ServiceIdentity{ClientID: rec.ClientID, Audience: rec.Audience, Scopes: rec.Scopes}, nil
-			}}
-		if c.serviceOnly {
-			svc.PublicClient = nil
-		}
-		svc.Handler(revoke)(w, r)
+	svc := tokenhttp.Service{Host: h, Issuer: func(*http.Request) string { return c.Issuer },
+		Client: func(ctx context.Context, id, secret string) error {
+			v, ok, err := c.resolveClient(ctx, id)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return ax.ErrDenied
+			}
+			return c.verifyClientSecret(ctx, v, secret)
+		},
+		PublicClient: func(ctx context.Context, id string) error {
+			v, ok, err := c.resolveClient(ctx, id)
+			if err != nil {
+				return err
+			}
+			if !ok || !v.Public {
+				return ax.ErrDenied
+			}
+			return nil
+		},
+		Resolve:     func(raw string) (string, string) { return digest(raw), "" },
+		ServiceOnly: c.serviceOnly}
+	if c.serviceOnly {
+		svc.PublicClient = nil
 	}
+	return svc.Handler(revoke)
 }

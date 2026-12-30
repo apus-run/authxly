@@ -9,7 +9,6 @@ import (
 	"encoding/hex"
 	"net"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -17,10 +16,10 @@ import (
 )
 
 type serviceToken struct {
-	ClientID       string
-	Audience       string
+	ServiceIdentity
+	Issuer         string
+	External       bool
 	ClientRevision string
-	Payload        []byte
 	Expires        time.Time
 }
 
@@ -61,97 +60,97 @@ func (h Dependencies) AllowMachine(ctx context.Context, id ServiceIdentity) erro
 	return nil
 }
 
-// PublishService atomically persists a machine-to-machine access token bound to
-// the client's current ClientView revision (if registered) and emits a
-// transactional outbox event.
-func (l Ledger) PublishService(c context.Context, hash, clientID, audience string, body []byte, ttl time.Duration) (bool, error) {
-	if hash == "" || clientID == "" || audience == "" || len(body) == 0 || ttl <= 0 {
+type ServiceIssue struct {
+	ClientRevision string // Registration used for authentication, if supplied.
+	AccessHash     string
+	Identity       ServiceIdentity
+	TTL            time.Duration
+}
+
+// PublishService commits a machine token without a synthetic user grant.
+func (l Ledger) PublishService(c context.Context, in ServiceIssue) (bool, error) {
+	a := in.Identity
+	if in.AccessHash == "" || a.ClientID == "" || a.Audience == "" || len(a.Scopes) == 0 || in.TTL <= 0 {
 		return false, ErrDenied
 	}
-	issued := false
-	err := Update(c, l.Store, func(t Tx) error {
+	for _, sc := range a.Scopes {
+		if sc == "openid" || sc == "profile" || sc == "email" {
+			return false, ErrDenied
+		}
+	}
+	cl, err := l.externalClient(c, a.ClientID)
+	if err != nil {
+		return false, err
+	}
+	err = Update(c, l.Store, func(t Tx) error {
 		now := l.now()
-		var rev string
-		var v ClientView
-		found, e := load(c, t.Get, "client/"+clientID, &v)
-		if e != nil {
-			return e
+		v, found, err := clientAt(c, t.Get, a.ClientID, cl)
+		if err != nil {
+			return err
 		}
-		if found {
-			if !v.Enabled || v.Public || !slices.Contains(v.Audiences, audience) {
-				return ErrDenied
-			}
-			rev = v.Revision
+		if !found || v.Public || in.ClientRevision != "" && in.ClientRevision != v.Revision || !v.Allows(GrantTypeClientCredentials, a.Audience, a.Scopes) {
+			return ErrDenied
 		}
-		exp := now.Add(ttl)
-		if e = create(c, t, "st/"+hash, serviceToken{
-			ClientID:       clientID,
-			Audience:       audience,
-			ClientRevision: rev,
-			Payload:        slices.Clone(body),
-			Expires:        exp,
-		}); e != nil {
-			return e
+		exp := now.Add(in.TTL)
+		st := serviceToken{ServiceIdentity: a, Issuer: l.Issuer, External: cl.ID != "", ClientRevision: v.Revision, Expires: exp}
+		if err = create(c, t, "st/"+in.AccessHash, st); err != nil {
+			return err
 		}
-		if e = enqueue(c, t, "st", hash, exp); e != nil {
-			return e
+		if err = enqueue(c, t, "st", in.AccessHash, exp); err != nil {
+			return err
 		}
-		if e = l.emit(c, t, EventServiceTokenIssued, hash, now); e != nil {
-			return e
-		}
-		issued = true
-		return nil
+		return l.emit(c, t, EventServiceTokenIssued, in.AccessHash, now)
 	})
-	return issued && err == nil, err
+	return err == nil, err
 }
 
-// InspectServiceToken reads one live machine-to-machine token binding.
-// The caller must still recheck AllowMachine and audience matching.
-func (l Ledger) InspectServiceToken(c context.Context, hash string) ([]byte, time.Time, error) {
-	if hash == "" {
-		return nil, time.Time{}, nil
-	}
-	var payload []byte
-	var expiry time.Time
+func (l Ledger) InspectServiceToken(c context.Context, hash string) (ServiceIdentity, time.Time, error) {
+	var st serviceToken
 	err := view(c, l.Store, func(get func(context.Context, string) ([]byte, error)) error {
-		var st serviceToken
-		ok, e := load(c, get, "st/"+hash, &st)
-		if e != nil || !ok || !l.now().Before(st.Expires) {
-			return e
+		ok, err := load(c, get, "st/"+hash, &st)
+		if err != nil || !ok {
+			return err
 		}
-		var v ClientView
-		found, e := load(c, get, "client/"+st.ClientID, &v)
-		if e != nil {
-			return e
-		}
-		if found && (!v.Enabled || v.Revision != st.ClientRevision) {
+		if st.External != l.external() {
+			st = serviceToken{}
 			return nil
 		}
-		payload = st.Payload
-		expiry = st.Expires
+		if !st.External {
+			v, found, err := clientAt(c, get, st.ClientID, Client{})
+			if err != nil {
+				return err
+			}
+			if !found || v.Revision != st.ClientRevision || !v.Allows(GrantTypeClientCredentials, st.Audience, st.Scopes) {
+				st = serviceToken{}
+			}
+		}
 		return nil
 	})
-	if err != nil {
-		return nil, time.Time{}, err
+	if err != nil || st.ClientID == "" || len(st.Scopes) == 0 || !l.now().Before(st.Expires) || l.Issuer != st.Issuer {
+		return ServiceIdentity{}, time.Time{}, err
 	}
-	return payload, expiry, nil
+	if st.External {
+		v, found, err := resolveClient(c, l.Registry, st.ClientID)
+		if err != nil || !found || v.Revision != st.ClientRevision || !v.Allows(GrantTypeClientCredentials, st.Audience, st.Scopes) {
+			return ServiceIdentity{}, time.Time{}, err
+		}
+	}
+	return st.ServiceIdentity, st.Expires, nil
 }
 
-// RevokeServiceToken conditionally removes one machine-to-machine token owned by
-// the authenticated client. owns must be a pure in-memory check.
-func (l Ledger) RevokeServiceToken(c context.Context, hash string, owns func([]byte) bool) error {
-	if hash == "" || owns == nil {
+func (l Ledger) RevokeServiceToken(c context.Context, hash string, owner ClientID) error {
+	if hash == "" || owner == "" {
 		return ErrDenied
 	}
 	return Update(c, l.Store, func(t Tx) error {
 		now := l.now()
 		var st serviceToken
-		ok, e := load(c, t.Get, "st/"+hash, &st)
-		if e != nil || !ok || !now.Before(st.Expires) || !owns(st.Payload) {
-			return e
+		ok, err := load(c, t.Get, "st/"+hash, &st)
+		if err != nil || !ok || !now.Before(st.Expires) || st.ClientID != string(owner) || st.Issuer != l.Issuer {
+			return err
 		}
-		if e = t.Delete(c, "st/"+hash); e != nil {
-			return e
+		if err = t.Delete(c, "st/"+hash); err != nil {
+			return err
 		}
 		return l.emit(c, t, EventTokenRevoked, hash, now)
 	})
@@ -284,15 +283,6 @@ const MinClientSecretBytes = 32
 
 const clientSecretHashPrefix = "s256$"
 
-// LookupClient resolves dynamic client metadata by client ID without exposing
-// any secret material. Ledger.LookupClient satisfies this signature directly.
-type LookupClient func(ctx context.Context, id string) (ClientView, bool, error)
-
-// ClientAuthenticator verifies a confidential client's secret independently of
-// ClientView metadata. Return nil on valid credentials, ErrDenied for invalid
-// or unknown credentials, or another error on operational failure (fail-closed).
-type ClientAuthenticator func(ctx context.Context, clientID, secret string) error
-
 // ClientSecret stores one hashed client credential with an optional expiry
 // window for zero-downtime secret rotation. Never store plaintext secrets here.
 type ClientSecret struct {
@@ -408,7 +398,6 @@ func (l Ledger) SaveClientSecrets(c context.Context, clientID string, creds []Cl
 
 // VerifyClientSecret verifies clientID and secret against the decoupled secret
 // store and checks that any registered ClientView is enabled and confidential.
-// It satisfies ClientAuthenticator directly.
 func (l Ledger) VerifyClientSecret(c context.Context, clientID, secret string) error {
 	if err := c.Err(); err != nil {
 		return err
@@ -422,6 +411,9 @@ func (l Ledger) VerifyClientSecret(c context.Context, clientID, secret string) e
 		foundView, e := load(c, get, "client/"+clientID, &v)
 		if e != nil {
 			return e
+		}
+		if !foundView {
+			return nil
 		}
 		if foundView && (!v.Enabled || v.Public) {
 			return nil

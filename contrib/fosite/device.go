@@ -22,13 +22,7 @@ func (p *Provider) ApproveDevice(ctx context.Context, userCode, subject, session
 	if d.Audience != p.cfg.Audience {
 		return false, ax.ErrDenied
 	}
-	payload, err := p.cfg.marshalAccess(ax.GrantTypeDeviceCode, ax.Access{
-		Subject: subject, ClientID: d.ClientID, Audience: d.Audience, Scopes: d.Scopes,
-	}, "")
-	if err != nil {
-		return false, err
-	}
-	return p.db.ApproveDevice(ctx, userCode, subject, sessionRef, payload)
+	return p.db.ApproveDevice(ctx, userCode, subject, sessionRef)
 }
 
 func (c Config) beginDeviceAuth(w http.ResponseWriter, r *http.Request, db ax.Ledger, h Dependencies) {
@@ -43,6 +37,10 @@ func (c Config) beginDeviceAuth(w http.ResponseWriter, r *http.Request, db ax.Le
 	entry, status, errCode := c.formClient(r, v)
 	if status != 0 {
 		reject(status, errCode)
+		return
+	}
+	if !slices.Contains(entry.GrantTypes, ax.GrantTypeDeviceCode) {
+		reject(400, "unauthorized_client")
 		return
 	}
 	for k, vals := range v {
@@ -62,7 +60,7 @@ func (c Config) beginDeviceAuth(w http.ResponseWriter, r *http.Request, db ax.Le
 		reject(503, "temporarily_unavailable")
 		return
 	}
-	if err := db.BeginDevice(r.Context(), digest(deviceCode), userCode, entry.ID, c.Audience, scopes, h.Device.Lifetime(), h.Device.PollInterval()); err != nil {
+	if err := db.BeginDevice(r.Context(), digest(deviceCode), userCode, entry, c.Audience, scopes, h.Device.Lifetime(), h.Device.PollInterval()); err != nil {
 		rejectGrant(w, err, "invalid_request")
 		return
 	}
@@ -84,6 +82,10 @@ func (c Config) pollDevice(w http.ResponseWriter, r *http.Request, db ax.Ledger,
 		reject(status, errCode)
 		return
 	}
+	if !slices.Contains(entry.GrantTypes, ax.GrantTypeDeviceCode) {
+		reject(400, "unauthorized_client")
+		return
+	}
 	for k, vals := range v {
 		if len(vals) != 1 || (k != "grant_type" && k != "device_code" && (!entry.Public || k != "client_id")) {
 			reject(400, "invalid_request")
@@ -96,9 +98,8 @@ func (c Config) pollDevice(w http.ResponseWriter, r *http.Request, db ax.Ledger,
 		return
 	}
 	accessTok := random()
-	var scopes []string
 	denial := string(ax.DeviceAccessDenied)
-	check := func(status ax.DeviceStatus, ref string, access ax.Access, payload []byte) error {
+	check := func(status ax.DeviceStatus, g ax.Grant) error {
 		// A public client must also present a live device code before
 		// the replay store is touched.
 		if err := c.consumeProof(r, db, h); err != nil {
@@ -108,14 +109,10 @@ func (c Config) pollDevice(w http.ResponseWriter, r *http.Request, db ax.Ledger,
 		if status != ax.DeviceApproved {
 			return nil
 		}
-		var rec record
-		if json.Unmarshal(payload, &rec) != nil || !c.validRecord(rec) || rec.GrantType != ax.GrantTypeDeviceCode ||
-			rec.ClientID != access.ClientID || rec.Audience != access.Audience || rec.Code.Subject != access.Subject ||
-			!slices.Equal(rec.Code.Scopes, access.Scopes) || !entry.allowsScopes(access.Scopes) {
+		if g.GrantType != ax.GrantTypeDeviceCode || g.ClientRevision != entry.Revision || g.Audience != c.Audience {
 			return ax.ErrDenied
 		}
-		scopes = access.Scopes
-		return h.Bound(r.Context(), ref, access)
+		return h.Bound(r.Context(), string(g.SessionRef), g.Access())
 	}
 	res, err := db.PollDeviceChecked(r.Context(), digest(rawCode), entry.ID, digest(accessTok), h.Device.TokenTTL(), check)
 	if err != nil {
@@ -130,7 +127,7 @@ func (c Config) pollDevice(w http.ResponseWriter, r *http.Request, db ax.Ledger,
 			"access_token": accessTok,
 			"token_type":   "Bearer",
 			"expires_in":   int64(h.Device.TokenTTL() / time.Second),
-			"scope":        strings.Join(scopes, " "),
+			"scope":        strings.Join(res.Grant.Scopes, " "),
 		})
 	default:
 		reject(400, string(ax.DeviceExpired))

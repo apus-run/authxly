@@ -21,6 +21,9 @@ func TestRefreshTokenIntrospectAndRevoke(t *testing.T) {
 	ledger := ax.Ledger{Store: store, Issuer: "https://id.example.org"}
 	now := time.Now()
 
+	if _, err := ledger.SaveClient(ctx, ax.Client{ID: "app-a", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode, ax.GrantTypeRefreshToken}, RedirectURIs: []string{"https://app.example.com/cb"}, Scopes: []string{"case.read", "offline_access"}, Audiences: []string{"orders-api"}}); err != nil {
+		t.Fatal(err)
+	}
 	payload, _ := json.Marshal(ax.Access{
 		Subject:  "u1",
 		ClientID: "app-a",
@@ -38,7 +41,7 @@ func TestRefreshTokenIntrospectAndRevoke(t *testing.T) {
 	if ok, err := ledger.Approve(ctx, "c1", "sess1", payload, "p1"); err != nil || !ok {
 		t.Fatalf("Approve: ok=%v err=%v", ok, err)
 	}
-	if ok, err := ledger.PublishWithRefresh(ctx, "c1", "sess1", "at1", "fam1", "rt1", true, true, time.Hour); err != nil || !ok {
+	if ok, err := ledger.PublishWithRefresh(ctx, ax.RefreshIssue{GrantID: "c1", SessionRef: "sess1", AccessHash: "at1", FamilyID: "fam1", RefreshHash: "rt1", TTL: time.Hour, Offline: true, OfflineSurvivesLogout: true}); err != nil || !ok {
 		t.Fatalf("PublishWithRefresh: ok=%v err=%v", ok, err)
 	}
 
@@ -68,10 +71,6 @@ func TestRefreshTokenIntrospectAndRevoke(t *testing.T) {
 			return ax.ErrDenied
 		},
 		Resolve: func(raw string) (string, string) { return raw, "" },
-		Decode: func(b []byte) (ax.Access, error) {
-			var a ax.Access
-			return a, json.Unmarshal(b, &a)
-		},
 	}
 
 	introspect := func(resID, tok string) map[string]any {

@@ -98,12 +98,12 @@ func TestP2M3UpstreamOIDCFederation(t *testing.T) {
 		Audience: "up-api",
 		Key:      x509.MarshalPKCS1PrivateKey(upKey),
 		Secret:   oauth2.GenerateVerifier(),
-		Clients: []f.Client{{
-			ID:       "downstream-op",
-			Redirect: downUpstreamCallback,
-			Secret:   upClientSecret,
-			Scopes:   []string{"openid", "profile", "email"},
-		}},
+		Clients: []f.Client{{Secret: upClientSecret, Client: ax.Client{Revision: "v1", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode}, Audiences: []string{"up-api"},
+			ID:           "downstream-op",
+			RedirectURIs: []string{downUpstreamCallback},
+
+			Scopes: []string{"openid", "profile", "email"},
+		}}},
 	}, ax.Dependencies{
 		Store:  ax.Namespace(sharedStore, "upstream-op"),
 		Login:  upSessions,
@@ -156,12 +156,12 @@ func TestP2M3UpstreamOIDCFederation(t *testing.T) {
 		Audience: "down-api",
 		Key:      x509.MarshalPKCS1PrivateKey(downKey),
 		Secret:   oauth2.GenerateVerifier(),
-		Clients: []f.Client{{
-			ID:       "web",
-			Redirect: callback,
-			Secret:   downWebSecret,
-			Scopes:   []string{"openid", "profile"},
-		}},
+		Clients: []f.Client{{Secret: downWebSecret, Client: ax.Client{Revision: "v1", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode}, Audiences: []string{"down-api"},
+			ID:           "web",
+			RedirectURIs: []string{callback},
+
+			Scopes: []string{"openid", "profile"},
+		}}},
 	}, ax.Dependencies{
 		Store:      ax.Namespace(sharedStore, "downstream-op/protocol"),
 		Login:      downSessions,

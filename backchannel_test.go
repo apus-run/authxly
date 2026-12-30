@@ -38,7 +38,7 @@ func TestClientViewBackChannelLogoutURIValidation(t *testing.T) {
 	ctx := context.Background()
 	l := ax.Ledger{Store: memory.New(), Issuer: "https://id.example"}
 
-	_, err := l.SaveClient(ctx, ax.ClientView{
+	_, err := l.SaveClient(ctx, ax.ClientView{GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode},
 		ID:                   "rp-insecure",
 		Enabled:              true,
 		BackChannelLogoutURI: "http://rp.example/logout",
@@ -50,7 +50,7 @@ func TestClientViewBackChannelLogoutURIValidation(t *testing.T) {
 		t.Fatalf("expected ErrDenied for non-HTTPS BackChannelLogoutURI, got %v", err)
 	}
 
-	saved, err := l.SaveClient(ctx, ax.ClientView{
+	saved, err := l.SaveClient(ctx, ax.ClientView{GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode},
 		ID:                   "rp-https",
 		Enabled:              true,
 		BackChannelLogoutURI: "https://rp.example/backchannel-logout",
@@ -78,7 +78,7 @@ func TestBackChannelLogoutMultiRPNonBlockingAndIdempotentRetry(t *testing.T) {
 
 	// Register two RPs.
 	for _, id := range []string{"rp-a", "rp-b"} {
-		if _, err := l.SaveClient(ctx, ax.ClientView{
+		if _, err := l.SaveClient(ctx, ax.ClientView{GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode},
 			ID:                   id,
 			Enabled:              true,
 			BackChannelLogoutURI: "https://" + id + ".example/bcl",
@@ -201,6 +201,7 @@ func TestRevokeSessionEnqueuesBackChannelLogoutJobs(t *testing.T) {
 		Issuer: "https://id.example",
 		Now:    func() time.Time { return now },
 	}
+	registerTestClient(t, l, "rp-admin", ax.GrantTypeAuthorizationCode)
 	access := ax.Access{Subject: "bob", ClientID: "rp-admin", Audience: "api", Scopes: []string{"openid"}}
 	if ok, err := l.ApproveSilent(ctx, "code-admin", "sess-admin", []byte("b"), access, "https://rp-admin.example/cb"); err != nil || !ok {
 		t.Fatalf("ApproveSilent: ok=%v err=%v", ok, err)

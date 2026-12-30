@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,7 +15,7 @@ import (
 
 // NewService serves client_credentials only. Supply an issuer, audience,
 // confidential clients, Store and AllowService. Dynamic clients also require
-// AuthenticateClient. ResourceAuth enables introspection and revocation.
+// ClientRegistry. ResourceAuth enables introspection and revocation.
 // No browser routes, redirects, host sessions or signing keys are required.
 func NewService(c Config, h Dependencies) (http.Handler, error) {
 	switch {
@@ -22,28 +23,20 @@ func NewService(c Config, h Dependencies) (http.Handler, error) {
 		return nil, fmt.Errorf("fosite: missing Store")
 	case h.AllowService == nil:
 		return nil, fmt.Errorf("fosite: missing AllowService")
-	case h.LookupClient != nil && h.AuthenticateClient == nil:
-		return nil, fmt.Errorf("fosite: dynamic service clients require AuthenticateClient")
 	case h.Refresh != nil || h.Exchange != nil || h.Device != nil || h.PAR != nil || h.JAR != nil || h.EndSession != nil || h.Consents != nil:
 		return nil, fmt.Errorf("fosite: NewService supports only client_credentials")
 	}
 	c.serviceOnly = true
-	if err := c.prepareClients(h); err != nil {
+	if err := c.prepareClients(&h); err != nil {
 		return nil, err
 	}
 	mux := http.NewServeMux()
-	metadata := c.mountOAuth(mux, ax.Ledger{Store: h.Store, Issuer: c.Issuer}, h)
+	metadata := c.mountOAuth(mux, ax.Ledger{Store: h.Store, Issuer: c.Issuer, Registry: h.ClientRegistry}, h)
 	metadata["response_types_supported"] = []string{}
 	mux.HandleFunc("GET /.well-known/oauth-authorization-server", func(w http.ResponseWriter, r *http.Request) {
 		jsonout(w, metadata)
 	})
 	return mux, nil
-}
-
-type serviceRecord struct {
-	Version                    int
-	Issuer, Audience, ClientID string
-	Scopes                     []string
 }
 
 func (c Config) issueServiceToken(w http.ResponseWriter, r *http.Request, db ax.Ledger, h Dependencies, v url.Values) {
@@ -55,6 +48,10 @@ func (c Config) issueServiceToken(w http.ResponseWriter, r *http.Request, db ax.
 	entry, status, code := c.basicClient(r)
 	if status != 0 {
 		reject(status, code)
+		return
+	}
+	if !slices.Contains(entry.GrantTypes, ax.GrantTypeClientCredentials) || !slices.Contains(entry.Audiences, c.Audience) {
+		reject(400, "unauthorized_client")
 		return
 	}
 	for k, vals := range v {
@@ -84,21 +81,9 @@ func (c Config) issueServiceToken(w http.ResponseWriter, r *http.Request, db ax.
 		rejectGrant(w, err, "access_denied")
 		return
 	}
-	rec := serviceRecord{
-		Version:  1,
-		Issuer:   c.Issuer,
-		Audience: c.Audience,
-		ClientID: entry.ID,
-		Scopes:   scopes,
-	}
-	body, err := json.Marshal(rec)
-	if err != nil {
-		reject(503, "temporarily_unavailable")
-		return
-	}
 	const ttl = 10 * time.Minute
 	tok := random()
-	issued, err := db.PublishService(r.Context(), digest(tok), entry.ID, c.Audience, body, ttl)
+	issued, err := db.PublishService(r.Context(), ax.ServiceIssue{ClientRevision: entry.Revision, AccessHash: digest(tok), Identity: svc, TTL: ttl})
 	if err != nil {
 		rejectGrant(w, err, "invalid_grant")
 		return

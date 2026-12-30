@@ -40,7 +40,19 @@ func NewStorage(base op.Storage, h ax.Dependencies, audience string) (*Storage, 
 	if err := check.Host(h.Store, h.Login, h.Status, h.Policy); err != nil {
 		return nil, err
 	}
-	return &Storage{base, h, ax.Ledger{Store: h.Store}, audience}, nil
+	if check.Nil(h.ClientRegistry) {
+		return nil, errors.New("zitadel: missing ClientRegistry")
+	}
+	if static, ok := h.ClientRegistry.(*ax.StaticClients); ok && static.HasPublicClients() {
+		return nil, errors.New("zitadel: only confidential clients are supported")
+	}
+	return &Storage{base, h, ax.Ledger{Store: h.Store, Registry: h.ClientRegistry}, audience}, nil
+}
+
+func (s *Storage) ledger(c context.Context) ax.Ledger {
+	l := s.db
+	l.Issuer = op.IssuerFromContext(c)
+	return l
 }
 
 type browserKey struct{}
@@ -83,7 +95,7 @@ func (s *Storage) current(c context.Context) (ax.Identity, error) {
 		return ax.Identity{}, ax.ErrDenied
 	}
 	i, e := s.deps.Login.Current(bs.r.WithContext(c))
-	if e != nil && !errors.Is(e, ax.ErrDenied) && !errors.Is(e, http.ErrNoCookie) {
+	if e != nil && !ax.IsDenied(e) && !errors.Is(e, http.ErrNoCookie) {
 		return ax.Identity{}, oidc.ErrServerError()
 	}
 	if e != nil || i.Subject == "" || i.SessionRef == "" || i.AuthTime.IsZero() {
@@ -125,6 +137,13 @@ func (s *Storage) CreateAuthRequest(c context.Context, q *oidc.AuthRequest, hint
 	if q == nil || q.ResponseType != "code" || q.CodeChallengeMethod != "S256" || q.CodeChallenge == "" || q.Nonce == "" || !slices.Contains(q.Scopes, "openid") || slices.Contains(q.Scopes, "offline_access") || len(q.ACRValues) > 0 || q.IDTokenHint != "" || q.RequestParam != "" || q.LoginHint != "" {
 		return nil, ax.ErrDenied
 	}
+	cl, found, err := s.deps.ResolveClient(c, q.ClientID)
+	if err != nil {
+		return nil, oidc.ErrServerError()
+	}
+	if !found || cl.Public || !cl.Allows(ax.GrantTypeAuthorizationCode, s.audience, q.Scopes) || !cl.MatchesRedirect(q.RedirectURI) {
+		return nil, oidc.ErrAccessDenied()
+	}
 	force, _, none, pErr := ssohttp.ParsePrompt(strings.Join(q.Prompt, " "))
 	if pErr != nil {
 		return nil, oidc.ErrInvalidRequest()
@@ -142,7 +161,7 @@ func (s *Storage) CreateAuthRequest(c context.Context, q *oidc.AuthRequest, hint
 		return nil, ax.ErrDenied
 	}
 	i, e := s.current(c)
-	if e != nil && !errors.Is(e, ax.ErrDenied) {
+	if e != nil && !ax.IsDenied(e) {
 		return nil, e
 	}
 	authenticated := e == nil && (hint == "" || hint == i.Subject) && i.SatisfiesAuth("", force, maxAge, time.Now())
@@ -152,7 +171,7 @@ func (s *Storage) CreateAuthRequest(c context.Context, q *oidc.AuthRequest, hint
 			return nil, oidc.ErrLoginRequired()
 		}
 		if err := s.deps.Bound(c, i.SessionRef, ax.Access{Subject: i.Subject, ClientID: q.ClientID, Audience: s.audience, Scopes: slices.Clone(q.Scopes)}); err != nil {
-			if errors.Is(err, ax.ErrDenied) {
+			if ax.IsDenied(err) {
 				return nil, oidc.ErrAccessDenied()
 			}
 			return nil, oidc.ErrServerError()
@@ -170,8 +189,8 @@ func (s *Storage) CreateAuthRequest(c context.Context, q *oidc.AuthRequest, hint
 		if err != nil {
 			return nil, err
 		}
-		if err := s.db.BeginLogin(c, hash(r.ID), browserHash, r.ClientID, string(b), needForce, maxAge, time.Now()); err != nil {
-			return nil, err
+		if err := s.ledger(c).BeginLogin(c, hash(r.ID), browserHash, cl, string(b), needForce, maxAge, time.Now()); err != nil {
+			return nil, dependencyError(c, err)
 		}
 		return r, nil
 	}
@@ -179,7 +198,7 @@ func (s *Storage) CreateAuthRequest(c context.Context, q *oidc.AuthRequest, hint
 	i.ReauthenticatedFor = ""
 	r := &request{AuthRequest: *q, ID: rand.Text(), CSRF: rand.Text(), Identity: i}
 	if e = s.check(c, r); e != nil {
-		if errors.Is(e, ax.ErrDenied) {
+		if ax.IsDenied(e) {
 			return nil, oidc.ErrAccessDenied()
 		}
 		return nil, oidc.ErrServerError()
@@ -188,8 +207,8 @@ func (s *Storage) CreateAuthRequest(c context.Context, q *oidc.AuthRequest, hint
 	if e != nil {
 		return nil, e
 	}
-	if e = s.db.BeginAccess(c, hash(r.ID), i.SessionRef, pendingProof(i.Subject, browserHash), string(b), time.Now(), ax.Access{Subject: i.Subject, ClientID: r.ClientID, Audience: s.audience, Scopes: r.GetScopes()}, r.RedirectURI); e != nil {
-		return nil, e
+	if e = s.ledger(c).BeginAccess(c, hash(r.ID), i.SessionRef, pendingProof(i.Subject, browserHash), string(b), time.Now(), ax.Access{ClientRevision: cl.Revision, Subject: i.Subject, ClientID: r.ClientID, Audience: s.audience, Scopes: r.GetScopes()}, r.RedirectURI); e != nil {
+		return nil, dependencyError(c, e)
 	}
 	return r, nil
 }
@@ -200,7 +219,7 @@ func (s *Storage) InspectLogin(c context.Context, id string) (ax.LoginRequest, b
 	if !ok {
 		return ax.LoginRequest{}, false, nil
 	}
-	st, found, err := s.db.PeekLogin(c, hash(id), browserHash)
+	st, found, err := s.ledger(c).PeekLogin(c, hash(id), browserHash)
 	if err != nil || !found {
 		return ax.LoginRequest{}, false, err
 	}
@@ -213,7 +232,7 @@ func (s *Storage) CompleteLogin(c context.Context, id string) error {
 	if !ok {
 		return ax.ErrDenied
 	}
-	st, found, err := s.db.PeekLogin(c, hash(id), browserHash)
+	st, found, err := s.ledger(c).PeekLogin(c, hash(id), browserHash)
 	if err != nil {
 		return err
 	}
@@ -241,7 +260,7 @@ func (s *Storage) CompleteLogin(c context.Context, id string) error {
 		return err
 	}
 	access := ax.Access{Subject: i.Subject, ClientID: r.ClientID, Audience: s.audience, Scopes: r.GetScopes()}
-	return s.db.CompleteLogin(c, hash(id), browserHash, hash(id), i.SessionRef, pendingProof(i.Subject, browserHash), string(b), st.At, access, r.RedirectURI)
+	return s.ledger(c).CompleteLogin(c, hash(id), browserHash, hash(id), i.SessionRef, pendingProof(i.Subject, browserHash), string(b), st.At, access, r.RedirectURI)
 }
 
 func (s *Storage) pending(c context.Context, id string) (*request, error) {
@@ -253,7 +272,7 @@ func (s *Storage) pending(c context.Context, id string) (*request, error) {
 	if e != nil {
 		return nil, e
 	}
-	body, _, e := s.db.Pending(c, hash(id), i.SessionRef, pendingProof(i.Subject, browserHash))
+	body, _, e := s.ledger(c).Pending(c, hash(id), i.SessionRef, pendingProof(i.Subject, browserHash))
 	if e != nil {
 		return nil, e
 	}
@@ -311,16 +330,25 @@ func (s *Storage) AuthRequestByID(c context.Context, id string) (op.AuthRequest,
 	r.CSRF = ""
 	return r, nil
 }
+
+// The OP needs only these protocol values to reconstruct the code request.
+// Identity, client, redirect and scope are supplied by the ledger.
+type codeData struct {
+	InteractionID, Nonce, Challenge string
+	AuthTime                        time.Time
+}
+
 func (s *Storage) SaveAuthCode(c context.Context, id, code string) error {
 	a, e := s.AuthRequestByID(c, id)
 	if e != nil {
 		return e
 	}
-	b, e := json.Marshal(a)
+	r := a.(*request)
+	b, e := json.Marshal(codeData{InteractionID: r.ID, Nonce: r.Nonce, Challenge: r.CodeChallenge, AuthTime: r.Identity.AuthTime})
 	if e != nil {
 		return e
 	}
-	ok, e := s.db.Approve(c, hash(code), a.(*request).Identity.SessionRef, b, hash(id))
+	ok, e := s.ledger(c).Approve(c, hash(code), r.Identity.SessionRef, b, hash(id))
 	if e != nil {
 		return dependencyError(c, e)
 	}
@@ -337,25 +365,33 @@ func (s *Storage) DeleteAuthRequest(c context.Context, id string) error {
 	}
 	return nil
 }
-func (s *Storage) decode(c context.Context, ref string, b []byte, e error) (*request, error) {
-	if e != nil {
-		return nil, e
+func (s *Storage) AuthRequestByCode(c context.Context, code string) (op.AuthRequest, error) {
+	g, b, err := s.ledger(c).CodeGrant(c, hash(code))
+	if err != nil {
+		return nil, dependencyError(c, err)
 	}
-	var r request
-	if ref == "" || json.Unmarshal(b, &r) != nil || r.Identity.SessionRef != ref {
+	var data codeData
+	if g.ID == "" || g.GrantType != ax.GrantTypeAuthorizationCode || g.Audience != s.audience || json.Unmarshal(b, &data) != nil || data.InteractionID == "" || data.Nonce == "" || data.Challenge == "" || data.AuthTime.IsZero() {
 		return nil, ax.ErrDenied
 	}
+	var r request
+	r.ID = data.InteractionID
+	r.Nonce = data.Nonce
+	r.CodeChallenge = data.Challenge
+	r.CodeChallengeMethod = "S256"
+	r.ResponseType = oidc.ResponseTypeCode
+	r.Identity.AuthTime = data.AuthTime
+	r.ClientID = string(g.ClientID)
+	r.Identity.Subject = string(g.Subject)
+	r.Identity.SessionRef = string(g.SessionRef)
+	r.Scopes = g.Scopes
+	r.RedirectURI = g.RedirectURI
 	r.approved = true
-	return &r, s.check(c, &r)
-}
-func (s *Storage) AuthRequestByCode(c context.Context, code string) (op.AuthRequest, error) {
-	ref, b, e := s.db.Code(c, hash(code))
-	r, e := s.decode(c, ref, b, e)
-	if e != nil {
-		return nil, dependencyError(c, e)
-	}
 	r.codeHash = hash(code)
-	return r, nil
+	if err = s.check(c, &r); err != nil {
+		return nil, dependencyError(c, err)
+	}
+	return &r, nil
 }
 func (s *Storage) CreateAccessToken(c context.Context, q op.TokenRequest) (string, time.Time, error) {
 	r, ok := q.(*request)
@@ -376,7 +412,7 @@ func (s *Storage) CreateAccessToken(c context.Context, q op.TokenRequest) (strin
 	}
 	id := rand.Text()
 	exp := time.Now().Add(599 * time.Second)
-	ok, e := s.db.Publish(c, r.codeHash, r.Identity.SessionRef, hash(id))
+	ok, e := s.ledger(c).Publish(c, r.codeHash, r.Identity.SessionRef, hash(id))
 	if e != nil {
 		return "", time.Time{}, errors.New("issuance unavailable")
 	}
@@ -386,15 +422,17 @@ func (s *Storage) CreateAccessToken(c context.Context, q op.TokenRequest) (strin
 	return id, exp, nil
 }
 func (s *Storage) SetUserinfoFromToken(c context.Context, u *oidc.UserInfo, id, sub, origin string) error {
-	ref, b, e := s.db.Token(c, hash(id))
-	r, e := s.decode(c, ref, b, e)
-	if e != nil {
-		return dependencyError(c, e)
+	token, err := s.ledger(c).InspectAccessToken(c, hash(id))
+	if err != nil {
+		return dependencyError(c, err)
 	}
-	if sub != r.GetSubject() || origin != "" {
+	if token.ID == "" || sub != string(token.Subject) || origin != "" || token.Audience != s.audience || !slices.Contains(token.Scopes, "openid") {
 		return ax.ErrDenied
 	}
-	return s.SetUserinfoFromScopes(c, u, sub, r.ClientID, r.GetScopes())
+	if err = s.deps.Bound(c, string(token.SessionRef), token.Access()); err != nil {
+		return dependencyError(c, err)
+	}
+	return s.SetUserinfoFromScopes(c, u, sub, string(token.ClientID), token.Scopes)
 }
 func (s *Storage) SetUserinfoFromScopes(c context.Context, u *oidc.UserInfo, sub, client string, scopes []string) error {
 	u.Subject = sub
@@ -459,18 +497,12 @@ func (s *Storage) Deny(c context.Context, id, csrf string) (string, error) {
 	if csrf == "" || subtle.ConstantTimeCompare([]byte(csrf), []byte(r.CSRF)) != 1 {
 		return "", ax.ErrDenied
 	}
-	return s.db.Deny(c, hash(id), r.Identity.SessionRef, pendingProof(r.Identity.Subject, browserHash), r.RedirectURI, r.State)
+	return s.ledger(c).Deny(c, hash(id), r.Identity.SessionRef, pendingProof(r.Identity.Subject, browserHash), r.RedirectURI, r.State)
 }
 
-// AuthorizeClientIDSecret delegates confidential client authentication to
-// Dependencies.AuthenticateClient when configured, decoupling secret storage
-// from client metadata.
 func (s *Storage) AuthorizeClientIDSecret(ctx context.Context, clientID, clientSecret string) error {
-	if s.deps.AuthenticateClient != nil {
-		if err := s.deps.VerifyClient(ctx, clientID, clientSecret); err != nil {
-			return dependencyError(ctx, err)
-		}
-		return nil
+	if err := s.deps.VerifyClient(ctx, clientID, clientSecret); err != nil {
+		return dependencyError(ctx, err)
 	}
-	return s.Storage.AuthorizeClientIDSecret(ctx, clientID, clientSecret)
+	return nil
 }

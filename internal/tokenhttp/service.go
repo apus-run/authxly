@@ -5,23 +5,23 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	ax "github.com/apus-run/authxly"
 	"io"
 	"mime"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
+
+	ax "github.com/apus-run/authxly"
 )
 
 type Service struct {
-	Host          ax.Dependencies
-	Issuer        func(*http.Request) string
-	Client        func(context.Context, string, string) error
-	PublicClient  func(context.Context, string) error
-	Resolve       func(string) (key, subject string)
-	Decode        func([]byte) (ax.Access, error)
-	DecodeService func([]byte) (ax.ServiceIdentity, error)
+	Host         ax.Dependencies
+	Issuer       func(*http.Request) string
+	Client       func(context.Context, string, string) error
+	PublicClient func(context.Context, string) error
+	Resolve      func(string) (key, subject string)
+	ServiceOnly  bool
 }
 
 func (s Service) Handler(revoke bool) http.HandlerFunc {
@@ -60,7 +60,7 @@ func (s Service) Handler(revoke bool) http.HandlerFunc {
 				}
 			}
 			if err != nil {
-				if !errors.Is(err, ax.ErrDenied) {
+				if !ax.IsDenied(err) {
 					down()
 					return
 				}
@@ -113,7 +113,7 @@ func (s Service) Handler(revoke bool) http.HandlerFunc {
 				err = s.PublicClient(c, id)
 			}
 			if err != nil {
-				if !errors.Is(err, ax.ErrDenied) {
+				if !ax.IsDenied(err) {
 					down()
 					return
 				}
@@ -126,44 +126,26 @@ func (s Service) Handler(revoke bool) http.HandlerFunc {
 		if s.Issuer != nil {
 			issuer = s.Issuer(r)
 		}
-		ledger := ax.Ledger{Store: s.Host.Store, Issuer: issuer}
+		ledger := ax.Ledger{Store: s.Host.Store, Issuer: issuer, Registry: s.Host.ClientRegistry}
 		if revoke {
-			if key != "" {
-				var decodeErr error
-				e = ledger.RevokeToken(c, key, func(b []byte) bool {
-					a, err := s.Decode(b)
-					decodeErr = err
-					return err == nil && a.ClientID == id && (sub == "" || sub == a.Subject)
-				})
-				if e != nil || (decodeErr != nil && !errors.Is(decodeErr, ax.ErrDenied)) {
-					down()
-					return
-				}
-				if s.DecodeService != nil {
-					var svcErr error
-					e = ledger.RevokeServiceToken(c, key, func(b []byte) bool {
-						svc, err := s.DecodeService(b)
-						svcErr = err
-						return err == nil && svc.ClientID == id
-					})
-					if e != nil || (svcErr != nil && !errors.Is(svcErr, ax.ErrDenied)) {
-						down()
-						return
-					}
-				}
-				var refErr error
-				e = ledger.RevokeRefreshToken(c, key, func(b []byte) bool {
-					a, err := s.Decode(b)
-					refErr = err
-					return err == nil && a.ClientID == id && (sub == "" || sub == a.Subject)
-				})
-				if e != nil || (refErr != nil && !errors.Is(refErr, ax.ErrDenied)) {
-					down()
-					return
-				}
+			owns := func(g ax.Grant) bool {
+				return g.Issuer == issuer && string(g.ClientID) == id && (sub == "" || sub == string(g.Subject))
+			}
+			if key != "" && !s.ServiceOnly {
+				e = ledger.RevokeToken(c, key, owns)
+			}
+			if e == nil && key != "" && s.Host.AllowService != nil {
+				e = ledger.RevokeServiceToken(c, key, ax.ClientID(id))
+			}
+			if e == nil && key != "" && s.Host.Refresh != nil {
+				e = ledger.RevokeRefreshToken(c, key, owns)
+			}
+			if e != nil {
+				down()
+				return
 			}
 			w.Header().Del("Content-Type")
-			w.WriteHeader(200)
+			w.WriteHeader(http.StatusOK)
 			return
 		}
 		inactive := func() { write(map[string]bool{"active": false}) }
@@ -171,108 +153,60 @@ func (s Service) Handler(revoke bool) http.HandlerFunc {
 			inactive()
 			return
 		}
-		ref, data, until, offlineSurvives, e := ledger.InspectAccessToken(c, key)
-		if e != nil {
-			down()
-			return
-		}
-		if data == nil && s.DecodeService != nil {
-			sdata, suntil, se := ledger.InspectServiceToken(c, key)
-			if se != nil {
-				down()
-				return
-			}
-			if sdata != nil {
-				svc, se := s.DecodeService(sdata)
-				if se != nil {
-					if errors.Is(se, ax.ErrDenied) {
-						inactive()
-						return
-					}
-					down()
-					return
-				}
-				if audience != svc.Audience {
-					inactive()
-					return
-				}
-				if se = s.Host.AllowMachine(c, svc); se != nil {
-					if errors.Is(se, ax.ErrDenied) {
-						inactive()
-						return
-					}
-					down()
-					return
-				}
-				if time.Now().Unix() >= suntil.Unix() {
-					inactive()
-					return
-				}
-				write(map[string]any{
-					"active":     true,
-					"iss":        s.Issuer(r),
-					"client_id":  svc.ClientID,
-					"aud":        svc.Audience,
-					"scope":      strings.Join(svc.Scopes, " "),
-					"exp":        suntil.Unix(),
-					"token_type": "Bearer",
-				})
-				return
-			}
-		}
-		if data == nil {
-			rg, runtil, re := ledger.InspectRefreshToken(c, key)
-			if re != nil {
-				down()
-				return
-			}
-			if rg.FamilyID == "" {
-				inactive()
-				return
-			}
-			a, re := s.Decode(rg.Payload)
-			if re == nil && (audience != a.Audience || sub != "" && sub != a.Subject) {
-				inactive()
-				return
-			}
-			if re == nil {
-				re = s.Host.BoundRefresh(c, rg.SessionRef, a, rg.Offline)
-			}
-			if errors.Is(re, ax.ErrDenied) {
-				inactive()
-				return
-			}
-			if re != nil {
-				down()
-				return
-			}
-			if time.Now().Unix() >= runtil.Unix() {
-				inactive()
-				return
-			}
-			write(map[string]any{"active": true, "iss": s.Issuer(r), "sub": a.Subject, "client_id": a.ClientID, "aud": a.Audience, "scope": strings.Join(a.Scopes, " "), "exp": runtil.Unix(), "token_type": "refresh_token"})
-			return
-		}
-		a, e := s.Decode(data)
-		if e == nil && (audience != a.Audience || sub != "" && sub != a.Subject) {
-			inactive()
-			return
-		}
-		if e == nil {
-			e = s.Host.BoundRefresh(c, ref, a, offlineSurvives)
-		}
-		if errors.Is(e, ax.ErrDenied) {
-			inactive()
-			return
+		var token ax.AccessToken
+		if !s.ServiceOnly {
+			token, e = ledger.InspectAccessToken(c, key)
 		}
 		if e != nil {
 			down()
 			return
 		}
-		if time.Now().Unix() >= until.Unix() {
+		if token.ID == "" && s.Host.AllowService != nil {
+			svc, expiry, err := ledger.InspectServiceToken(c, key)
+			if err != nil {
+				down()
+				return
+			}
+			if svc.ClientID != "" {
+				if svc.Audience != audience || time.Now().Unix() >= expiry.Unix() {
+					inactive()
+					return
+				}
+				if err = s.Host.AllowMachine(c, svc); err != nil {
+					if ax.IsDenied(err) {
+						inactive()
+					} else {
+						down()
+					}
+					return
+				}
+				write(map[string]any{"active": true, "iss": issuer, "client_id": svc.ClientID, "aud": svc.Audience, "scope": strings.Join(svc.Scopes, " "), "exp": expiry.Unix(), "token_type": "Bearer"})
+				return
+			}
+		}
+		kind := "Bearer"
+		if token.ID == "" && s.Host.Refresh != nil && !s.ServiceOnly {
+			rg, until, err := ledger.InspectRefreshToken(c, key)
+			if err != nil {
+				down()
+				return
+			}
+			token = ax.AccessToken{Grant: rg.Grant, Expires: until, OfflineSurvivesLogout: rg.OfflineSurvivesLogout}
+			kind = "refresh_token"
+		}
+		a := token.Access()
+		if token.ID == "" || a.Audience != audience || sub != "" && sub != a.Subject || time.Now().Unix() >= token.Expires.Unix() {
 			inactive()
 			return
 		}
-		write(map[string]any{"active": true, "iss": s.Issuer(r), "sub": a.Subject, "client_id": a.ClientID, "aud": a.Audience, "scope": strings.Join(a.Scopes, " "), "exp": until.Unix(), "token_type": "Bearer"})
+		if err := s.Host.BoundRefresh(c, string(token.SessionRef), a, token.OfflineSurvivesLogout); err != nil {
+			if ax.IsDenied(err) {
+				inactive()
+			} else {
+				down()
+			}
+			return
+		}
+		write(map[string]any{"active": true, "iss": issuer, "sub": a.Subject, "client_id": a.ClientID, "aud": a.Audience, "scope": strings.Join(a.Scopes, " "), "exp": token.Expires.Unix(), "token_type": kind})
 	}
 }

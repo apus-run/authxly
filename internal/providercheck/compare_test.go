@@ -42,15 +42,34 @@ func check(t *testing.T, e error) {
 		t.Fatal(e)
 	}
 }
-func build(t *testing.T, name, issuer, secret string, deps ax.Dependencies, ds ...ax.Decorator) http.Handler {
-	if name == "zitadel" {
-		base := s.NewStorageWithClients(s.NewUserStore(issuer), map[string]*s.Client{"web": s.WebClient("web", secret, callback), "sign": s.WebClient("sign", "b-"+secret, callback)})
-		return buildZitadel(t, issuer, base, deps, ds...)
+func testClients(t *testing.T, secret string) ax.ClientRegistry {
+	t.Helper()
+	var entries []ax.StaticClient
+	for _, id := range []string{"web", "sign"} {
+		pw := secret
+		if id == "sign" {
+			pw = "b-" + secret
+		}
+		entries = append(entries, ax.StaticClient{Secret: pw, Client: ax.Client{ID: id, Revision: "v1", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode}, Audiences: []string{"api"}, Scopes: []string{"openid", "profile"}, RedirectURIs: []string{callback}}})
 	}
-	cfg := f.Config{Issuer: issuer, Audience: "api", Secret: oauth2.GenerateVerifier(), Clients: []f.Client{
-		{ID: "sign", Redirect: callback, Secret: "b-" + secret, Scopes: []string{"openid", "profile"}},
-		{ID: "web", Redirect: callback, Secret: secret, Scopes: []string{"openid", "profile"}},
-	}}
+	reg, err := ax.NewStaticClients(entries...)
+	check(t, err)
+	return reg
+}
+func registerSecret(t *testing.T, admin ax.Ledger, id, secret string) {
+	t.Helper()
+	hash, err := ax.HashClientSecret(secret)
+	check(t, err)
+	check(t, admin.SaveClientSecrets(t.Context(), id, []ax.ClientSecret{{ID: "current", Hash: hash}}))
+}
+func build(t *testing.T, name, issuer, secret string, deps ax.Dependencies, ds ...ax.Decorator) http.Handler {
+	if deps.ClientRegistry == nil {
+		deps.ClientRegistry = testClients(t, secret)
+	}
+	if name == "zitadel" {
+		return buildZitadel(t, issuer, s.NewStorage(s.NewUserStore(issuer)), deps, ds...)
+	}
+	cfg := f.Config{Issuer: issuer, Audience: "api", Secret: oauth2.GenerateVerifier()}
 	if deps.KeySet == nil {
 		key, err := rsa.GenerateKey(rand.Reader, 2048)
 		check(t, err)
@@ -154,7 +173,7 @@ func buildZitadel(t *testing.T, issuer string, base op.Storage, deps ax.Dependen
 func TestCompare(t *testing.T) {
 
 	for _, name := range []string{"fosite", "zitadel"} {
-		for _, mode := range []string{"handler", "typed", "handler-invalid", "typed-invalid", "logout", "policy", "concurrent", "before-exchange", "rollback", "policy-before", "layers", "compose", "deny", "services", "manage", "revision"} {
+		for _, mode := range []string{"handler", "typed", "handler-invalid", "typed-invalid", "logout", "policy", "concurrent", "before-exchange", "rollback", "policy-before", "layers", "compose", "deny", "services", "manage", "revision", "external-revision"} {
 			t.Run(name+"/"+mode, func(t *testing.T) {
 				h := makeHost()
 				exercise(t, name, mode, h, h.issue(), memory.New(), nil)
@@ -219,12 +238,16 @@ func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue,
 		deps.ResourceAuth = resource
 	}
 	admin := ax.Ledger{Store: deps.Store}
+	if mode == "external-revision" {
+		admin.Store = memory.New()
+		mode = "revision"
+	}
 	refs := make(chan string, 8)
 	var view ax.ClientView
 	if mode == "manage" || mode == "revision" {
 		deps.GrantIssued = func(_ context.Context, k string, _ ax.Access) { refs <- k }
 		var err error
-		view, err = admin.SaveClient(t.Context(), ax.ClientView{ID: "web", Enabled: true, RedirectURIs: []string{callback}, Scopes: []string{"openid", "profile"}, Audiences: []string{"api"}})
+		view, err = admin.SaveClient(t.Context(), ax.ClientView{GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode}, ID: "web", Enabled: true, RedirectURIs: []string{callback}, Scopes: []string{"openid", "profile"}, Audiences: []string{"api"}})
 		check(t, err)
 	}
 	var armed atomic.Bool
@@ -237,6 +260,10 @@ func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue,
 	srv := httptest.NewUnstartedServer(nil)
 	issuer := "https://" + srv.Listener.Addr().String()
 	secret := oauth2.GenerateVerifier()
+	if mode == "manage" || mode == "revision" {
+		registerSecret(t, admin, "web", secret)
+		deps.ClientRegistry = admin
+	}
 	var calls atomic.Int64
 	var tr trace
 	var ds []ax.Decorator

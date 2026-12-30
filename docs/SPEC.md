@@ -2,6 +2,8 @@
 
 本文说明当前实现的输入、状态变化和失败语义。[README](../README.md)提供安装与示例，[轻量接入决策](../tasks/spec-authxly-kiss.md)记录取舍，[发布记录](RELEASE_CANDIDATE.md)维护版本、引擎差异和测试证据。公开签名以 [Go 源码](../provider.go) 和[根模块 API 快照](../PUBLIC-API.txt)为准。
 
+> 当前工作区实施[破坏性迁移方案](../tasks/spec-authxly-api-migration.md)第一阶段，尚未发布。新旧授权记录不可混读。根模块与两个适配器须以同一份工作区源码联调。提供方、Store、Tx、浏览器交互路由和后台任务调度方式保持现状。
+
 ## 1. 角色与扩展
 
 授权服务器（AS）签发令牌，OpenID 提供方（OP）还提供身份声明。上游登录客户端（RP）和资源服务（RS）可独立使用。宿主负责账号、会话、登录页面、授权策略、对象级权限和后台任务。根模块只依赖 Go 标准库。
@@ -20,12 +22,12 @@
 
 ### 2.1 Fosite
 
-两个入口都要求固定的 HTTPS origin、非空 `Audience`、`Store` 以及静态 `Clients` 或动态 `LookupClient`。origin 不带路径、查询串或片段。各实例独立构造，不按缺失的配置自动切换模式。
+两个入口都要求固定的 HTTPS origin、非空 `Audience`、`Store` 以及 `Config.Clients` 或 `Dependencies.ClientRegistry`，两者只能提供一个。origin 不带路径、查询串或片段。各实例独立构造，不按缺失的配置自动切换模式。
 
 | 入口 | 其他必需输入 | 返回值与用途 |
 |---|---|---|
 | [`fosite.New`](../contrib/fosite/provider.go) | `Config.Secret` 至少 32 字节、签名密钥、`Login`、`Status`、`Policy`、`Consent` | `*fosite.Provider` 实现 `http.Handler` 和 `Provider`。默认授权码，可与 §5 的能力组合 |
-| [`fosite.NewService`](../contrib/fosite/service.go) | 机密客户端、`AllowService`。使用动态目录还需 `AuthenticateClient` | `http.Handler` 仅处理机器授权及可选令牌服务。不需要浏览器回调、宿主登录、协议密钥或签名密钥 |
+| [`fosite.NewService`](../contrib/fosite/service.go) | 机密客户端、`AllowService` 和客户端目录 | `http.Handler` 仅处理机器授权及可选令牌服务。不需要浏览器回调、宿主登录、协议密钥或签名密钥 |
 
 `NewService` 拒绝公共客户端及 `Refresh`、`Exchange`、`Device`、`PAR`、`JAR`、`EndSession`、`Consents`。需要浏览器或混合授权时使用 `New`。示例见[机器授权](../examples/service_test.go)和[浏览器装配](../examples/mount.go)。
 
@@ -34,7 +36,7 @@
 [`zitadel.New`](../contrib/zitadel/provider.go) 接受原生 OP 和宿主的 `/login/` 处理器，端点路径来自原生 OP。以下流程针对使用 [`*zitadel.Storage`](../contrib/zitadel/storage.go) 的适配模式。
 
 1. 宿主准备原生 `op.Storage`。如需扩充验证密钥，在这一步使用 `WithVerificationKeys` 或 `WithKeySet`。
-2. 调用 `zitadel.NewStorage(base, deps, audience)`，提供 `Store`、`Login`、`Status`、`Policy`。将返回的存储传给原生 OP，配置授权码、S256 和不透明访问令牌。
+2. 调用 `zitadel.NewStorage(base, deps, audience)`，提供 `Store`、`Login`、`Status`、`Policy` 和 `ClientRegistry`。[原生客户端](../contrib/zitadel/client.go)由同一目录生成，原生存储只提供密钥等 OP 能力。此路径仅支持 Basic 机密客户端和授权码，静态目录含公共客户端时构造失败，宿主目录在查询时检查。登录入口为 `/login/username`。将返回的存储传给原生 OP，配置授权码、S256 和不透明访问令牌。
 3. 登录处理器通过 `InspectLogin` 判断是否需要认证，完成认证后调用 `CompleteLogin`。用 `Inspect` 读取同意页数据。宿主检查 POST 和 Origin，再调用 `Confirm` 或 `Deny`。确认后转到原生授权回调。
 4. 用 `zitadel.New` 装配路由，按需添加装饰器，最后用存储实例的 `Browser` 包裹整个处理器，包括登录和回调。见[双引擎装配测试](../internal/providercheck/compare_test.go)。
 
@@ -42,9 +44,36 @@
 
 ## 3. 客户端、会话与策略
 
-- **客户端登记**　Fosite 静态 ID 必须唯一，范围非空。机密客户端使用至少 32 字节的密钥。仅机器模式可省略静态密钥并委托 `AuthenticateClient`。公共客户端不配置密钥。浏览器请求必须匹配注册回调，公共客户端额外支持 IP 回环和私有 URI 方案，动态端口例外见 [`MatchRedirectURI`](../client.go)。
-- **动态目录**　Fosite 先调用 `LookupClient`，未找到时才回退静态注册。已命中但停用或受众不匹配时拒绝。元数据不携带密钥，机密客户端应配对 `AuthenticateClient`。可直接传 `Ledger.LookupClient` 与 `Ledger.VerifyClientSecret`。使用 `SaveClientSecrets` 替换整组已哈希凭据，重叠轮换时保留尚未到期的旧凭据。
-- **版本与撤权**　`SaveClient` 新建时版本为空，更新时必须提交读到的版本，冲突返回 `ErrConflict`。每次成功保存都会更新 Ledger 版本，即使登记内容相同。无浏览器和登出地址的机密客户端可以不登记回调，此时不能开始授权码交互。外部目录与 Ledger 的版本更新由宿主协调。
+### 3.1 每个实例选择一个客户端目录
+
+[`ClientRegistry`](../registry.go) 包含 `Client(ctx, ClientID) (Client, error)` 和 `VerifySecret(ctx, ClientID, string) error`。查询只返回登记信息的独立副本，不含密钥。客户端不存在时返回 `ErrNotFound`，凭据不匹配返回 `ErrDenied`，依赖故障保留错误。未找到、停用或查询故障都不会触发目录回退。返回的 ID 与查询不符，或启用的登记缺少版本、字段无效时，按目录故障处理。明确未登记请返回 `ErrNotFound`。
+
+| 来源 | 接入方式 |
+|---|---|
+| 静态 | `NewStaticClients` 接收 `StaticClient{Client, Secret}`。Fosite 的 `Config.Clients` 是同一构造过程的简写。机密客户端密钥至少 32 字节，公共客户端不得提供密钥。见[机器授权示例](../examples/service_test.go) |
+| 账本 | 将 `Ledger` 作为 `Dependencies.ClientRegistry`，用 `SaveClient` 管理登记，用 `SaveClientSecrets` 替换哈希凭据。新建时版本为空，更新时提交读到的版本，冲突返回 `ErrConflict`。每次成功保存都产生新版本 |
+| 宿主 | 实现两方法接口，替换旧的 `LookupClient` 与 `AuthenticateClient` 回调。元数据、登录、令牌、退出与通知共用此实例。直接调用账本时，以 `Ledger.Registry` 指向相同目录，漏传外部目录时其授予的凭据不可用 |
+
+`ClientView` 是 `Client` 的类型别名。登记须显式设置 `Enabled`、`GrantTypes`、`Scopes`、`Audiences`。静态和宿主目录必须提供非空且不复用的 `Revision`，授权相关配置变化时更换。公共客户端设置 `Public`，其余客户端使用 Basic。授权码必须有已登记回调地址，公共客户端的 IP 回环与私有 URI 匹配规则见 [MatchRedirectURI](../client.go)。
+
+### 3.2 授权类型白名单
+
+实例启用能力后，仍须通过客户端白名单、受众、范围和宿主策略检查。空白名单、重复项、未知类型和不兼容的认证方式拒绝登记。发现文档描述实例能力，不保证每个客户端都能使用。
+
+| 白名单项 | 生效条件 |
+|---|---|
+| `authorization_code` | 授权入口、登录恢复、PAR、同意和换码使用同一客户端版本。仍要求 PKCE S256 |
+| `refresh_token` | 同时登记授权码并启用 `Refresh`。任一条件不满足时，换码不附赠刷新令牌，授权入口拒绝 `offline_access` |
+| `client_credentials` | 机密客户端且启用 `AllowService`。可省略浏览器回调 |
+| `GrantTypeDeviceCode` | 启用 `Device`，发起和轮询均校验。批准时绑定用户和会话 |
+| `GrantTypeTokenExchange` | 机密客户端且启用 `Exchange.Allow`。目标受众和授予范围都必须已登记 |
+
+未启用的令牌授权类型返回 `unsupported_grant_type`。已启用但不在已认证客户端白名单内的机器授权、设备授权、刷新或交换返回 `unauthorized_client`。不可信的授权回调仍在本地拒绝。登记版本变化使旧交互、记忆同意和授权失效。
+
+在认证或策略检查后直接调用账本时，将已核对的版本填入 `Access.ClientRevision`、`ServiceIssue.ClientRevision` 或 `ExchangeIssue.ClientRevision`。填写后，若签发时读到的版本不同，账本拒绝签发。留空时以账本绑定时读取的版本为准。外部目录在事务外读取，要求跨库严格同步的宿主须协调目录更新和本地签发。
+
+### 3.3 宿主会话与策略
+
 - **宿主会话**　`Login.Current` 用 `ErrDenied` 或 `http.ErrNoCookie` 表示未登录，其他错误按依赖故障处理。`Identity` 提供稳定的 `Subject`、精确的 `SessionRef` 和实际 `AuthTime`。强制重新认证还要设置 `ReauthenticatedFor` 为本次交互 ID。可用 [Authnly 适配器](../contrib/authnly/adapter.go)或自有实现。Authnly 适配器的 `Active` 和 `EndSession` 需要 `Refs`，多实例须能解析同一会话引用。
 - **授权判断**　`Dependencies.Bound` 先检查会话，再按主体、客户端、受众、范围检查策略。`AllOf` 要求所有策略通过，空集合拒绝。`false, nil` 表示拒绝，非空错误表示调用失败。可接入 [Authzly](../contrib/authzly/adapter.go)。机器授权单独使用 `AllowService`。
 
@@ -70,7 +99,7 @@
 2. 未登录或需要重新认证时，配置了 `BeginLogin` 就保存一次性交互并交给宿主。未配置则返回 401。宿主登录成功后通过 `/authorize/resume?id=…` 恢复，使用服务端保存的原请求。浏览器绑定 Cookie `__Host-ax_bind` 启用 Secure、HttpOnly 和 SameSite=Lax，与宿主登录 Cookie 分离。
 3. `prompt=login` 或 `max_age=0` 要求本次交互的重新认证证明。`prompt=none` 不展示页面，按登录状态、策略和已记住的同意决定是否签发。`prompt=consent` 要求显式确认。
 4. 宿主从 `Consent` 渲染页面。批准时同源 POST 一次性 `id`、`csrf`，拒绝时再传 `decision=deny`。交互式批准 `offline_access` 还需启用刷新并传 `offline_access=approve`。拒绝时不能带离线或记忆选项。参见[页面示例](../examples/hostui.go)，离线同意控件由宿主补充。
-5. 登录恢复沿用原登录请求的开始时间。`Ledger.CompleteLogin` 保留兼容参数 `at`，实际以登录记录为准。待确认项在批准或拒绝时一次性消费。已退出会话和失效主体不能继续批准。展示同意页后若 Ledger 中的客户端版本变化，原请求不能签发授权码，RP 须重新发起授权。
+5. 登录恢复沿用原登录请求的开始时间。`Ledger.CompleteLogin` 保留兼容参数 `at`，实际以登录记录为准。待确认项在批准或拒绝时一次性消费。已退出会话和失效主体不能继续批准。展示同意页后若所选目录中的客户端版本变化，原请求不能签发授权码，RP 须重新发起授权。
 6. RP 校验回调的 `state`，以原回调地址和 `code_verifier` 兑换授权码。机密客户端使用 HTTP Basic，公共客户端用 `client_id`。协议校验后再次使用有效期内已消费的授权码会触发授权撤销。
 
 ### 4.3 上游登录与资源访问
@@ -91,9 +120,9 @@
 
 | 依赖 | 运行约束 |
 |---|---|
-| [`Consents`](../contrib/fosite/authorize.go) | 按主体、客户端、客户端版本和受众匹配有效同意，已同意范围必须覆盖本次请求。启用后交互批准默认记住，可传 `remember=false`。原生公共客户端不复用静默同意 |
-| [`Refresh`](../refresh.go) | 授权码兑换时创建刷新族。刷新请求的 `scope` 只能取原授权的非空子集，省略时沿用原范围。收窄仅影响本次访问令牌，不改变刷新族和已签发令牌的范围。轮换不延长族的原始期限。若同一客户端重用已轮换但尚未到期的凭据，账本撤销整族并记录一次重用事件。过期凭据即使尚未清理，也不能影响后继凭据。只有离线授权且显式配置 `OfflineSurvivesLogout` 才允许跨中央退出存续，仍需复核策略和版本 |
-| [`Device`](../contrib/fosite/device.go) | 宿主用 `Ledger.LookupDeviceByUserCode` 展示客户端、受众和范围。用户确认后调用 `(*fosite.Provider).ApproveDevice(ctx, userCode, subject, sessionRef)`，拒绝时调用 `Ledger.DenyDevice`。发起后若账本客户端版本变化，必须重新申请。过快轮询返回 `slow_down` |
+| [`Consents`](../contrib/fosite/authorize.go) | 按主体、客户端、客户端版本和受众匹配有效同意，已同意范围必须覆盖本次请求。启用后交互批准默认记住，可传 `remember=false`。原生公共客户端不复用静默同意。签发后若读取历史同意失败，跳过本次记忆写入，避免覆盖已有记录 |
+| [`Refresh`](../refresh.go) | 授权码兑换时，客户端获准刷新才创建刷新族。刷新请求的 `scope` 只能取原授权的非空子集，省略时沿用原范围。收窄仅影响本次访问令牌，不改变刷新族和已签发令牌的范围。轮换不延长族的原始期限。若同一客户端重用已轮换但尚未到期的凭据，账本撤销整族并记录一次重用事件。过期凭据即使尚未清理，也不能影响后继凭据。只有离线授权且显式配置 `OfflineSurvivesLogout` 才允许跨中央退出存续，仍需复核策略和版本 |
+| [`Device`](../contrib/fosite/device.go) | 宿主用 `Ledger.LookupDeviceByUserCode` 展示客户端、受众和范围。用户确认后调用 `(*fosite.Provider).ApproveDevice(ctx, userCode, subject, sessionRef)`，拒绝时调用 `Ledger.DenyDevice`。发起后若所选目录的客户端版本变化，必须重新申请。过快轮询返回 `slow_down` |
 | [`Exchange`](../contrib/fosite/exchange.go) | 仅机密客户端。以访问令牌作为输入，由 `Exchange.Allow` 审批。使用 actor 还需 `AllowDelegation` |
 | [`PAR`](../contrib/fosite/par.go) | `request_uri` 绑定推送客户端并一次性消费。`RequirePAR` 要求授权入口使用已推送请求 |
 | [`JAR`](../jar.go) | 必须提供 `ClientKeys`。校验签名、客户端、受众和有效期，不允许嵌套请求。与强制 PAR 组合时在推送端点提交签名请求 |
@@ -101,13 +130,13 @@
 
 设备轮询使用 [`PollDeviceChecked`](../device.go)。批准记录必须与设备请求的客户端、主体、受众和范围一致。会话与策略在写事务外检查，提交时重新核对批准记录、有效期、版本和会话阻断状态。记录无法解析或检查未通过时不签发令牌。宿主无需构造 Fosite 的内部 JSON。
 
-令牌交换只支持一个目标。省略 `audience` 和 `resource` 时使用提供方默认受众。显式值不能为空，两者同时提供时须一致。策略返回的受众必须等于目标，动态客户端还须登记该受众。授予范围须同时属于源访问令牌的实际范围和请求客户端的登记范围。指定 `scope` 时不得为空或重复，结果还须是本次请求范围的子集。
+令牌交换只支持一个目标。省略 `audience` 和 `resource` 时使用提供方默认受众。显式值不能为空，两者同时提供时须一致。策略返回的受众必须等于目标，请求客户端须在所选目录登记该受众。授予范围须同时属于源访问令牌的实际范围和请求客户端的登记范围。指定 `scope` 时不得为空或重复，结果还须是本次请求范围的子集。
 
 ### 5.3 内省与撤销
 
-[内省与撤销](../internal/tokenhttp/service.go)接收表单正文中的 `token`，可附 `token_type_hint`。内省由 `ResourceAuth` 认证资源服务并返回其受众。Fosite 内省使用请求上下文复核客户端登记和策略。未知、无效或受众不符时只返回 `{"active":false}`。撤销验证令牌所属客户端。未知、已撤销或不属于调用方的令牌按幂等成功处理。撤销访问令牌只删除该令牌，撤销有效刷新凭据会使所属族失效。
+[内省与撤销](../internal/tokenhttp/service.go)接收表单正文中的 `token`，可附 `token_type_hint`。内省由 `ResourceAuth` 认证资源服务并返回其受众。两个引擎的内省均使用请求上下文复核客户端登记和策略。目录查询故障时，内省与撤销均返回 503。未知、无效或受众不符时只返回 `{"active":false}`。撤销验证令牌所属客户端。未知、已撤销或不属于调用方的令牌按幂等成功处理。撤销访问令牌只删除该令牌，撤销有效刷新凭据会使所属族失效。
 
-内省、UserInfo 和令牌交换读取该枚访问令牌的实际范围。自定义适配器须先校验范围子集，再通过 [`RotateRefreshWithPayload`](../refresh.go) 将收窄后的授权与访问令牌一起提交。`RotateRefresh` 沿用刷新族的原授权。刷新时移除 `openid` 后不能使用 UserInfo，移除 `profile` 后不返回姓名。浏览器授权继续核对回调地址。设备和交换令牌由明确的授权类型标识，内省按实际目标受众隔离，撤销按客户端归属判断。
+内省、UserInfo 和令牌交换读取该枚访问令牌的实际范围。[`RotateRefresh`](../refresh.go) 接收 `Rotation`，由核心校验刷新族所有者和范围子集。`Scopes=nil` 沿用原授权，显式空列表、重复或越界范围均拒绝且不消费原凭据。刷新时移除 `openid` 后不能使用 UserInfo，移除 `profile` 后不返回姓名。浏览器授权继续核对回调地址。设备和交换令牌由明确的授权类型标识，内省按实际目标受众隔离，撤销按客户端归属判断。
 
 ### 5.4 默认时间窗口
 
@@ -140,6 +169,21 @@ Ledger 在到达有效期时即排除过期记录，物理清理由宿主另行�
 
 宿主按 issuer、租户、角色和引擎分配稳定的 `Namespace`，分区不能替代数据库权限控制。多实例须共享权威状态。可用 `ProtectStore` 加密记录值，密钥必须恰好 32 字节。若要把分区前缀也绑定到密文，先包装物理存储，再在外层应用命名空间。更改密钥、前缀或包装顺序前需迁移已有记录。
 
+### 6.1 授权事实与协议数据
+
+[Grant 和 AccessToken](../grant.go) 使用不同的 `GrantID`、`ClientID`、`SubjectID`、`SessionRef` 和 `FamilyID`。账本保存授权类型、issuer、受众、范围、已验证的回调、客户端和主体版本。刷新族保留批准上限，访问令牌保存本次实际范围、受众、到期时间和归属。机器令牌使用独立的 `ServiceIdentity`，不填充用户信息。
+
+| 操作 | 第一阶段调用约定 |
+|---|---|
+| 登录、PAR 与设备申请 | `BeginLogin`、`PushAuthRequest`、`ConsumeAuthRequest` 和 `BeginDevice` 接收已核对的 `Client`，原调用中的 ID 字符串改为目录查询结果。账本仅用其 ID 与版本比对，权限以目录为准。同库在写事务内复查，外部目录在开启事务前复查 |
+| 授权码 | `CodeGrant` 分开返回类型化授权与协议快照。Fosite 和 ZITADEL 只从快照恢复 PKCE、nonce、认证时间等协议字段。已批准的客户端、主体、范围和回调从账本恢复 |
+| 发布和轮换 | `PublishWithRefresh`、`PublishExchange`、`PublishService`、`RotateRefresh` 分别使用 `RefreshIssue`、`ExchangeIssue`、`ServiceIssue`、`Rotation`。设备批准和轮询不再接收私有 JSON |
+| 读取与撤销 | `InspectAccessToken` 返回 `AccessToken`，未命中时 ID 为空。`InspectRefreshToken` 返回带授权的刷新族，`InspectServiceToken` 返回机器身份。撤销使用类型化归属判断。旧 `Token`、`InspectToken` 的字节结果仅用于读取协议数据，不表示有效权限 |
+
+### 6.2 第一阶段迁移边界
+
+新建隔离命名空间并重新授权。旧记录没有完整的类型、范围、受众或版本信息时，禁止用协议快照补齐。移交长期登记、主体状态、撤销记录、账号绑定和待办的步骤见[迁移方案](../tasks/spec-authxly-api-migration.md#7-数据交接切流与回退)。本阶段不提供自动数据迁移、双写或兼容读取。
+
 ## 7. 签名密钥与声明
 
 [`ResolveSigningKey`](../keys.go) 要求活跃签名密钥在已发布集合中有匹配的 ID、算法和公钥。核心 `KeySet` 接受 `crypto.Signer`，支持 RS256、ES256 和 EdDSA。适配器有额外约束。
@@ -167,9 +211,9 @@ Fosite 的令牌、设备授权和 PAR 入口只读取不超过 16 KiB 的 `appl
 
 **浏览器流程的依赖故障**　授权入口的登录、会话或策略服务故障时，向已验证的 HTTPS 回调地址返回原 `state` 和协议错误，不签发授权码。Fosite 使用 `temporarily_unavailable`，包括静默授权签发前的策略复查。ZITADEL 使用 `server_error`。登录查询失败时，登录恢复返回 503。退出流程见 §9。ZITADEL 的登录和同意页面由宿主处理，宿主须区分拒绝与服务故障，避免向客户端输出原始错误。
 
-授权码兑换时，宿主提供的 `AuthenticateClient`、会话检查、策略或签名密钥读取发生服务故障均返回 503，不交付令牌。ZITADEL 适配器在 `Publish` 前读取签名密钥，仅在本次请求复用。上述提交前故障恢复后，仍有效的原授权码可继续兑换。ZITADEL 在提交后清理确认记录失败会返回 500，不交付令牌，授权码已经消费。原生签名和网络交付也可能在提交后失败，不能仅凭 HTTP 状态判断授权码是否已消费。
+授权码兑换时，目录的 `VerifySecret`、会话检查、策略或签名密钥读取发生服务故障均返回 503，不交付令牌。ZITADEL 适配器在 `Publish` 前读取签名密钥，仅在本次请求复用。上述提交前故障恢复后，仍有效的原授权码可继续兑换。ZITADEL 在提交后清理确认记录失败会返回 500，不交付令牌，授权码已经消费。原生签名和网络交付也可能在提交后失败，不能仅凭 HTTP 状态判断授权码是否已消费。
 
-**提交失败不等于回滚。** `Update` 将提交错误与 `ErrCommitUnknown` 合并。即使底层错误同时匹配 `ErrDenied`，也要优先用 `errors.Is` 判断 `ErrCommitUnknown`。Fosite 在设备授权、令牌交换和 DPoP 证明写入等路径返回 503，不交付凭据、不自动重放签发。`Ledger.Committed` 可按记录种类和内部引用核对当前记录是否存在。查不到可能源于过期、撤销或清理，不能据此证明先前事务未提交。
+**提交失败不等于回滚。** `Update` 将提交错误与 `ErrCommitUnknown` 合并。即使底层错误同时匹配 `ErrDenied`，也要优先用 `errors.Is` 判断 `ErrCommitUnknown`。可用 `IsDenied(err)` 判断明确拒绝。提交结果未知时它返回 false，两个引擎的换码、UserInfo、内省和撤销端点均将这类目录故障映射为 503。Fosite 在设备授权、令牌交换和 DPoP 证明写入等路径返回 503，不交付凭据、不自动重放签发。`Ledger.Committed` 可按记录种类和内部引用核对当前记录是否存在。查不到可能源于过期、撤销或清理，不能据此证明先前事务未提交。
 
 Fosite 在发布授权码兑换结果前构建响应，事务成功后才写给客户端。事务不包含网络交付、宿主策略变更或外部副作用。只有能确定未提交时，才可按协议条件重新尝试。
 
@@ -184,9 +228,9 @@ Fosite 在发布授权码兑换结果前构建响应，事务成功后才写给�
 
 [RP 发起的退出](../internal/ssohttp/ssohttp.go)先查询宿主会话。未登录时，GET 返回 200，提交确认返回 403。若 `Login.Current` 报告服务故障，GET 和 POST 都返回 503，不重定向、不调用 `EndSession`，也不消费已有确认。服务恢复后仍可提交有效的原确认。
 
-已登录时展示确认页。提交确认或取消时核对 Origin、浏览器、会话、交互 ID 和 CSRF。只允许登记过的 HTTPS 退出回调。取消只消费确认记录。确认先在事务内阻断会话，再调用宿主 `EndSession`。若 `EndSession` 失败，返回 503，阻断状态和待办保留。此时确认已消费，宿主用 `RetryLogout` 或 `RetryLogouts` 重试，不能重复提交表单。结束会话操作必须幂等，且只作用于原 `SessionRef`。
+已登录时展示确认页。提交确认或取消时核对 Origin、浏览器、会话、交互 ID 和 CSRF。展示和提交时均核对目录中的 HTTPS 退出回调。移除地址、停用或目录故障时仅完成本地退出，不向外重定向。取消只消费确认记录。确认先在事务内阻断会话，再调用宿主 `EndSession`。若 `EndSession` 失败，返回 503，阻断状态和待办保留。此时确认已消费，宿主用 `RetryLogout` 或 `RetryLogouts` 重试，不能重复提交表单。结束会话操作必须幂等，且只作用于原 `SessionRef`。
 
-Fosite 的[后通道退出](../contrib/fosite/logout.go)由宿主驱动投递。发现文档仅在启用 `EndSession` 且存在静态登记的后通道地址时公布支持。投递时先查 Ledger 中的地址，再回退静态配置。RP 负责验签、校验声明、去重和清除本地会话。`ValidateLogoutTokenClaims` 只检查声明。中央退出不能保证立即清除所有 RP 的本地 Cookie。
+Fosite 的[后通道退出](../contrib/fosite/logout.go)由宿主驱动投递。启用 `Config.BackChannelLogout` 时必须配置 `EndSession`。发现文档按该能力开关公布支持。投递时查询同一目录的最新地址，停用、未登记或无目标时记入 `Skipped`，查询故障或登记无效时记入 `Failed` 并保留任务。重试时重新查询最新地址。RP 负责验签、校验声明、去重和清除本地会话。`ValidateLogoutTokenClaims` 只检查声明。中央退出不能保证立即清除所有 RP 的本地 Cookie。
 
 ## 10. 事件与恢复
 
@@ -205,7 +249,7 @@ Fosite 的[后通道退出](../contrib/fosite/logout.go)由宿主驱动投递。
 
 `ReadyHandler` 检查存储可读性和宿主追加的检查。需要防止旧备份回滚时，在停止写入后用 `Checkpoint` 推进检查点，在备份之外保存预期值，恢复时用 `Ready` 比对。不要在启动时自动重建检查点。保留撤销状态和仍需验证的公钥。
 
-**维护版升级**　使用[发布记录 §5.3](RELEASE_CANDIDATE.md#53-正式版本安装验收)中的根模块和 Fosite 版本。旧接口仍保留。部署前按下列顺序处理存量授权，避免新旧节点同时签发或刷新。
+**仅适用于 v0.1.x 维护版升级**　使用[发布记录 §5.3](RELEASE_CANDIDATE.md#53-正式版本安装验收)中的根模块和 Fosite 版本。维护线保留旧接口。第一阶段开发版须按 [§6.2](#62-第一阶段迁移边界) 切换。部署前按下列顺序处理存量授权，避免新旧节点同时签发或刷新。
 
 1. 核对交换策略。返回的目标受众须与请求一致，范围不得超出源令牌和客户端登记。设备批准改用 `(*fosite.Provider).ApproveDevice`，由适配器构造批准记录。
 2. 对旧版未记录实际收窄范围的访问令牌，切换前撤销受影响的令牌或刷新族。无法识别单枚令牌时，按可确认的授权范围撤销并重新授权。升级不会补写历史权限。

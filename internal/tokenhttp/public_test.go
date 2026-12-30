@@ -22,6 +22,9 @@ func TestPublicClientRevokeOwnTokenOnly(t *testing.T) {
 	now := time.Now()
 
 	seed := func(id, code, tok, clientID string) {
+		if _, err := ledger.SaveClient(ctx, ax.Client{ID: clientID, Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode}, RedirectURIs: []string{"https://app.example.com/cb"}, Scopes: []string{"case.read"}, Audiences: []string{"orders-api"}}); err != nil {
+			t.Fatal(err)
+		}
 		payload, _ := json.Marshal(ax.Access{
 			Subject:  "u1",
 			ClientID: clientID,
@@ -72,10 +75,6 @@ func TestPublicClientRevokeOwnTokenOnly(t *testing.T) {
 			return ax.ErrDenied
 		},
 		Resolve: func(raw string) (string, string) { return raw, "" },
-		Decode: func(b []byte) (ax.Access, error) {
-			var a ax.Access
-			return a, json.Unmarshal(b, &a)
-		},
 	}
 
 	introspectActive := func(tok string) bool {

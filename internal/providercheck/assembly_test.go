@@ -34,7 +34,7 @@ func TestAssembly(t *testing.T) {
 		case "Policy":
 			d.Policy = policy
 		}
-		_, e1 := f.New(f.Config{Issuer: issuer, Audience: "api", Secret: marker, Clients: []f.Client{{ID: "demo"}}}, d)
+		_, e1 := f.New(f.Config{Issuer: issuer, Audience: "api", Secret: marker}, d)
 		_, e2 := z.NewStorage(base, d, "api")
 		for _, e := range []error{e1, e2} {
 			if e == nil || !strings.Contains(e.Error(), field) || strings.Contains(e.Error(), marker) {

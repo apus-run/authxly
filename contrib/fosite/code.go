@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"time"
 
 	ax "github.com/apus-run/authxly"
@@ -23,15 +24,13 @@ type snapshot struct {
 	ID                                   string
 	Requested                            time.Time
 	Form                                 url.Values
-	Scopes                               []string
-	Subject                              string
 	SID                                  string
 	AuthTime, AuthRequested, CodeExpires time.Time
 }
 
 func pack(r f.Requester) snapshot {
 	form := url.Values{}
-	for _, k := range []string{"redirect_uri", "nonce", "code_challenge", "code_challenge_method", "response_type", "scope", "client_id"} {
+	for _, k := range []string{"nonce", "code_challenge", "code_challenge_method", "response_type"} {
 		if v := r.GetRequestForm().Get(k); v != "" {
 			form.Set(k, v)
 		}
@@ -43,55 +42,36 @@ func pack(r f.Requester) snapshot {
 			sid = v
 		}
 	}
-	return snapshot{r.GetID(), r.GetRequestedAt(), form, r.GetGrantedScopes(), sess.Subject, sid, sess.Claims.AuthTime, sess.Claims.RequestedAt, sess.GetExpiresAt(f.AuthorizeCode)}
+	return snapshot{r.GetID(), r.GetRequestedAt(), form, sid, sess.Claims.AuthTime, sess.Claims.RequestedAt, sess.GetExpiresAt(f.AuthorizeCode)}
 }
-func (s snapshot) restore(client f.Client) *f.Request {
+func (s snapshot) restore(client f.Client, g ax.Grant) *f.Request {
+	if s.Form == nil {
+		s.Form = url.Values{}
+	}
+	s.Form.Set("client_id", string(g.ClientID))
+	s.Form.Set("redirect_uri", g.RedirectURI)
+	s.Form.Set("scope", strings.Join(g.Scopes, " "))
 	sess := openid.NewDefaultSession()
-	sess.Subject = s.Subject
-	sess.Claims.Subject = s.Subject
+	sess.Subject = string(g.Subject)
+	sess.Claims.Subject = string(g.Subject)
 	sess.Claims.AuthTime = s.AuthTime
 	sess.Claims.RequestedAt = s.AuthRequested
 	if s.SID != "" {
 		sess.Claims.Add("sid", s.SID)
 	}
 	sess.SetExpiresAt(f.AuthorizeCode, s.CodeExpires)
-	return &f.Request{ID: s.ID, RequestedAt: s.Requested, Form: s.Form, Client: client, RequestedScope: s.Scopes, GrantedScope: s.Scopes, Session: sess}
+	return &f.Request{ID: s.ID, RequestedAt: s.Requested, Form: s.Form, Client: client, RequestedScope: g.Scopes, GrantedScope: g.Scopes, Session: sess}
 }
 
-type record struct {
-	GrantType                  string `json:",omitempty"` // empty for authorization codes, including existing records
-	Version                    int
-	Issuer, Audience, ClientID string
-	Code, PKCE, OIDC           snapshot
-	Open                       bool
-}
+type record struct{ Code, PKCE, OIDC snapshot }
 
-func (c Config) protocol(ctx context.Context, clientID, redirectURI string) (f.OAuth2Provider, *storage.MemoryStore) {
-	return c.protocolWithKey(ctx, clientID, redirectURI, c.priv)
-}
-
-func (c Config) protocolWithKey(ctx context.Context, clientID, redirectURI string, priv *rsa.PrivateKey) (f.OAuth2Provider, *storage.MemoryStore) {
+func (c Config) protocol(cl ax.Client, redirectURI string, priv *rsa.PrivateKey) (f.OAuth2Provider, *storage.MemoryStore) {
 	m := storage.NewMemoryStore()
-	addClient := func(v Client) {
-		var redirects []string
-		if len(v.redirects) > 0 {
-			redirects = slices.Clone(v.redirects)
-		} else if v.Redirect != "" {
-			redirects = []string{v.Redirect}
-		}
-		if v.ID == clientID && redirectURI != "" && !slices.Contains(redirects, redirectURI) && c.matchClientRedirect(v, redirectURI) {
-			redirects = append(redirects, redirectURI)
-		}
-		m.Clients[v.ID] = &f.DefaultClient{ID: v.ID, Public: v.Public, RedirectURIs: redirects, GrantTypes: []string{"authorization_code"}, ResponseTypes: []string{"code"}, Scopes: slices.Clone(v.Scopes)}
+	redirects := slices.Clone(cl.RedirectURIs)
+	if !slices.Contains(redirects, redirectURI) && cl.MatchesRedirect(redirectURI) {
+		redirects = append(redirects, redirectURI)
 	}
-	for _, v := range c.Clients {
-		addClient(v)
-	}
-	if clientID != "" {
-		if cl, ok, err := c.resolveClient(ctx, clientID); err == nil && ok {
-			addClient(cl)
-		}
-	}
+	m.Clients[cl.ID] = &f.DefaultClient{ID: cl.ID, Public: cl.Public, RedirectURIs: redirects, GrantTypes: []string{ax.GrantTypeAuthorizationCode}, ResponseTypes: []string{"code"}, Scopes: slices.Clone(cl.Scopes)}
 	cfg := &f.Config{
 		GlobalSecret:          []byte(c.Secret),
 		IDTokenIssuer:         c.Issuer,
@@ -107,8 +87,8 @@ func (c Config) protocolWithKey(ctx context.Context, clientID, redirectURI strin
 			if status != 0 {
 				return nil, f.ErrServerError
 			}
-			if m.Clients[entry.ID] == nil {
-				addClient(entry)
+			if entry.ID != cl.ID || entry.Revision != cl.Revision || !slices.Contains(entry.GrantTypes, ax.GrantTypeAuthorizationCode) {
+				return nil, f.ErrInvalidClient
 			}
 			return m.Clients[entry.ID], nil
 		},
@@ -144,23 +124,26 @@ func (c Config) redeem(w http.ResponseWriter, r *http.Request, db ax.Ledger, h D
 	ctx := r.Context()
 	k := digest(code)
 	reject := oauthErrorWriter(w)
-	ref, b, e := db.Code(ctx, k)
+	g, b, e := db.CodeGrant(ctx, k)
+	ref := string(g.SessionRef)
+	access := g.Access()
+	open := slices.Contains(g.Scopes, "openid")
 	if e != nil {
 		reject(503, "temporarily_unavailable")
 		return
 	}
-	if b == nil {
+	if b == nil || g.GrantType != ax.GrantTypeAuthorizationCode || g.Audience != c.Audience {
 		reject(400, "invalid_grant")
 		return
 	}
 	var rec record
-	if json.Unmarshal(b, &rec) != nil || rec.GrantType != "" || rec.Version != 1 || rec.Code.Subject == "" || rec.Issuer != c.Issuer || rec.Audience != c.Audience {
+	if json.Unmarshal(b, &rec) != nil || rec.Code.ID == "" || rec.PKCE.ID != rec.Code.ID || open && rec.OIDC.ID != rec.Code.ID {
 		reject(503, "temporarily_unavailable")
 		return
 	}
 	signingPriv := c.priv
 	kid := c.kid
-	if rec.Open && h.KeySet != nil {
+	if open && h.KeySet != nil {
 		sk, err := ax.ResolveSigningKey(ctx, h.KeySet)
 		if err != nil {
 			reject(503, "temporarily_unavailable")
@@ -174,27 +157,27 @@ func (c Config) redeem(w http.ResponseWriter, r *http.Request, db ax.Ledger, h D
 		signingPriv = rsaPriv
 		kid = sk.ID
 	}
-	p, m := c.protocolWithKey(ctx, rec.ClientID, rec.Code.Form.Get("redirect_uri"), signingPriv)
-	client := m.Clients[rec.ClientID]
-	accepted, acceptErr := c.acceptsCtx(ctx, rec)
+	entry, accepted, acceptErr := c.resolveClient(ctx, access.ClientID)
 	if acceptErr != nil {
 		reject(503, "temporarily_unavailable")
 		return
 	}
-	if client == nil || !accepted {
+	if !accepted || entry.Revision != g.ClientRevision {
 		reject(400, "invalid_grant")
 		return
 	}
+	p, m := c.protocol(entry, g.RedirectURI, signingPriv)
+	client := m.Clients[entry.ID]
 	signature := compose.NewOAuth2HMACStrategy(&f.Config{GlobalSecret: []byte(c.Secret)}).AuthorizeCodeSignature(ctx, code)
-	oidcReq := rec.OIDC.restore(client)
+	oidcReq := rec.OIDC.restore(client, g)
 	oidcSess := oidcReq.Session.(*openid.DefaultSession)
 	oidcSess.IDTokenHeaders().Add("kid", kid)
-	if rec.Open && h.ClaimsSource != nil {
+	if open && h.ClaimsSource != nil {
 		extra, err := h.CustomClaims(ctx, ax.ClaimsRequest{
-			Subject:       rec.Code.Subject,
-			ClientID:      rec.ClientID,
+			Subject:       access.Subject,
+			ClientID:      access.ClientID,
 			Audience:      c.Audience,
-			GrantedScopes: rec.Code.Scopes,
+			GrantedScopes: access.Scopes,
 			Target:        ax.ClaimsTargetIDToken,
 		})
 		if err != nil {
@@ -205,7 +188,7 @@ func (c Config) redeem(w http.ResponseWriter, r *http.Request, db ax.Ledger, h D
 			oidcSess.Claims.Add(ck, cv)
 		}
 	}
-	if m.CreateAuthorizeCodeSession(ctx, signature, rec.Code.restore(client)) != nil || m.CreatePKCERequestSession(ctx, signature, rec.PKCE.restore(client)) != nil || (rec.Open && m.CreateOpenIDConnectSession(ctx, code, oidcReq) != nil) {
+	if m.CreateAuthorizeCodeSession(ctx, signature, rec.Code.restore(client, g)) != nil || m.CreatePKCERequestSession(ctx, signature, rec.PKCE.restore(client, g)) != nil || (open && m.CreateOpenIDConnectSession(ctx, code, oidcReq) != nil) {
 		reject(503, "temporarily_unavailable")
 		return
 	}
@@ -228,7 +211,7 @@ func (c Config) redeem(w http.ResponseWriter, r *http.Request, db ax.Ledger, h D
 		rejectGrant(w, err, "invalid_dpop_proof")
 		return
 	}
-	if err := h.Bound(ctx, ref, rec.access()); err != nil {
+	if err := h.Bound(ctx, ref, access); err != nil {
 		rejectGrant(w, err, "invalid_grant")
 		return
 	}
@@ -238,84 +221,28 @@ func (c Config) redeem(w http.ResponseWriter, r *http.Request, db ax.Ledger, h D
 		return
 	}
 	var ok bool
-	if h.Refresh != nil {
-		refreshTok := random()
-		offline := slices.Contains(rec.Code.Scopes, "offline_access")
-		ok, e = db.PublishWithRefresh(ctx, k, ref, digest(res.GetAccessToken()), random(), digest(refreshTok), offline, h.Refresh.OfflineSurvivesLogout, h.Refresh.TTL(offline))
-		if e != nil {
-			reject(503, "temporarily_unavailable")
-			return
-		}
-		if !ok {
-			reject(400, "invalid_grant")
-			return
-		}
-		res.SetExtra("refresh_token", refreshTok)
+	var refreshTok string
+	if h.Refresh != nil && slices.Contains(entry.GrantTypes, ax.GrantTypeRefreshToken) {
+		refreshTok = random()
+		offline := slices.Contains(access.Scopes, "offline_access")
+		ok, e = db.PublishWithRefresh(ctx, ax.RefreshIssue{
+			GrantID: g.ID, SessionRef: g.SessionRef, FamilyID: ax.FamilyID(random()),
+			AccessHash: digest(res.GetAccessToken()), RefreshHash: digest(refreshTok),
+			Offline: offline, OfflineSurvivesLogout: h.Refresh.OfflineSurvivesLogout, TTL: h.Refresh.TTL(offline),
+		})
 	} else {
 		ok, e = db.Publish(ctx, k, ref, digest(res.GetAccessToken()))
-		if e != nil {
-			reject(503, "temporarily_unavailable")
-			return
-		}
-		if !ok {
-			reject(400, "invalid_grant")
-			return
-		}
+	}
+	if e != nil {
+		rejectGrant(w, e, "invalid_grant")
+		return
+	}
+	if !ok {
+		reject(400, "invalid_grant")
+		return
+	}
+	if refreshTok != "" {
+		res.SetExtra("refresh_token", refreshTok)
 	}
 	p.WriteAccessResponse(ctx, w, ar, res)
-}
-
-// Access tokens need only their effective grant, not the original code,
-// PKCE and ID token snapshots. Browser grants retain the registered redirect.
-func (c Config) marshalAccess(kind string, access ax.Access, redirect string) ([]byte, error) {
-	code := snapshot{Subject: access.Subject, Scopes: access.Scopes}
-	if redirect != "" {
-		code.Form = url.Values{"redirect_uri": {redirect}}
-	}
-	return json.Marshal(record{
-		Version: 1, GrantType: kind, Issuer: c.Issuer,
-		ClientID: access.ClientID, Audience: access.Audience,
-		Code: code, Open: slices.Contains(access.Scopes, "openid"),
-	})
-}
-
-func (rec record) access() ax.Access {
-	return ax.Access{Subject: rec.Code.Subject, ClientID: rec.ClientID, Audience: rec.Audience, Scopes: rec.Code.Scopes}
-}
-
-// Only browser grants have a redirect URI. A missing redirect alone never
-// identifies a device or exchange token.
-func (c Config) validRecord(rec record) bool {
-	if rec.Version != 1 || rec.Issuer != c.Issuer || rec.ClientID == "" || rec.Code.Subject == "" || len(rec.Code.Scopes) == 0 || rec.Open != slices.Contains(rec.Code.Scopes, "openid") {
-		return false
-	}
-	switch rec.GrantType {
-	case "", ax.GrantTypeDeviceCode:
-		return rec.Audience == c.Audience
-	case ax.GrantTypeTokenExchange:
-		return rec.Audience != ""
-	default:
-		return false
-	}
-}
-
-func (c Config) acceptsCtx(ctx context.Context, rec record) (bool, error) {
-	if !c.validRecord(rec) {
-		return false, nil
-	}
-	cl, ok, err := c.resolveClient(ctx, rec.ClientID)
-	if err != nil || !ok {
-		return false, err
-	}
-	switch rec.GrantType {
-	case "":
-		if !c.matchClientRedirect(cl, rec.Code.Form.Get("redirect_uri")) {
-			return false, nil
-		}
-	case ax.GrantTypeTokenExchange:
-		if !cl.allowsExchange(rec.Audience) {
-			return false, nil
-		}
-	}
-	return cl.allowsScopes(rec.Code.Scopes), nil
 }

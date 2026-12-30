@@ -3,6 +3,7 @@ package authxly
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 )
 
@@ -10,10 +11,10 @@ const interactionTTL = 10 * time.Minute
 
 // LoginState holds a short-lived pending login or reauthentication interaction.
 type LoginState struct {
-	ClientID, Query, Browser string
-	Force                    bool
-	MaxAge                   *time.Duration
-	At                       time.Time
+	ClientID, ClientRevision, Query, Browser string
+	Force                                    bool
+	MaxAge                                   *time.Duration
+	At                                       time.Time
 }
 
 // LogoutState holds a short-lived logout confirmation record bound to one browser and session.
@@ -29,26 +30,21 @@ type logoutPending struct {
 }
 
 // BeginLogin records a one-shot login or reauthentication interaction bound to a browser cookie digest.
-func (l Ledger) BeginLogin(c context.Context, id, browser, clientID, query string, force bool, maxAge *time.Duration, at time.Time) error {
-	if id == "" || browser == "" || clientID == "" || query == "" {
+func (l Ledger) BeginLogin(c context.Context, id, browser string, client Client, query string, force bool, maxAge *time.Duration, at time.Time) error {
+	if id == "" || browser == "" || query == "" {
 		return ErrDenied
 	}
-	var maxCopy *time.Duration
-	if maxAge != nil {
-		d := *maxAge
-		maxCopy = &d
-	}
-	return Update(c, l.Store, func(t Tx) error {
+	return l.updateClient(c, client, GrantTypeAuthorizationCode, func(t Tx, v Client) error {
 		if e := enqueue(c, t, "l", id, at.Add(interactionTTL)); e != nil {
 			return e
 		}
 		return create(c, t, "l/"+id, LoginState{
-			ClientID: clientID,
-			Query:    query,
-			Browser:  browser,
-			Force:    force,
-			MaxAge:   maxCopy,
-			At:       at,
+			ClientID: v.ID, ClientRevision: v.Revision,
+			Query:   query,
+			Browser: browser,
+			Force:   force,
+			MaxAge:  maxAge,
+			At:      at,
 		})
 	})
 }
@@ -65,7 +61,18 @@ func (l Ledger) PeekLogin(c context.Context, id, browser string) (LoginState, bo
 		out, found, err = loadLogin(c, get, id, browser, l.now())
 		return err
 	})
-	return out, found, e
+	if e != nil || !found {
+		return LoginState{}, false, e
+	}
+	registry := l.Registry
+	if registry == nil {
+		registry = l
+	}
+	v, ok, err := resolveClient(c, registry, out.ClientID)
+	if err != nil || !ok || v.Revision != out.ClientRevision || !slices.Contains(v.GrantTypes, GrantTypeAuthorizationCode) {
+		return LoginState{}, false, err
+	}
+	return out, true, nil
 }
 
 func loadLogin(c context.Context, get func(context.Context, string) ([]byte, error), id, browser string, now time.Time) (LoginState, bool, error) {
@@ -84,6 +91,10 @@ func (l Ledger) CompleteLogin(c context.Context, loginID, browser, consentID, re
 	if loginID == "" || browser == "" || !validGrantInput(consentID, ref, a, redirect) {
 		return ErrDenied
 	}
+	cl, err := l.externalClient(c, a.ClientID)
+	if err != nil {
+		return err
+	}
 	return Update(c, l.Store, func(t Tx) error {
 		st, ok, e := loadLogin(c, t.Get, loginID, browser, l.now())
 		if e != nil {
@@ -92,11 +103,15 @@ func (l Ledger) CompleteLogin(c context.Context, loginID, browser, consentID, re
 		if !ok || st.ClientID != a.ClientID {
 			return ErrDenied
 		}
+		if a.ClientRevision != "" && a.ClientRevision != st.ClientRevision {
+			return ErrDenied
+		}
+		a.ClientRevision = st.ClientRevision
 		if err := t.Delete(c, "l/"+loginID); err != nil {
 			return err
 		}
 		p := pending{Ref: ref, Proof: proof, Query: q, At: st.At}
-		return l.beginAccess(c, t, consentID, p, a, redirect)
+		return l.beginAccess(c, t, consentID, p, a, redirect, cl)
 	})
 }
 

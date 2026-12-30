@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 umask 077
-export GOTOOLCHAIN=local GOWORK=off
+export GOTOOLCHAIN=local GOWORK="${GOWORK:-off}"
 go version
 tmp=$(mktemp -d)
 finish(){

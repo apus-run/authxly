@@ -60,6 +60,11 @@ func TestP1M2FositeEndToEnd(t *testing.T) {
 		bclTokens []string
 	)
 	rpBCL := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/current-logout" {
+			t.Errorf("unexpected logout target %q", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		if r.Method != http.MethodPost {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
@@ -88,7 +93,6 @@ func TestP1M2FositeEndToEnd(t *testing.T) {
 	svcSecret := oauth2.GenerateVerifier()
 	resSecret := oauth2.GenerateVerifier()
 	spaCallback := strings.Replace(callback, "/callback", "/spa-callback", 1)
-	svcCallback := strings.Replace(callback, "/callback", "/svc-unused", 1)
 	bclURI := rpBCL.URL + "/backchannel-logout"
 
 	var consentCalls atomic.Int64
@@ -131,17 +135,22 @@ func TestP1M2FositeEndToEnd(t *testing.T) {
 
 	privKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	check(t, err)
-	fp, err := f.New(f.Config{
-		Issuer:   issuer,
-		Audience: "api",
-		Key:      x509.MarshalPKCS1PrivateKey(privKey),
-		Secret:   oauth2.GenerateVerifier(),
-		Clients: []f.Client{
-			{ID: "web", Redirect: callback, Secret: webSecret, BackChannelLogoutURI: bclURI, Scopes: []string{"openid", "profile", "offline_access"}},
-			{ID: "svc", Redirect: svcCallback, Secret: svcSecret, Scopes: []string{"case.read", "openid"}},
-			{ID: "spa", Redirect: spaCallback, Public: true, Scopes: []string{"openid", "profile"}},
-		},
-	}, deps)
+	// Only the host directory contains these registrations.
+	directory := ax.Ledger{Store: memory.New()}
+	logoutURI := callback + "/signed-out"
+	for _, client := range []ax.Client{
+		{ID: "web", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode, ax.GrantTypeRefreshToken}, Audiences: []string{"api"}, RedirectURIs: []string{callback}, LogoutRedirectURIs: []string{logoutURI}, BackChannelLogoutURI: bclURI, Scopes: []string{"openid", "profile", "offline_access"}},
+		{ID: "svc", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeClientCredentials}, Audiences: []string{"api"}, Scopes: []string{"case.read", "openid"}},
+		{ID: "spa", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode}, Audiences: []string{"api"}, Public: true, RedirectURIs: []string{spaCallback}, Scopes: []string{"openid", "profile"}},
+	} {
+		_, err := directory.SaveClient(t.Context(), client)
+		check(t, err)
+	}
+	registerSecret(t, directory, "web", webSecret)
+	registerSecret(t, directory, "svc", svcSecret)
+	registry := &hostRegistry{ClientRegistry: directory}
+	deps.ClientRegistry = registry
+	fp, err := f.New(f.Config{Issuer: issuer, Audience: "api", Key: x509.MarshalPKCS1PrivateKey(privKey), Secret: oauth2.GenerateVerifier(), BackChannelLogout: true}, deps)
 	check(t, err)
 
 	srv.Config.Handler = fp
@@ -270,11 +279,12 @@ func TestP1M2FositeEndToEnd(t *testing.T) {
 		tres, err := browser.Do(treq)
 		check(t, err)
 		var tjson struct {
-			AccessToken string `json:"access_token"`
+			RefreshToken string `json:"refresh_token"`
+			AccessToken  string `json:"access_token"`
 		}
 		check(t, json.NewDecoder(tres.Body).Decode(&tjson))
 		tres.Body.Close()
-		if tres.StatusCode != http.StatusOK || tjson.AccessToken == "" {
+		if tres.StatusCode != http.StatusOK || tjson.AccessToken == "" || tjson.RefreshToken != "" {
 			t.Fatalf("M2.3 public token exchange failed: status=%d", tres.StatusCode)
 		}
 
@@ -394,7 +404,7 @@ func TestP1M2FositeEndToEnd(t *testing.T) {
 	}
 
 	// Step 4 (M2.5): Confirm central logout -> DeliverLogoutJobs via fp.NotifyLogout -> verify RS256 logout+jwt.
-	getL, err := browser.Get(meta.EndSessionEndpoint + "?" + url.Values{"id_token_hint": {rawID1}}.Encode())
+	getL, err := browser.Get(meta.EndSessionEndpoint + "?" + url.Values{"id_token_hint": {rawID1}, "post_logout_redirect_uri": {logoutURI}}.Encode())
 	check(t, err)
 	var lc ax.LogoutConfirmation
 	check(t, json.NewDecoder(getL.Body).Decode(&lc))
@@ -409,13 +419,32 @@ func TestP1M2FositeEndToEnd(t *testing.T) {
 	postLRes, err := browser.Do(postL)
 	check(t, err)
 	postLRes.Body.Close()
-	if postLRes.StatusCode != http.StatusOK && postLRes.StatusCode != http.StatusSeeOther {
+	if postLRes.StatusCode != http.StatusSeeOther || postLRes.Header.Get("Location") != logoutURI {
 		t.Fatalf("M2.5 confirm logout status=%d", postLRes.StatusCode)
 	}
 
+	registry.down.Store(true)
+	failed, err := admin.DeliverLogoutJobs(t.Context(), 10, fp.NotifyLogout(rpBCL.Client()))
+	check(t, err)
+	if failed.Failed != 2 || failed.Delivered != 0 || failed.Skipped != 0 {
+		t.Fatalf("registry outage lost jobs: %+v", failed)
+	}
+	registry.down.Store(false)
+	registry.invalid.Store(true)
+	failed, err = admin.DeliverLogoutJobs(t.Context(), 10, fp.NotifyLogout(rpBCL.Client()))
+	check(t, err)
+	if failed.Failed != 2 || failed.Delivered != 0 || failed.Skipped != 0 {
+		t.Fatalf("invalid directory response lost jobs: %+v", failed)
+	}
+	registry.invalid.Store(false)
+	web, err := directory.Client(t.Context(), "web")
+	check(t, err)
+	web.BackChannelLogoutURI = rpBCL.URL + "/current-logout"
+	_, err = directory.SaveClient(t.Context(), web)
+	check(t, err)
 	rep, err := admin.DeliverLogoutJobs(t.Context(), 10, fp.NotifyLogout(rpBCL.Client()))
 	check(t, err)
-	if rep.Delivered < 1 || rep.Failed != 0 {
+	if rep.Delivered != 1 || rep.Skipped != 1 || rep.Failed != 0 {
 		t.Fatalf("M2.5 DeliverLogoutJobs report=%+v", rep)
 	}
 
@@ -488,4 +517,20 @@ func TestFositeDefaultGrants(t *testing.T) {
 			t.Errorf("%s: status %d, error %q", grant, w.Code, reply.Error)
 		}
 	}
+}
+
+type hostRegistry struct {
+	ax.ClientRegistry
+	down, invalid atomic.Bool
+}
+
+func (r *hostRegistry) Client(ctx context.Context, id ax.ClientID) (ax.Client, error) {
+	if r.down.Load() {
+		return ax.Client{}, unavailable
+	}
+	v, err := r.ClientRegistry.Client(ctx, id)
+	if r.invalid.Load() {
+		v.Revision = ""
+	}
+	return v, err
 }

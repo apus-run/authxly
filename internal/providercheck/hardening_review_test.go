@@ -150,18 +150,18 @@ func newHardeningEnv(t *testing.T, withConsents bool) *hardeningEnv {
 		Key:      x509.MarshalPKCS1PrivateKey(key),
 		Secret:   oauth2.GenerateVerifier(),
 		Clients: []f.Client{
-			{
-				ID:       "web",
-				Redirect: callback,
-				Secret:   e.secret,
-				Scopes:   []string{"openid", "profile", "offline_access"},
-			},
-			{
-				ID:       "cli",
-				Redirect: nativeLoopbackBase,
-				Public:   true,
-				Scopes:   []string{"openid", "profile"},
-			},
+			{Secret: e.secret, Client: ax.Client{Revision: "v1", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode, ax.GrantTypeRefreshToken}, Audiences: []string{"api"},
+				ID:           "web",
+				RedirectURIs: []string{callback},
+
+				Scopes: []string{"openid", "profile", "offline_access"},
+			}},
+			{Client: ax.Client{Revision: "v1", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode, ax.GrantTypeRefreshToken}, Audiences: []string{"api"},
+				ID:           "cli",
+				RedirectURIs: []string{nativeLoopbackBase},
+				Public:       true,
+				Scopes:       []string{"openid", "profile"},
+			}},
 		},
 	}, deps)
 	check(t, err)

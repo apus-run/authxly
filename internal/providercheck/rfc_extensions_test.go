@@ -132,18 +132,18 @@ func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 		Key:      x509.MarshalPKCS1PrivateKey(opKey),
 		Secret:   oauth2.GenerateVerifier(),
 		Clients: []f.Client{
-			{
-				ID:       "fapi",
-				Redirect: callback,
-				Secret:   fapiSecret,
-				Scopes:   []string{"openid", "profile", "read"},
-			},
-			{
-				ID:       "tv",
-				Redirect: callback,
-				Secret:   deviceSecret,
-				Scopes:   []string{"read"},
-			},
+			{Secret: fapiSecret, Client: ax.Client{Revision: "v1", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode, ax.GrantTypeRefreshToken, ax.GrantTypeClientCredentials, ax.GrantTypeTokenExchange}, Audiences: []string{"api", "downstream-api"},
+				ID:           "fapi",
+				RedirectURIs: []string{callback},
+
+				Scopes: []string{"openid", "profile", "read"},
+			}},
+			{Secret: deviceSecret, Client: ax.Client{Revision: "v1", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeDeviceCode}, Audiences: []string{"api"},
+				ID:           "tv",
+				RedirectURIs: []string{callback},
+
+				Scopes: []string{"read"},
+			}},
 		},
 	}, ax.Dependencies{
 		Store:  scopedStore,
@@ -287,6 +287,25 @@ func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 		revoke(token, owner, secrets[owner])
 		inspect(token, audience, "", "")
 		revoked[token] = audience
+	}
+
+	// Enabling a handler never grants it to other authenticated clients.
+	for _, tc := range []struct{ client, path, kind string }{
+		{"tv", "/token", ax.GrantTypeClientCredentials},
+		{"tv", "/token", ax.GrantTypeRefreshToken},
+		{"tv", "/token", ax.GrantTypeTokenExchange},
+		{"fapi", "/token", ax.GrantTypeDeviceCode},
+		{"fapi", "/device/authorize", ""},
+	} {
+		form := url.Values{}
+		if tc.kind != "" {
+			form.Set("grant_type", tc.kind)
+		}
+		proof := makeES256DPoPProof(t, dpopKey, http.MethodPost, issuer+"/token", rand.Text())
+		status, body := postForm(tc.path, tc.client, secrets[tc.client], proof, form)
+		if status != 400 || !strings.Contains(string(body), `"unauthorized_client"`) {
+			t.Fatalf("%s %s: %d", tc.client, tc.kind, status)
+		}
 	}
 
 	// --- 1. Discovery advertises only implemented capabilities ---
@@ -633,13 +652,14 @@ func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 			t.Fatalf("device start: %d", status)
 		}
 		check(t, json.Unmarshal(body, &devResp))
-		approved, err = ledger.ApproveDevice(t.Context(), devResp.UserCode, "alice", sessionRef, []byte("invalid"))
-		if err != nil || !approved {
-			t.Fatal("device approval setup")
-		}
+		// Old records have no typed grant. Do not recover authority from their payload.
+		key := fmt.Sprintf("dc/%x", sha256.Sum256([]byte(devResp.DeviceCode)))
+		old, err := json.Marshal(map[string]any{"ClientID": "tv", "Status": ax.DeviceApproved, "Expires": time.Now().Add(time.Minute), "Payload": []byte("invalid")})
+		check(t, err)
+		check(t, scopedStore.Set(t.Context(), key, old))
 		pollForm.Set("device_code", devResp.DeviceCode)
 		status, body = postForm("/token", "tv", deviceSecret, makeES256DPoPProof(t, dpopKey, http.MethodPost, issuer+"/token", "jti-device-invalid"), pollForm)
-		if status != 400 || !strings.Contains(string(body), "access_denied") || strings.Contains(string(body), "access_token") {
+		if status != 400 || !strings.Contains(string(body), "expired_token") || strings.Contains(string(body), "access_token") {
 			t.Fatalf("invalid device record: %d", status)
 		}
 	}

@@ -35,6 +35,6 @@ func TestRevokeAcrossPools(t *testing.T) {
 		}
 	}
 	checkLive(true)
-	must(l.RevokeToken(c, "token", func(v []byte) bool { return string(v) == "owner" }))
+	must(l.RevokeToken(c, "token", func(g ax.Grant) bool { return g.SessionRef == "ref" }))
 	checkLive(false)
 }
