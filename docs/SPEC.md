@@ -2,7 +2,7 @@
 
 本文说明当前实现的输入、状态变化和失败语义。[README](../README.md)提供安装与示例，[轻量接入决策](../tasks/spec-authxly-kiss.md)记录取舍，[发布记录](RELEASE_CANDIDATE.md)维护版本、引擎差异和测试证据。公开签名以 [Go 源码](../provider.go) 和[根模块 API 快照](../PUBLIC-API.txt)为准。
 
-> **v0.6.0**　[领域存储](#6-事务与存储) 使用新记录布局。由 [v0.5.0](https://github.com/apus-run/authxly/blob/v0.5.0/docs/SPEC.md) 升级时按[接入与回退](../tasks/spec-authxly-api-migration.md#v060-接入与回退)准备独立分区。
+> **v0.6.1 开发中**　从 v0.6.0 升级时请阅读[调度与目录变更](../tasks/spec-authxly-api-migration.md#v061-升级与回退)。v0.6.0 的[领域存储](#6-事务与存储) 使用新记录布局。由 [v0.5.0](https://github.com/apus-run/authxly/blob/v0.5.0/docs/SPEC.md) 升级时按[接入与回退](../tasks/spec-authxly-api-migration.md#v060-接入与回退)准备独立分区。
 
 ## 1. 角色与扩展
 
@@ -56,6 +56,10 @@
 | 宿主 | 实现两方法接口，替换旧的 `LookupClient` 与 `AuthenticateClient` 回调。元数据、登录、令牌、退出与通知共用此实例。直接调用账本时，以 `Ledger.Registry` 指向相同目录，漏传外部目录时其授予的凭据不可用 |
 
 `ClientView` 是 `Client` 的类型别名。登记须显式设置 `Enabled`、`GrantTypes`、`Scopes`、`Audiences`。静态和宿主目录必须提供非空且不复用的 `Revision`，授权相关配置变化时更换。公共客户端设置 `Public`，其余客户端使用 Basic。授权码必须有已登记回调地址，公共客户端的 IP 回环与私有 URI 匹配规则见 [MatchRedirectURI](../client.go)。
+
+**存储包装与同库判定**　v0.6.1 比较目录和协议 Store 时，仅剥离内置 `Observer.Store`，支持单侧包装和嵌套包装。`kv.Namespace` 和 `kv.Protect` 保留隔离边界。自定义包装必须向 provider 和 Admin 传入同一实例。
+
+显式注册表与协议存储共用实例时，按本地路径在同一快照核对登记版本与权限。旧版单侧观测产生的 External 标记不会改变这个判定。访问令牌、刷新凭据、机器令牌和记住的同意均需通过当前登记检查。外部目录仍在事务外查询，漏配外部目录的凭据继续被拒绝。
 
 ### 3.2 授权类型白名单
 
@@ -307,7 +311,13 @@ Fosite 的[后通道退出](../contrib/fosite/logout.go)由宿主通过 `fosite.
 
 宿主可以逐项调度下表任务，也可以通过 `admin.Worker(cfg)` 统一运行。构造函数不启动 goroutine。每次 `RunOnce(ctx)` 依次处理会话结束、后通道通知、事件投递和过期清理。前三项仅在配置相应回调时启用。默认每个队列最多处理 100 条，允许范围为 1 到 1000。单项失败时继续处理其他队列，返回 `WorkReport` 和合并错误。后通道投递失败的条目重新入队，同时计入错误。
 
-`Run(ctx)` 立即执行一轮，完成后等待 Interval（默认一分钟）。已持久化重试或死信的事件错误不会单独终止调度。其他错误在未设置 OnError 时终止调度。配置 OnError 后，宿主收到本轮错误并等待下轮。取消后返回 context.Cause(ctx)。任务回调须响应取消并支持幂等。每个租户、签发方与引擎使用独立存储分区，不能依靠 issuer 字段隔离共享的队列。
+**常驻调度**　`Run(ctx)` 为每个启用的队列和过期清理各启动一个循环，立即执行首批。同一队列串行执行，不同队列可并发。回调须支持并发、取消和幂等。取消后等待回调结束并返回 `context.Cause(ctx)`。每个租户、签发方与引擎使用独立存储分区。
+
+- 满批且没有失败时，该队列立即继续。其余成功批次等待 Interval，默认 1 分钟。WorkReport.Backlog 表示至少一项任务处理满批，已确认的失败和跳过也计数，仅移动尚未到期的任务不计数。它不能保证仍有工作。
+- 第 n 次连续失败后，该队列等待 `min(Interval × 2^(n−1), MaxBackoff)`。MaxBackoff 默认 5 分钟。成功后重新计数。此调度退避独立于单条记录的 RetryPolicy。
+- **WRK-2 行为变更**　失败默认不再终止 Run。需要旧策略时设 `StopOnError: true`，未设置 OnError 的未处理错误会终止 Run。已持久化的事件重试和死信仍可继续。Run 串行调用 OnError，不把消费者原始错误写入默认日志。未配置 OnError 和 Observer 时用 slog 上报队列与结果分类。
+
+以下手动接口保留原调度方式，同一队列请只选一种调度器。
 
 | 调用 | 处理规则 |
 |---|---|
@@ -331,15 +341,15 @@ Fosite 的[后通道退出](../contrib/fosite/logout.go)由宿主通过 `fosite.
 
 ### 10.1 失败隔离和死信
 
-Worker 对每轮开始时的队列按 BatchSize 限制扫描条数。租约仍为 30 秒，消费超时为 25 秒。消费者失败后，同一事务更新失败次数和下次可投递时间，将记录移到队尾。默认首次失败后等待 1 秒，之后逐次翻倍，最长 1 分钟。RetryPolicy.MaxAttempts 默认 5，包含首次投递。实际再次投递受轮询间隔和队列长度影响。崩溃或确认结果未知不会在本轮自动重放。
+Worker 对每轮开始时的队列按 BatchSize 限制扫描条数。会话结束、后通道通知和事件使用同一领取与确认机制。租约仍为 30 秒，消费超时为 25 秒。消费者失败后，同一事务更新失败次数和下次可投递时间，将记录移到队尾。默认首次失败后等待 1 秒，之后逐次翻倍，最长 1 分钟。RetryPolicy.MaxAttempts 默认 5，包含首次投递。实际再次投递受轮询间隔和队列长度影响。崩溃或确认结果未知不会在本轮自动重放。
 
-到达上限后原子移入死信队列。RunOnce 同时返回 WorkReport 和错误，Events、Retried、Dead 分别统计本轮已确认的成功、重排与死信数量。Admin.Outbox 查看待投递和死信数量，Admin.DeadLetter 查看首条死信及失败时间。修复消费端后，用 Admin.Requeue 提交预期事件 ID，重置该记录的重试预算。队首已变化返回 ErrConflict，空队列返回 ErrNotFound。死信不写入错误文本。存储键位于 work/ 下，随长期队列一起迁移。回退旧程序前先处理或单独封存死信与延期事件，旧版本不会遵守这些重试期限。
+会话结束和后通道通知失败时延迟到队尾，继续本批其他任务，始终保留重试机会。只有事件达到尝试上限后才原子移入死信队列。RunOnce 同时返回 WorkReport 和错误，Events、Retried、Dead 分别统计本轮已确认的成功、重排与死信数量。Admin.Outbox 查看待投递和死信数量，Admin.DeadLetter 查看首条死信及失败时间。修复消费端后，用 Admin.Requeue 提交预期事件 ID，重置该记录的重试预算。不再需要投递的死信可用 `Admin.Discard(ctx, id)` 永久删除。两项操作都校验 issuer 和队首 ID。队首已变化返回 ErrConflict，空队列返回 ErrNotFound。Discard 提交成功后通过 Admin 存储上的 Observer.Store 上报一次 `outbox.discard`。没有该包装时使用默认 slog。死信不写入错误文本。存储键位于 work/ 下，随长期队列一起迁移。回退旧程序前先处理或单独封存死信与延期事件，旧版本不会遵守这些重试期限。
 
 失败隔离允许后续事件先完成。必须按顺序处理时继续使用 Ledger.DeliverEvents，并为其分配独立队列。两种方式不要混用。OutboxOldest 读取当前队首时间，重排后不保证它是全部事件中最早的时间。
 
 ### 10.2 观测接口
 
-Observer 同步接收 Observation，支持并发调用。端点记录名称、状态、结果和耗时。存储包装只在一次 View 或 Update 整体完成后上报，后端回调重试不重复记录。Worker 记录各任务的确认数量和每轮耗时。LogObserver 使用标准库 slog，内置属性不包含 URL、令牌、用户标识、存储键、事件内容或原始错误。回调 panic 不改变操作结果。回调应快速返回，避免在回调中访问同一被观测存储。观测不承担可靠业务投递。
+Observer 同步接收 Observation，支持并发调用。端点记录名称、状态、结果和耗时。存储包装只在一次 View 或 Update 整体完成后上报，后端回调重试不重复记录。Worker 记录各任务的确认数量和耗时。worker.run 在 RunOnce 每轮上报一次，在 Run 按各队列批次上报。LogObserver 使用标准库 slog，内置属性不包含 URL、令牌、用户标识、存储键、事件内容或原始错误。回调 panic 不改变操作结果。回调应快速返回，避免在回调中访问同一被观测存储。观测不承担可靠业务投递。
 
 ## 11. 验收
 

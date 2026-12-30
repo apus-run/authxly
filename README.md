@@ -2,7 +2,7 @@
 
 Authxly 是可嵌入 Go 应用的 OAuth 2.0、OpenID Connect 和 SSO 协议库。宿主提供账号、会话、授权策略和页面。根模块只使用 Go 标准库，协议引擎和持久存储按需引入。
 
-> **v0.6.0 已发布。** 新的[领域存储接口](store.go)需要同步升级根模块和使用的子模块。升级需要独立分区和重新授权，请先读[接入与回退](tasks/spec-authxly-api-migration.md#v060-接入与回退)。
+> **v0.6.1 开发中。** 当前分支调整了 [Worker 调度和本地目录判定](tasks/spec-authxly-api-migration.md#v061-升级与回退)。以下安装命令仍使用正式版 v0.6.0。 新的[领域存储接口](store.go)需要同步升级根模块和使用的子模块。升级需要独立分区和重新授权，请先读[接入与回退](tasks/spec-authxly-api-migration.md#v060-接入与回退)。
 
 Fosite 和 ZITADEL 账本适配器共用 [Interactions](interaction.go) 和[同一套宿主页](examples/hostui.go)。策略先裁剪可选范围，用户再选择批准范围。记忆同意和离线授权均需显式选择。
 
@@ -74,7 +74,7 @@ mux.Handle("/", h)
 
 中间件只在端点启用时装配。示例中的内省还需配置 `deps.Tokens.ResourceAuth`。整个入口可直接用 `ax.Wrap`，见[组合示例](examples/composition.go)。避免记录凭据、查询串和表单。
 
-管理员调用 `admin.RevokeSession(ctx, ref)` 时，库先阻断会话并登记待办。用同一实例的 `admin.Worker(ax.WorkerConfig{EndSession: browser.EndSession})` 构造任务。已有调度器可调用 `RunOnce(ctx)`，否则由宿主启动 `Run(ctx)`。构造时不会启动 goroutine。详见[管理与任务示例](usage_test.go)及[重试约定](docs/SPEC.md#10-事件与恢复)。
+管理员调用 `admin.RevokeSession(ctx, ref)` 时，库先阻断会话并登记待办。用同一实例的 `admin.Worker(ax.WorkerConfig{EndSession: browser.EndSession})` 构造任务。已有调度器可调用 `RunOnce(ctx)`，否则由宿主启动 `Run(ctx)`。构造时不会启动 goroutine。v0.6.1 中，Run 为各队列独立调度，满批成功后立即继续，出错默认退避。不同队列的回调可以并发执行。详见[管理与任务示例](usage_test.go)及[重试约定](docs/SPEC.md#10-事件与恢复)。
 
 ## v0.6.0 领域存储
 
@@ -106,7 +106,7 @@ for {
 
 ## 运行与集成
 
-- **事件投递**　`admin.Worker` 自动退避，多次失败后转入死信队列。`admin.Outbox(ctx)` 查看积压，`admin.DeadLetter(ctx)` 查看队首，修复消费端后调用 `admin.Requeue(ctx, letter.Event.ID)`。重投保留原事件 ID。需要严格先进先出时使用 `Ledger.DeliverEvents`。[调度与迁移](docs/SPEC.md#10-事件与恢复)
+- **事件投递**　`admin.Worker` 自动退避，多次失败后转入死信队列。`admin.Outbox(ctx)` 查看积压，`admin.DeadLetter(ctx)` 查看队首，修复消费端后调用 `admin.Requeue(ctx, letter.Event.ID)`。重投保留原事件 ID。确认无需再投递时用 `admin.Discard(ctx, letter.Event.ID)` 永久删除队首死信。需要严格先进先出时使用 `Ledger.DeliverEvents`。[调度与迁移](docs/SPEC.md#10-事件与恢复)
 - **观测**　使用 `obs := ax.LogObserver(logger)` 或自定义 `ax.Observer`。用 `obs.Store(store)` 包装存储一次并复用，把 `obs.Middleware` 放在端点中间件最外层，把 `obs` 传给 `WorkerConfig.Observer`。[示例](observe_test.go)
 - **远程签名**　用 `ax.NewRemoteKey` 绑定版本化公钥和带上下文的回调，交给 `ax.NewRotatingKeySet`。两个引擎都通过 `deps.KeySet` 使用。参见[签名约定](docs/SPEC.md#7-签名密钥与声明)。
 - **多租户**　可配置 `https://id.example/t/acme`。挂载完整路径，给每个 issuer 分配单独的存储命名空间。参见[按主机与路径分派](examples/multi_issuer.go)和[发现地址](docs/SPEC.md#121-多租户)。
@@ -117,8 +117,7 @@ for {
 ```sh
 ./verify.sh --root-only
 ./verify.sh --workspace
-GOPROXY=direct python3 scripts/check_consumer.py --released
-GOPROXY=direct python3 scripts/check_consumer.py --migration
+python3 scripts/check_consumer.py --preview
 ```
 
 - [协议规格](docs/SPEC.md)说明路由、交互、存储和恢复契约。[轻量接入决策](tasks/spec-authxly-kiss.md)记录参考项目与取舍。

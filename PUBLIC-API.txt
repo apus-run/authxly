@@ -297,6 +297,10 @@ func (a *Admin) Clients() ClientRegistry
 func (a *Admin) DeadLetter(ctx context.Context) (DeadLetter, error)
     DeadLetter returns the first quarantined event or ErrNotFound.
 
+func (a *Admin) Discard(ctx context.Context, id string) error
+    Discard permanently removes the expected dead-letter head. A successful
+    commit emits outbox.discard to the store observer or the default logger.
+
 func (a *Admin) Grants(ctx context.Context, q GrantQuery) (GrantPage, error)
     Grants returns one issuer-scoped page. A grant record is an audit fact,
     not an authorization decision. Include revoked records until cleanup.
@@ -1008,10 +1012,9 @@ func (l Ledger) DeliverEvents(c context.Context, limit int, deliver Deliver) (in
     event.
 
 func (l Ledger) DeliverLogoutJobs(c context.Context, limit int, notify NotifyLogout) (LogoutDeliveryReport, error)
-    DeliverLogoutJobs attempts to deliver up to limit queued back-channel logout
-    jobs. Delivery runs outside any write transaction. When one RP fails,
-    its exact job (preserving EventID for jti idempotency) is requeued at the
-    tail so other RPs are not head-of-line blocked.
+    DeliverLogoutJobs attempts a bounded batch outside the transaction. A
+    failed job keeps its EventID and moves to the tail. Manual delivery reports
+    failures in Failed. Worker also schedules the next attempt.
 
 func (l Ledger) Deny(c context.Context, id, ref, proof, redirect, state string) (string, error)
     Deny consumes a pending interaction once. Only use a validated registered
@@ -1215,8 +1218,8 @@ func (o Observer) Middleware(name Endpoint, next http.Handler) http.Handler
     include responses produced by other middleware.
 
 func (o Observer) Store(s Store) Store
-    Store wraps a backend once, outside its retry loop. Pass the same wrapped
-    instance to the provider and Admin so local registry reads share a snapshot.
+    Store observes the final outcome outside the retry loop. Adding or removing
+    this wrapper does not change local directory selection.
 
 type OutboxStatus struct{ Pending, Dead uint64 }
     OutboxStatus counts queued events, including leased or deferred ones.
@@ -1367,8 +1370,9 @@ type RetryPolicy struct {
 	MaxAttempts            int
 	InitialDelay, MaxDelay time.Duration
 }
-    RetryPolicy controls failed event delivery by Worker. MaxAttempts includes
-    the first attempt. Zero values select 5 attempts, 1 second and 1 minute.
+    RetryPolicy controls per-item delays for events and logout work. Only
+    events are moved to dead letters. MaxAttempts includes the first attempt.
+    Zero values select 5 attempts, 1 second and 1 minute.
 
 type RevocationPage struct {
 	Revoked int
@@ -1624,6 +1628,9 @@ type WorkReport struct {
 	Events        int
 	Retried, Dead int
 	Removed       int
+	// Backlog means at least one queue completed a full batch of attempts.
+	// Deferred entries scanned without a delivery do not count.
+	Backlog bool
 }
 
 type Worker struct {
@@ -1633,28 +1640,32 @@ type Worker struct {
     goroutines.
 
 func (w *Worker) Run(ctx context.Context) error
-    Run performs a pass immediately, then waits Interval after each pass.
-    It never overlaps its own passes and returns the cancellation cause on
-    shutdown.
+    Run starts one loop per enabled queue and waits for all callbacks to stop.
+    Full, successful batches drain immediately. Each queue backs off separately.
+    By default only cancellation stops the worker and Run returns its cause.
 
 func (w *Worker) RunOnce(ctx context.Context) (WorkReport, error)
-    RunOnce attempts every enabled queue once. Independent queues still make
-    progress after a failure. Counts include only acknowledged work.
+    RunOnce attempts each enabled queue once, in order. An error in one queue
+    does not skip later queues. Counts include only acknowledged work.
 
 type WorkerConfig struct {
 	Observer     Observer
-	Interval     time.Duration // default one minute
+	Interval     time.Duration // idle interval and base delay, default one minute
+	MaxBackoff   time.Duration // caps every failure delay, default five minutes
 	BatchSize    int           // per queue, default 100, maximum 1000
 	EndSession   EndSession
 	NotifyLogout NotifyLogout
 	Deliver      Deliver
 	Retry        RetryPolicy
-	// OnError handles failed passes in Run. Without it, only failures
-	// already persisted as outbox retries or dead letters are nonfatal.
+	// OnError receives serialized failure notifications from Run.
 	OnError func(error)
+	// StopOnError restores the former exit behavior for unhandled failures.
+	// OnError and successfully recorded outbox retries still allow Run to continue.
+	StopOnError bool
 }
-    WorkerConfig enables each delivery queue by supplying its callback. Cleanup
-    always runs. Callbacks must be idempotent and honor cancellation.
+    WorkerConfig enables each delivery queue by supplying its callback.
+    Cleanup always runs. Callbacks must be idempotent and honor cancellation.
+    Run may invoke callbacks for different queues concurrently.
 
 
 === ./resource ===

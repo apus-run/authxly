@@ -2,6 +2,12 @@
 
 All notable changes to `authxly` are documented in this file.
 
+## Unreleased — v0.6.1
+
+- **Behavior change (WRK-2)**. Worker.Run now continues after failures by default and returns the cancellation cause on shutdown. Set StopOnError for the previous exit policy. Callbacks for different queues can run concurrently. RunOnce retains its ordered, single-pass behavior.
+- Drain full successful batches immediately. Limit exponential backoff per queue with MaxBackoff. Failed session ends and back-channel notifications move to the tail with per-item retry delays and never enter dead letters. Add WorkReport.Backlog, Admin.Discard and bounded fallback logging.
+- Preserve local client checks across Observer.Store changes. Existing credentials and remembered consents still use the current registration revision. See the [upgrade notes](tasks/spec-authxly-api-migration.md#v061-升级与回退).
+
 ## [0.6.0] - 2026-12-30
 
 - **Breaking**. Upgrade all imported Authxly modules together. Use a fresh storage partition and plan for reauthorization. Keep the old partition frozen through the read-only trial.
