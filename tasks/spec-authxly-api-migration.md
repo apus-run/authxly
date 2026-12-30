@@ -1,10 +1,10 @@
 # Authxly 破坏性 API 改版与迁移方案
 
-> **正式版为 v0.6.1。** 从 v0.6.0 升级先看[补丁说明](#v061-升级与回退)。从更早版本升级请看[领域存储改造](#v060-接入与回退)。 从 v0.4.0 升级请先看[接入与回退](#v050-接入与回退)。从 v0.3.0 升级请看[第四阶段必改项](#第四阶段必改项)。从 v0.2.0 升级还需完成[交互改造](#第三阶段必改项)。从 v0.1.x 升级时先迁移[客户端和存储](#v020-必改项)。参见[正式版本安装](../docs/RELEASE_CANDIDATE.md#53-正式版本安装验收)和[迁移回退演练](../docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)。
+> **正式版为 v0.7.0。** 请先核对[新版换发接口及回退要求](#v070-升级与回退)。 从 v0.6.0 升级先看[补丁说明](#v061-升级与回退)。从更早版本升级请看[领域存储改造](#v060-接入与回退)。 从 v0.4.0 升级请先看[接入与回退](#v050-接入与回退)。从 v0.3.0 升级请看[第四阶段必改项](#第四阶段必改项)。从 v0.2.0 升级还需完成[交互改造](#第三阶段必改项)。从 v0.1.x 升级时先迁移[客户端和存储](#v020-必改项)。参见[正式版本安装](../docs/RELEASE_CANDIDATE.md#53-正式版本安装验收)和[迁移回退演练](../docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)。
 
 ## v0.7.0 升级与回退
 
-当前开发分支使用 v0.7.0 接口。用 `python3 scripts/check_consumer.py --preview` 在仓库外复验。正式标签发布前，仓库各子模块的 go.mod 保持 v0.6.1 依赖，联调时使用 go.work。
+同步将所有使用的模块升级到 v0.7.0。旧 Fosite 依赖 PublishExchange 的布尔返回值，与新版根模块不兼容。使用 `GOPROXY=direct python3 scripts/check_consumer.py --released` 验证独立安装。
 
 | 调用方 | 调整 |
 |---|---|
@@ -188,7 +188,7 @@ type Store interface {
 
 ```sh
 export GOWORK=off
-version=v0.6.1
+version=v0.7.0
 base=github.com/apus-run/authxly
 go get "$base@$version" "$base/storage/db@$version" "$base/storage/rdb@$version" \
   "$base/contrib/authnly@$version" "$base/contrib/authzly@$version" \
@@ -271,14 +271,14 @@ go test -mod=readonly -race ./...
 
 ### 演练结果与复跑
 
-复验历史正式版时在 v0.6.1 标签下执行 `GOPROXY=direct python3 scripts/check_consumer.py --migration`。脚本关闭工作区，不使用本地替换。v0.6.0 使用同一 SQLite 分区验证签发、升级、刷新和回退。维护版至 v0.5.0 的五套宿主使用隔离分区，交接前检查退出待办，恢复后核对完成事件与业务效果均为一次。结果、依赖条件和边界见[验收记录 §5.5](../docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)。演练仅操作临时测试数据。生产环境必须单独确认数据清单、密钥、检查点和切流授权。
+在 v0.7.0 源码中执行 `GOPROXY=direct python3 scripts/check_consumer.py --migration`。脚本关闭工作区，不使用本地替换。v0.6.0 和 v0.6.1 分别使用同一 SQLite 分区验证签发、升级、父链与纪元检查和旧版恢复。恢复前显式撤销新派生授权，恢复后再次检查凭据状态。维护版至 v0.5.0 的五套宿主使用隔离分区，交接前检查退出待办，恢复后核对完成事件与业务效果均为一次。结果、依赖条件和边界见[验收记录 §5.5](../docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)。演练仅操作临时测试数据。生产环境必须单独确认数据清单、密钥、检查点和切流授权。
 
 ### 模块发布顺序
 
 1. 保持现有模块路径，采用同一破坏性次版本系列。一个宿主构建中统一选择同一代根模块，不依赖两个同路径版本在同一进程共存。先发布根模块，含 `resource`、`storage/kv`、`storage/memory` 和 `storetest`。
 2. 更新 `storage/db` 和 `storage/rdb` 的事务实现。更新 `contrib/oidcclient` 的状态与账号存储，核对 `contrib/authnly` 与 `contrib/authzly` 的现有接口。随后更新 `contrib/fosite` 和 `contrib/zitadel`。每个公开子模块独立打标签并引用可解析的依赖版本。
 3. 最后迁移 `examples` 和 `internal/providercheck` 的装配与依赖引用。保留其本地测试用途。使用[独立安装脚本](../scripts/check_consumer.py)的 `--released` 选项复验各模块、两个引擎、静态与外部目录及存储契约。
-4. 使用 `--migration` 复验维护版、v0.2.0、v0.3.0、v0.4.0、v0.5.0 和 v0.6.0 分别与目标版本的混装、宿主升级及回退。确认远端标签和校验和与预演相符，向消费方提供整组锁定版本、升级说明和回退边界。
+4. 使用 `--migration` 复验维护版、v0.2.0、v0.3.0、v0.4.0、v0.5.0、v0.6.0 和 v0.6.1 分别与目标版本的混装、宿主升级及回退。确认远端标签和校验和与预演相符，向消费方提供整组锁定版本、升级说明和回退边界。
 
 ## 9. 取舍与后续范围
 

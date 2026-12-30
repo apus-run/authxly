@@ -2,7 +2,7 @@
 
 本文说明当前实现的输入、状态变化和失败语义。[README](../README.md)提供安装与示例，[轻量接入决策](../tasks/spec-authxly-kiss.md)记录取舍，[发布记录](RELEASE_CANDIDATE.md)维护版本、引擎差异和测试证据。公开签名以 [Go 源码](../provider.go) 和[根模块 API 快照](../PUBLIC-API.txt)为准。
 
-> **v0.7.0 开发中**　从 [v0.6.1](https://github.com/apus-run/authxly/blob/v0.6.1/docs/SPEC.md) 升级时请阅读[换发、客户端与回收规则](../tasks/spec-authxly-api-migration.md#v070-升级与回退)。
+> **v0.7.0**　从 [v0.6.1](https://github.com/apus-run/authxly/blob/v0.6.1/docs/SPEC.md) 升级时请阅读[换发、客户端与回收规则](../tasks/spec-authxly-api-migration.md#v070-升级与回退)。
 
 ## 1. 角色与扩展
 

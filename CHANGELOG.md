@@ -2,7 +2,7 @@
 
 All notable changes to `authxly` are documented in this file.
 
-## Unreleased — v0.7.0
+## [0.7.0] - 2026-12-30
 
 - **Breaking**. Remove TokenExchangeDecision.Act. PublishExchange requires source digests and returns ExchangeResult. Upgrade Fosite and core together. See the [migration guide](tasks/spec-authxly-api-migration.md#v070-升级与回退).
 - Cap exchanged credentials at source expiry, recheck the source and actor during issuance, and follow the source lineage during validation. Delegated introspection includes the verified actor chain. The default depth limit is three.

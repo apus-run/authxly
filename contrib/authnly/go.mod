@@ -4,5 +4,5 @@ go 1.27.5
 
 require (
 	github.com/apus-run/authnly v0.2.1
-	github.com/apus-run/authxly v0.6.1
+	github.com/apus-run/authxly v0.7.0
 )
