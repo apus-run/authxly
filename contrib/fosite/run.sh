@@ -32,6 +32,11 @@ done
 echo "standby $syncstate"
 psql -XAtc 'show synchronous_commit'
 psql -XAt -p 55440 -c 'select pg_is_in_recovery()'
+if [[ "${1:-}" == "--protocol" ]]; then
+  shift
+  go test -mod=readonly -timeout=10m "$@" ../../scripts/testdata/protocol_bench_test.go
+  exit
+fi
 go test -mod=readonly -timeout=120s -count=1 -v "$@" ./...
 if [[ "$*" == "-race" && -d ../../internal/providercheck ]]; then
   (cd ../../internal/providercheck; go test -mod=readonly -count=1 -race -v -run '^TestShared$/^postgres$' ./...)
