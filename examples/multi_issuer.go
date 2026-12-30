@@ -15,6 +15,10 @@ type IssuerRouter struct {
 	byHost map[string]map[string]http.Handler
 }
 
+func issuerHost(host string) string {
+	return strings.TrimSuffix(strings.ToLower(host), ":443")
+}
+
 func NewIssuerRouter(issuers map[string]http.Handler) (*IssuerRouter, error) {
 	if len(issuers) == 0 {
 		return nil, fmt.Errorf("consumer: missing issuers")
@@ -25,7 +29,7 @@ func NewIssuerRouter(issuers map[string]http.Handler) (*IssuerRouter, error) {
 		if err != nil || h == nil {
 			return nil, fmt.Errorf("consumer: invalid issuer or handler")
 		}
-		host := strings.ToLower(u.Host)
+		host := issuerHost(u.Host)
 		if byHost[host] == nil {
 			byHost[host] = make(map[string]http.Handler)
 		}
@@ -38,7 +42,7 @@ func NewIssuerRouter(issuers map[string]http.Handler) (*IssuerRouter, error) {
 }
 
 func (ir *IssuerRouter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	routes := ir.byHost[strings.ToLower(r.Host)]
+	routes := ir.byHost[issuerHost(r.Host)]
 	p := r.URL.Path
 	if routes == nil || r.URL.RawPath != "" || path.Clean(p) != p || strings.Contains(p, "\\") {
 		http.NotFound(w, r)

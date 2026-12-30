@@ -90,3 +90,23 @@ func TestPathIssuerRouting(t *testing.T) {
 		}
 	}
 }
+
+func TestDefaultIssuerPort(t *testing.T) {
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) })
+	handlers := map[string]http.Handler{"https://OP.example:443/t": h}
+	router, err := NewIssuerRouter(handlers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, host := range []string{"op.example", "OP.example:443"} {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest("GET", "https://"+host+"/t/token", nil))
+		if w.Code != 204 {
+			t.Fatal(host, w.Code)
+		}
+	}
+	handlers["https://op.example/t"] = h
+	if _, err = NewIssuerRouter(handlers); err == nil {
+		t.Fatal("accepted alias")
+	}
+}

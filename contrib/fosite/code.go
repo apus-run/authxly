@@ -3,6 +3,7 @@ package fosite
 import (
 	"context"
 	"crypto/sha512"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -102,7 +103,7 @@ func (c Config) protocol(cl ax.Client, redirectURI string, active *ax.SigningKey
 			return &jose.JSONWebKey{Key: idSigner{ctx, *active}, KeyID: active.ID, Algorithm: active.Algorithm, Use: "sig"}, nil
 		}
 		if c.priv == nil {
-			return nil, ax.ErrInvalid
+			return x509.ParsePKCS1PrivateKey(c.Key)
 		}
 		return c.priv, nil
 	}

@@ -17,7 +17,8 @@ type WorkerConfig struct {
 	NotifyLogout NotifyLogout
 	Deliver      Deliver
 	Retry        RetryPolicy
-	// OnError handles failed passes in Run. If nil, Run returns the error.
+	// OnError handles failed passes in Run. Without it, only failures
+	// already persisted as outbox retries or dead letters are nonfatal.
 	OnError func(error)
 }
 
@@ -55,13 +56,21 @@ type WorkReport struct {
 // RunOnce attempts every enabled queue once. Independent queues still make
 // progress after a failure. Counts include only acknowledged work.
 func (w *Worker) RunOnce(ctx context.Context) (WorkReport, error) {
+	report, err, _ := w.runOnce(ctx)
+	return report, err
+}
+
+// The final flag distinguishes failures already handled by the outbox from
+// storage, cancellation and host failures that require intervention.
+func (w *Worker) runOnce(ctx context.Context) (WorkReport, error, bool) {
 	var report WorkReport
 	if w == nil || w.ledger.Store == nil {
-		return report, ErrInvalid
+		return report, ErrInvalid, false
 	}
 	l, cfg := w.ledger, w.cfg
 	start := time.Now()
 	var failures []error
+	var deliveredErrors []error
 	record := func(task string, err error) {
 		if err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", task, err))
@@ -83,6 +92,7 @@ func (w *Worker) RunOnce(ctx context.Context) (WorkReport, error) {
 		attempt := batch{policy: &cfg.Retry}
 		report.Events, err = l.drainWork(ctx, workEvents, cfg.BatchSize, &attempt, func(c context.Context, w workItem) error { return cfg.Deliver(c, w.Event) })
 		report.Retried, report.Dead = attempt.retried, attempt.dead
+		deliveredErrors = attempt.failures
 		record("deliver events", err)
 	}
 	if ctx.Err() == nil {
@@ -92,6 +102,8 @@ func (w *Worker) RunOnce(ctx context.Context) (WorkReport, error) {
 	if cause := context.Cause(ctx); cause != nil {
 		failures = append(failures, cause)
 	}
+	handled := len(failures) == 0 && len(deliveredErrors) > 0
+	record("outbox callbacks", errors.Join(deliveredErrors...))
 	err = errors.Join(failures...)
 	if o := cfg.Observer; o != nil {
 		elapsed := time.Since(start)
@@ -108,7 +120,7 @@ func (w *Worker) RunOnce(ctx context.Context) (WorkReport, error) {
 		}
 		o.record(ctx, Observation{Operation: "worker.run", Outcome: outcome(err), Duration: elapsed, Count: 1})
 	}
-	return report, err
+	return report, err, handled
 }
 
 // Run performs a pass immediately, then waits Interval after each pass.
@@ -118,15 +130,16 @@ func (w *Worker) Run(ctx context.Context) error {
 		return ErrInvalid
 	}
 	for {
-		_, err := w.RunOnce(ctx)
+		_, err, handled := w.runOnce(ctx)
 		if cause := context.Cause(ctx); cause != nil {
 			return cause
 		}
 		if err != nil {
-			if w.cfg.OnError == nil {
+			if w.cfg.OnError != nil {
+				w.cfg.OnError(err)
+			} else if !handled {
 				return err
 			}
-			w.cfg.OnError(err)
 		}
 		timer := time.NewTimer(w.cfg.Interval)
 		select {

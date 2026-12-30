@@ -144,7 +144,7 @@ func (l Ledger) drainWork(c context.Context, prefix string, limit int, b *batch,
 	var end uint64
 	for i := 0; i < limit; i++ {
 		if err := context.Cause(c); err != nil {
-			return b.result(err)
+			return b.delivered, err
 		}
 		owner := rand.Text()
 		var w workItem
@@ -197,7 +197,7 @@ func (l Ledger) drainWork(c context.Context, prefix string, limit int, b *batch,
 			return put(c, t, key, w)
 		})
 		if err != nil {
-			return b.result(err)
+			return b.delivered, err
 		}
 		if i == 0 {
 			end = tail
@@ -248,14 +248,14 @@ func (l Ledger) drainWork(c context.Context, prefix string, limit int, b *batch,
 			return advance(c, t, prefix, head)
 		})
 		if err != nil {
-			return b.result(errors.Join(failure, err))
+			return b.delivered, errors.Join(failure, err)
 		}
 		if failure == nil {
 			b.delivered++
 			continue
 		}
 		if b.policy == nil {
-			return b.result(failure)
+			return b.delivered, failure
 		}
 		if dead {
 			b.dead++
@@ -264,7 +264,7 @@ func (l Ledger) drainWork(c context.Context, prefix string, limit int, b *batch,
 		}
 		b.failures = append(b.failures, failure)
 	}
-	return b.result(nil)
+	return b.delivered, nil
 }
 
 // Checkpoint advances a quiesced namespace. Pin next independently of backups.

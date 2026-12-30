@@ -112,3 +112,27 @@ func TestDeferredHeadYieldsAndBudgetValidation(t *testing.T) {
 		t.Fatal(r, err, calls)
 	}
 }
+
+func TestManagedDeliveryKeepsRunning(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		a, _ := ax.NewAdmin("https://id.example", memory.New())
+		if err := a.RevokeSession(ctx, "bad"); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.RevokeSession(ctx, "good"); err != nil {
+			t.Fatal(err)
+		}
+		w, _ := a.Worker(ax.WorkerConfig{Interval: time.Second, BatchSize: 1, Retry: ax.RetryPolicy{MaxAttempts: 1}, Deliver: func(ctx context.Context, e ax.Event) error {
+			if e.Reference == "bad" {
+				return errors.New("unavailable")
+			}
+			cancel()
+			return nil
+		}})
+		if err := w.Run(ctx); !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	})
+}

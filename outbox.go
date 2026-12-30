@@ -2,7 +2,6 @@ package authxly
 
 import (
 	"context"
-	"errors"
 	"strconv"
 	"time"
 )
@@ -155,8 +154,4 @@ type batch struct {
 	policy                   *RetryPolicy
 	delivered, retried, dead int
 	failures                 []error
-}
-
-func (b *batch) result(err error) (int, error) {
-	return b.delivered, errors.Join(append(b.failures, err)...)
 }
