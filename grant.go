@@ -67,11 +67,24 @@ func (v Client) MatchesRedirect(raw string) bool {
 	return false
 }
 
-// A registry on the protocol store can check revisions through the same Tx.
-// All other registries must be consulted outside that transaction.
-func (l Ledger) external() bool {
+type directoryMode uint8
+
+const (
+	implicitLocal directoryMode = iota
+	sharedStore
+	externalDirectory
+)
+
+// Older releases could mark a shared directory external when only one side
+// was observed. Only a positively identified shared store can ignore that
+// marker. An omitted directory must not substitute for an external one.
+func (m directoryMode) accepts(external bool) bool {
+	return m == sharedStore || external == (m == externalDirectory)
+}
+
+func (l Ledger) directory() directoryMode {
 	if l.Registry == nil {
-		return false
+		return implicitLocal
 	}
 	var local Store
 	switch r := l.Registry.(type) {
@@ -82,8 +95,14 @@ func (l Ledger) external() bool {
 			local = r.Store
 		}
 	}
-	return local == nil || !reflect.ValueOf(local).Comparable() || local != l.Store
+	local = unobserved(local)
+	if local != nil && reflect.ValueOf(local).Comparable() && local == unobserved(l.Store) {
+		return sharedStore
+	}
+	return externalDirectory
 }
+
+func (l Ledger) external() bool { return l.directory() == externalDirectory }
 
 func (l Ledger) externalClient(ctx context.Context, id string) (Client, error) {
 	if !l.external() {
@@ -117,10 +136,11 @@ func (g Grant) matches(v Client) bool {
 // Check the selected directory exactly once: local registrations in the
 // transaction, external registrations before a write or after a read.
 func (l Ledger) registered(ctx context.Context, r Reader, b Grant) (bool, error) {
-	if b.Issuer != l.Issuer || b.External != l.external() {
+	mode := l.directory()
+	if b.Issuer != l.Issuer || !mode.accepts(b.External) {
 		return false, nil
 	}
-	if b.External || b.Standalone {
+	if mode == externalDirectory || b.Standalone {
 		return true, nil
 	}
 	v, found, err := clientAt(ctx, r, string(b.ClientID), Client{})

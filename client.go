@@ -95,16 +95,17 @@ func (l Ledger) PublishService(c context.Context, in ServiceIssue) (bool, error)
 }
 
 func (l Ledger) InspectServiceToken(c context.Context, hash string) (ServiceIdentity, time.Time, error) {
+	mode := l.directory()
 	var st Token
 	err := l.Store.View(c, func(r Reader) error {
 		v, err := r.Token(c, Digest(hash))
 		if errors.Is(err, ErrNotFound) {
 			return nil
 		}
-		if err != nil || v.Kind != KindService || v.External != l.external() || !v.RevokedAt.IsZero() {
+		if err != nil || v.Kind != KindService || !mode.accepts(v.External) || !v.RevokedAt.IsZero() {
 			return err
 		}
-		if !v.External {
+		if mode != externalDirectory {
 			cl, found, e := clientAt(c, r, string(v.ClientID), Client{})
 			if e != nil || !found || v.ClientRevision != cl.Revision || !cl.Allows(GrantTypeClientCredentials, v.Audience, v.Scopes) {
 				return e
@@ -116,7 +117,7 @@ func (l Ledger) InspectServiceToken(c context.Context, hash string) (ServiceIden
 	if err != nil || st.ClientID == "" || len(st.Scopes) == 0 || !l.now().Before(st.ExpiresAt) || l.Issuer != st.Issuer {
 		return ServiceIdentity{}, time.Time{}, err
 	}
-	if st.External {
+	if mode == externalDirectory {
 		cl, found, e := resolveClient(c, l.Registry, string(st.ClientID))
 		if e != nil || !found || cl.Revision != st.ClientRevision || !cl.Allows(GrantTypeClientCredentials, st.Audience, st.Scopes) {
 			return ServiceIdentity{}, time.Time{}, e

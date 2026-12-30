@@ -101,6 +101,16 @@ func TestRefreshTokenIntrospectAndRevoke(t *testing.T) {
 		t.Fatalf("expected active refresh_token introspection, got %v", res)
 	}
 
+	// A provider-only observer must not change the local registration.
+	svc.Host.ClientRegistry = ledger
+	svc.Host.Store = ax.Observer(func(context.Context, ax.Observation) {}).Store(store)
+	for _, key := range []string{"at1", "rt1"} {
+		if v := introspect("res-orders", key); v["active"] != true || v["sub"] != "u1" {
+			t.Fatalf("observer changed introspection: %v", v)
+		}
+	}
+	svc.Host.Store = store
+
 	// 2. Audience isolation.
 	if active, _ := introspect("res-other", "rt1")["active"].(bool); active {
 		t.Fatalf("wrong audience must see active=false")

@@ -77,6 +77,11 @@ func (s ledgerConsentStore) Find(c context.Context, k ConsentKey) (RememberedCon
 	if k.Subject == "" || k.ClientID == "" || k.ClientRevision == "" || k.Audience == "" {
 		return RememberedConsent{}, false, nil
 	}
+	// ConsentKeyFor can be called on a different Ledger from the one
+	// serving this store. A shared directory always requires local checks.
+	if s.ledger.directory() == sharedStore {
+		k.External = false
+	}
 	var out RememberedConsent
 	var found bool
 	e := s.ledger.Store.View(c, func(r Reader) error {
@@ -85,6 +90,11 @@ func (s ledgerConsentStore) Find(c context.Context, k ConsentKey) (RememberedCon
 		ok, e := load(c, r, "c/"+consentKeyDigest(k), &sc)
 		if e != nil || !ok || !now.Before(sc.Expires) {
 			return e
+		}
+		// Older observer-wrapped providers marked local records external.
+		// A local lookup still validates the exact revision and scope below.
+		if !k.External {
+			sc.Key.External = false
 		}
 		if sc.Key != k {
 			return nil
@@ -122,6 +132,9 @@ func (s ledgerConsentStore) Find(c context.Context, k ConsentKey) (RememberedCon
 func (s ledgerConsentStore) Save(c context.Context, k ConsentKey, rc RememberedConsent) error {
 	if k.Subject == "" || k.ClientID == "" || k.ClientRevision == "" || k.Audience == "" || len(rc.Scopes) == 0 {
 		return ErrDenied
+	}
+	if s.ledger.directory() == sharedStore {
+		k.External = false
 	}
 	scopes := make([]string, 0, len(rc.Scopes))
 	for _, sc := range rc.Scopes {

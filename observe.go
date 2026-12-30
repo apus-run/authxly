@@ -56,11 +56,15 @@ func outcome(err error) string {
 
 // LogObserver maps observations to structured records. A nil logger disables it.
 func LogObserver(log *slog.Logger) Observer {
+	return logObserver(log, slog.LevelInfo)
+}
+
+func logObserver(log *slog.Logger, level slog.Level) Observer {
 	if log == nil {
 		return nil
 	}
 	return func(ctx context.Context, v Observation) {
-		log.LogAttrs(ctx, slog.LevelInfo, "authxly", slog.String("operation", v.Operation), slog.String("endpoint", string(v.Endpoint)), slog.String("outcome", v.Outcome), slog.Int("status", v.Status), slog.Int("count", v.Count), slog.Duration("duration", v.Duration))
+		log.LogAttrs(ctx, level, "authxly", slog.String("operation", v.Operation), slog.String("endpoint", string(v.Endpoint)), slog.String("outcome", v.Outcome), slog.Int("status", v.Status), slog.Int("count", v.Count), slog.Duration("duration", v.Duration))
 	}
 }
 
@@ -117,8 +121,20 @@ type observedStore struct {
 	observe Observer
 }
 
-// Store wraps a backend once, outside its retry loop. Pass the same wrapped
-// instance to the provider and Admin so local registry reads share a snapshot.
+// Only the built-in observation layer preserves the identity of a store.
+// Never unwrap arbitrary decorators, including namespaces and encryption.
+func unobserved(s Store) Store {
+	for {
+		o, ok := s.(*observedStore)
+		if !ok {
+			return s
+		}
+		s = o.Store
+	}
+}
+
+// Store observes the final outcome outside the retry loop. Adding or removing
+// this wrapper does not change local directory selection.
 func (o Observer) Store(s Store) Store {
 	if check.Nil(s) {
 		return nil
