@@ -2,6 +2,14 @@
 
 All notable changes to `authxly` are documented in this file.
 
+## [0.1.3] - 2026-12-30
+
+- Core and Fosite keep refresh grants revoked after cleanup and enforce the actual scope of each refreshed access token.
+- Fosite validates device approvals before issuance. Use `(*fosite.Provider).ApproveDevice` for new approvals.
+- Token exchange checks the requested audience and source scopes. Device and exchange tokens support introspection and revocation.
+- Fosite records DPoP proofs after client authentication and returns HTTP 503 when the commit outcome is unknown.
+- Review the [upgrade steps](docs/SPEC.md#10-事件与恢复) before switching nodes.
+
 ## [0.1.2] - 2026-12-29
 
 - Return HTTP 503 on logout when the host login lookup fails. Preserve pending confirmations and skip session termination until the lookup succeeds.

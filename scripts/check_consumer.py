@@ -30,7 +30,7 @@ if core in modules and not (args.released or args.version):
 releases = {}
 if args.released:
     report = (root / "docs/RELEASE_CANDIDATE.md").read_text(encoding="utf-8")
-    for mod in dict.fromkeys([core, *modules]):
+    for mod in modules:
         path = core_name if mod == core else mod.parent.relative_to(root).as_posix()
         versions = re.findall(rf"^\| *`{re.escape(path)}` *\| *`(v\d+\.\d+\.\d+)` *\|", report, re.M)
         if len(versions) != 1:
@@ -93,7 +93,9 @@ for mod in modules:
                 (work / src.name).write_bytes(src.read_bytes())
             tests.append("TestLogoutFailure")
             if args.released:
-                expected[core_name] = releases[core]
+                # Adapters are versioned independently and may pin different core releases.
+                expected[core_name] = next(dep["Version"] for dep in manifest["Require"]
+                                           if dep["Path"] == core_name)
         result = subprocess.run([go, "test", mode, "-count=1", "-v", "."],
                                 cwd=work, env=env, text=True, stdout=subprocess.PIPE)
         if result.returncode:
