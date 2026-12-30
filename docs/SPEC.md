@@ -2,9 +2,9 @@
 
 本文说明当前实现的输入、状态变化和失败语义。[README](../README.md)提供安装与示例，[轻量接入决策](../tasks/spec-authxly-kiss.md)记录取舍，[发布记录](RELEASE_CANDIDATE.md)维护版本、引擎差异和测试证据。公开签名以 [Go 源码](../provider.go) 和[根模块 API 快照](../PUBLIC-API.txt)为准。
 
-> **`v0.2.0-rc.2` 候选版规格。** 本版包含[管理端退出修复](#9-撤权与退出)。[迁移方案](../tasks/spec-authxly-api-migration.md#2-破坏范围与交付顺序)只纳入第一阶段的授权模型、客户端目录和授权类型白名单，以及第二阶段的闭包事务和存储一致性测试。第三、四阶段暂缓。两个引擎沿用各自的交互方式，布尔策略、路由包装、公开账本与宿主后台调度保持现状。
+> **`v0.2.0` 正式版规格。** [迁移方案](../tasks/spec-authxly-api-migration.md#2-破坏范围与交付顺序)只纳入第一阶段的授权模型、客户端目录和授权类型白名单，以及第二阶段的闭包事务和存储一致性测试。第三、四阶段暂缓。两个引擎沿用各自的交互方式，布尔策略、路由包装、公开账本与宿主后台调度保持现状。
 
-独立接入时按[候选版验收](RELEASE_CANDIDATE.md#54-候选版安装验收)选择同一版本的根模块、存储和协议适配器。仓库开发可通过 `go.work` 联调。不能混读新旧授权记录。
+独立接入时按[正式版验收](RELEASE_CANDIDATE.md#53-正式版本安装验收)选择同一版本的根模块、存储和协议适配器。仓库开发可通过 `go.work` 联调。不能混读新旧授权记录。
 
 ## 1. 角色与扩展
 
@@ -41,6 +41,8 @@
 2. 调用 `zitadel.NewStorage(base, deps, audience)`，提供 `Store`、`Login`、`Status`、`Policy` 和 `ClientRegistry`。[原生客户端](../contrib/zitadel/client.go)由同一目录生成，原生存储只提供密钥等 OP 能力。此路径仅支持 Basic 机密客户端和授权码，静态目录含公共客户端时构造失败，宿主目录在查询时检查。登录入口为 `/login/username`。将返回的存储传给原生 OP，配置授权码、S256 和不透明访问令牌。
 3. 登录处理器通过 `InspectLogin` 判断是否需要认证，完成认证后调用 `CompleteLogin`。用 `Inspect` 读取同意页数据。宿主检查 POST 和 Origin，再调用 `Confirm` 或 `Deny`。确认后转到原生授权回调。
 4. 用 `zitadel.New` 装配路由，按需添加装饰器，最后用存储实例的 `Browser` 包裹整个处理器，包括登录和回调。见[双引擎装配测试](../internal/providercheck/compare_test.go)。
+
+**发现文档**　使用 `*zitadel.Storage` 时，仅声明 `authorization_code`、`code` 和 `client_secret_basic`，保留已配置的 S256 与自定义路径。过滤 `offline_access`，保留其他已配置的 scope。移除设备授权地址、请求对象、客户端签名算法和后通道退出声明。内省与撤销仍由 `ResourceAuth` 控制，浏览器退出由 `EndSession` 控制。使用其他原生存储时不改写 OP 的发现文档。
 
 此模式要求 `openid`、`nonce`，拒绝 `offline_access`。确认标记和批准授权码分两步写入，标记本身不能换码。原生 OP 的后续签名和 HTTP 输出不在 Ledger 事务内。若直接传入其他原生存储，不能假设 Authxly 会接管内省、撤销、退出及其发现字段。
 
@@ -247,9 +249,9 @@ Fosite 在发布授权码兑换结果前构建响应，事务成功后才写给�
 | `RevokeSubject`、`SetSubjectEnabled` | 更新主体版本，使旧绑定失效。重新启用不会恢复旧凭据 |
 | `RevokeSession` | 阻断指定会话并登记退出工作。宿主负责实际结束会话，离线刷新例外见 §5.2 |
 
-**管理端退出与待办交接**　RC.2 的 `RevokeSession` 和 `ConfirmLogout` 在同一事务内写入会话阻断、退出待办、后通道任务和 `session.logout_pending`。重复撤销不会重复入队，已阻断会话的旧浏览器确认会被拒绝。宿主实际结束会话后调用 `CompleteLogout`，或由重试入口在结束成功后调用。只有首次完成才写入 `session.ended`。重复确认完成不再产生事件，阻断持续有效。
+**管理端退出与待办交接**　`RevokeSession` 和 `ConfirmLogout` 在同一事务内写入会话阻断、退出待办、后通道任务和 `session.logout_pending`。重复撤销不会重复入队，已阻断会话的旧浏览器确认会被拒绝。宿主实际结束会话后调用 `CompleteLogout`，或由重试入口在结束成功后调用。只有首次完成才写入 `session.ended`。重复确认完成不再产生事件，阻断持续有效。
 
-维护版和 RC.1 的管理端撤销可能在宿主结束会话前发出 `session.ended`，结束后再发出不同 ID 的同名事件。旧程序恢复任务时，单靠事件 ID 无法消除这两次业务效果。宿主须以稳定的退出操作标识补充去重。RC.2 的 `LogoutPending` 和重试入口同时识别 `logout_pending/` 与旧 `logout/`。若旧管理端任务只有后者，完成后清除标记，保留已发出的事件，不重复写入。宿主的 `EndSession` 本身仍须幂等。
+`v0.1.x` 和 RC.1 的管理端撤销可能在宿主结束会话前发出 `session.ended`，结束后再发出不同 ID 的同名事件。旧程序恢复任务时，单靠事件 ID 无法消除这两次业务效果。宿主须以稳定的退出操作标识补充去重。`LogoutPending` 和重试入口同时识别 `logout_pending/` 与旧 `logout/`。若旧管理端任务只有后者，完成后清除标记，保留已发出的事件，不重复写入。宿主的 `EndSession` 本身仍须幂等。
 
 [RP 发起的退出](../internal/ssohttp/ssohttp.go)先查询宿主会话。未登录时，GET 返回 200，提交确认返回 403。若 `Login.Current` 报告服务故障，GET 和 POST 都返回 503，不重定向、不调用 `EndSession`，也不消费已有确认。服务恢复后仍可提交有效的原确认。
 
@@ -274,7 +276,7 @@ Fosite 的[后通道退出](../contrib/fosite/logout.go)由宿主驱动投递。
 
 `ReadyHandler` 检查存储可读性和宿主追加的检查。需要防止旧备份回滚时，在停止写入后用 `Checkpoint` 推进检查点，在备份之外保存预期值，恢复时用 `Ready` 比对。不要在启动时自动重建检查点。保留撤销状态和仍需验证的公钥。
 
-**仅适用于 v0.1.x 维护版升级**　使用[发布记录 §5.3](RELEASE_CANDIDATE.md#53-正式版本安装验收)中的根模块和 Fosite 版本。维护线保留旧接口。候选版须按 [§6.2](#62-第一阶段迁移边界) 切换。部署前按下列顺序处理存量授权，避免新旧节点同时签发或刷新。
+**仅适用于 v0.1.x 维护版升级**　使用[维护版清单](RELEASE_CANDIDATE.md#54-维护版迁移基线)中的根模块和 Fosite 版本。维护线保留旧接口。升级到 `v0.2.0` 须按 [§6.2](#62-第一阶段迁移边界) 切换。部署前按下列顺序处理存量授权，避免新旧节点同时签发或刷新。
 
 1. 核对交换策略。返回的目标受众须与请求一致，范围不得超出源令牌和客户端登记。设备批准改用 `(*fosite.Provider).ApproveDevice`，由适配器构造批准记录。
 2. 对旧版未记录实际收窄范围的访问令牌，切换前撤销受影响的令牌或刷新族。无法识别单枚令牌时，按可确认的授权范围撤销并重新授权。升级不会补写历史权限。

@@ -41,7 +41,7 @@ type credentials struct {
 type handoff struct {
 	Secret, Protocol, Revision, EventID, JobID string
 	SigningKey                                 []byte
-	Old, RC                                    credentials
+	Old, New                                   credentials
 }
 
 func check(t *testing.T, err error) {
@@ -67,7 +67,7 @@ func TestCutover(t *testing.T) {
 	}
 	l := ax.Ledger{Store: s, Issuer: issuer}
 	if phase == "reject-stale" {
-		if !errors.Is(ax.Ready(ctx, s, "rc-frozen"), ax.ErrConflict) {
+		if !errors.Is(ax.Ready(ctx, s, "new-frozen"), ax.ErrConflict) {
 			t.Fatal("stale partition passed readiness")
 		}
 		return
@@ -95,8 +95,8 @@ func TestCutover(t *testing.T) {
 		h.rejectOld(t, state.Old)
 		verifySessions(t, l, true)
 		resumeWork(t, l, state)
-		state.RC = h.issue(t)
-		h.active(t, state.RC, true)
+		state.New = h.issue(t)
+		h.active(t, state.New, true)
 		check(t, l.RevokeSession(ctx, h.session))
 		pending, err := l.LogoutPending(ctx, h.session)
 		check(t, err)
@@ -104,11 +104,11 @@ func TestCutover(t *testing.T) {
 			t.Fatal("administrative logout missing before handoff")
 		}
 		check(t, update(ctx, s, func(tx ax.Tx) error { return tx.Set(ctx, "effect/cutover", []byte("accepted")) }))
-		check(t, ax.Checkpoint(ctx, s, "live", "rc-frozen"))
+		check(t, ax.Checkpoint(ctx, s, "live", "new-frozen"))
 	case "recover":
 		check(t, ax.Checkpoint(ctx, s, "", "recovered"))
 		h.rejectOld(t, state.Old)
-		h.rejectOld(t, state.RC)
+		h.rejectOld(t, state.New)
 		verifySessions(t, l, false)
 		resumeLogout(t, l, "active", "")
 		if err := update(ctx, s, func(tx ax.Tx) error {

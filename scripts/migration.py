@@ -9,7 +9,7 @@ from contextlib import closing
 from pathlib import Path
 
 
-def run(go, env, core, stable, candidate):
+def run(go, env, core, stable, current):
     fixtures = Path(__file__).parent / "testdata/migration"
     with tempfile.TemporaryDirectory(prefix="authxly-migration-") as tmp:
         root = Path(tmp).resolve()
@@ -52,24 +52,24 @@ def run(go, env, core, stable, candidate):
                 continue
             path = module.removeprefix(core + "/")
             for legacy in (True, False):
-                requested = {core: candidate if legacy else stable[core], module: old if legacy else candidate}
+                requested = {core: current if legacy else stable[core], module: old if legacy else current}
                 work = project(path.replace("/", "-") + ("-old" if legacy else "-new"), requested)
                 (work / "probe.go").write_text(f'package host\nimport _ "{module}"\n')
                 incompatible = errors.get(path) if legacy else None
                 build(work, ["build", "-race", "-mod=mod", "."], incompatible)
-                selected(work, {core: candidate, module: requested[module]})
-                print(path, requested[module], "requested core", requested[core], "selected", candidate,
+                selected(work, {core: current, module: requested[module]})
+                print(path, requested[module], "requested core", requested[core], "selected", current,
                       "expected incompatibility" if incompatible else "build OK", flush=True)
 
         # An upgraded storage module can also pull the new core under an old provider.
         fosite, db = core + "/contrib/fosite", core + "/storage/db"
         for legacy in (True, False):
-            versions = {fosite: stable[fosite] if legacy else candidate, db: candidate if legacy else stable[db]}
+            versions = {fosite: stable[fosite] if legacy else current, db: current if legacy else stable[db]}
             work = project(f"fosite-db-{legacy}", versions)
             (work / "probe.go").write_text(f'package host\nimport (_ "{fosite}"; _ "{db}")\n')
             build(work, ["build", "-race", "-mod=mod", "."], errors["contrib/fosite"] if legacy else None)
-            selected(work, {core: candidate, db: candidate, fosite: versions[fosite]})
-            print("fosite", versions[fosite], "requested db", versions[db], "selected db and core", candidate)
+            selected(work, {core: current, db: current, fosite: versions[fosite]})
+            print("fosite", versions[fosite], "requested db", versions[db], "selected db and core", current)
 
         # Compile the same application twice. Upgrading go.mod alone must
         # expose the old callbacks before we migrate the host source.
@@ -77,18 +77,18 @@ def run(go, env, core, stable, candidate):
         for src in fixtures.glob("*_test.go"):
             shutil.copy(src, host)
         for legacy in (True, False):
-            tag = stable[core] if legacy else candidate
-            versions = stable if legacy else dict.fromkeys(stable, candidate)
+            tag = stable[core] if legacy else current
+            versions = stable if legacy else dict.fromkeys(stable, current)
             if not legacy:
                 subprocess.run([go, "mod", "edit", *(f"-require={k}@{v}" for k, v in versions.items())],
                                cwd=host, env=env, check=True)
                 build(host, ["test", "-race", "-mod=mod", "-run", "^$", "."],
                       r"unknown field (ID|Secret|Scopes)|h.LookupClient undefined|undefined: ax.Update")
-            name = "old" if legacy else "rc"
-            shutil.copy(fixtures / ("legacy.go" if legacy else "candidate.go"), host / "directory.go")
+            name = "old" if legacy else "new"
+            shutil.copy(fixtures / ("legacy.go" if legacy else "current.go"), host / "directory.go")
             for path in ("examples/service_test.go", "scripts/testdata/logout_test.go",
                          "scripts/testdata/zitadel/provider_test.go"):
-                # Only the legacy examples need the old API. The candidate
+                # Only the legacy examples need the old API. The current
                 # host uses this checkout's tests, never its library source.
                 data = (subprocess.check_output(["git", "show", f"refs/tags/{tag}:{path}"], cwd=fixtures)
                         if legacy else (fixtures.parents[2] / path).read_bytes())
@@ -115,14 +115,14 @@ def run(go, env, core, stable, candidate):
         # Stop each binary before handing off. The trial partition never goes live.
         transfer(root, "old", "trial", "frozen")
         trial = (root / "trial.db").read_bytes()
-        exercise("rc", "trial", "trial")
+        exercise("new", "trial", "trial")
         if trial != (root / "trial.db").read_bytes():
             raise RuntimeError("trial partition changed before rollback")
         exercise("old", "old", "rollback")
-        transfer(root, "old", "rc", "retired")
-        exercise("rc", "rc", "live")
+        transfer(root, "old", "new", "retired")
+        exercise("new", "new", "live")
         exercise("old", "old", "reject-stale")
-        transfer(root, "rc", "recovered", "rc-frozen")
+        transfer(root, "new", "recovered", "new-frozen")
         exercise("old", "recovered", "recover")
 
 

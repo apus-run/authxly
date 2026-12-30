@@ -11,32 +11,24 @@ import zipfile
 root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 source = parser.add_mutually_exclusive_group()
-source.add_argument("--released", action="store_true", help="use each module's version from the release table")
+source.add_argument("--released", action="store_true", help="test the coordinated stable release pinned by the adapters")
 source.add_argument("--candidate", action="store_true", help="test the coordinated RC pinned by the adapters, including storetest and both engines")
-source.add_argument("--migration", action="store_true", help="check version selection and rehearse an upgrade and rollback against the RC")
+source.add_argument("--migration", action="store_true", help="check mixed versions and rehearse migration from the maintenance line")
 source.add_argument("--version", help="override the version for all selected modules")
 parser.add_argument("modules", nargs="*", help="module directories (default: all submodules, plus the root for --released or --candidate)")
 args = parser.parse_args()
 modules = sorted(root.glob("contrib/*/go.mod")) + sorted(root.glob("storage/*/go.mod"))
 core = root / "go.mod"
 core_name = core.read_text().split()[1]
+coordinated = args.released or args.candidate
+if (args.migration or args.candidate) and args.modules:
+    parser.error("--candidate and --migration validate all public modules together")
 if args.modules:
     modules = [root / name / "go.mod" for name in args.modules]
-elif args.released or args.candidate or args.migration:
+elif coordinated or args.migration:
     modules.insert(0, core)
-if core in modules and not (args.released or args.candidate or args.migration or args.version):
+if core in modules and not (coordinated or args.version or args.migration):
     parser.error("the root module requires --released, --candidate or --version")
-
-# Parse the maintenance versions once for installation and migration checks.
-releases = {}
-if args.released or args.migration:
-    report = (root / "docs/RELEASE_CANDIDATE.md").read_text(encoding="utf-8")
-    for mod in dict.fromkeys([core, *modules]):
-        path = core_name if mod == core else mod.parent.relative_to(root).as_posix()
-        versions = re.findall(rf"^\| *`{re.escape(path)}` *\| *`(v\d+\.\d+\.\d+)` *\|", report, re.M)
-        if len(versions) != 1:
-            parser.error(f"expected one release for {path} in docs/RELEASE_CANDIDATE.md")
-        releases[mod] = versions[0]
 
 settings = json.loads(subprocess.check_output(
     [os.environ.get("GO_BIN", "go"), "env", "-json", "GOMODCACHE", "GOROOT"],
@@ -50,29 +42,29 @@ def manifest_at(directory):
     return json.loads(subprocess.check_output([go, "mod", "edit", "-json"], cwd=directory, env=base))
 
 
-if args.candidate or args.migration:
-    if args.modules:
-        parser.error("--candidate and --migration validate all public modules together")
-    candidate = next(dep["Version"] for dep in manifest_at(root / "contrib/fosite")["Require"]
-                     if dep["Path"] == core_name)
-    if not re.fullmatch(r"v\d+\.\d+\.\d+-rc\.\d+", candidate):
-        parser.error("contrib/fosite must pin a release candidate of the root module")
-    if args.migration:
-        from migration import run
+target = args.version
+if coordinated or args.migration:
+    target = next(dep["Version"] for dep in manifest_at(root / "contrib/fosite")["Require"]
+                  if dep["Path"] == core_name)
+    if not re.fullmatch(r"v\d+\.\d+\.\d+(-rc\.\d+)?", target):
+        parser.error("expected a stable or RC root version in contrib/fosite")
+    if coordinated and args.candidate != ("-rc." in target):
+        parser.error("choose --candidate for an RC or --released for a stable version")
 
-        stable = {manifest_at(path.parent)["Module"]["Path"]: version for path, version in releases.items()}
-        run(go, base, core_name, stable, candidate)
-        raise SystemExit(0)
-    releases = dict.fromkeys(modules, candidate)
+if args.migration:
+    from migration import run
 
-
-def fixture(path):
-    # The root release contains the matching consumer suite for both adapters.
-    # Older adapter tags may predate the shared logout tests.
-    if args.released or args.version:
-        tag = releases[core] if args.released else f"contrib/fosite/{args.version}"
-        return subprocess.check_output(["git", "show", f"refs/tags/{tag}:{path}"], cwd=root)
-    return (root / path).read_bytes()
+    # The old host always uses the maintenance table, even after a new stable release.
+    report = (root / "docs/RELEASE_CANDIDATE.md").read_text(encoding="utf-8")
+    legacy = {}
+    for mod in modules:
+        path = core_name if mod == core else mod.parent.relative_to(root).as_posix()
+        versions = re.findall(rf"^\| *`{re.escape(path)}` *\| *`(v0\.1\.\d+)` *\|", report, re.M)
+        if len(versions) != 1:
+            parser.error(f"expected one maintenance version for {path}")
+        legacy[manifest_at(mod.parent)["Module"]["Path"]] = versions[0]
+    run(go, base, core_name, legacy, target)
+    raise SystemExit(0)
 
 
 def preview(mod, name, work, env):
@@ -94,7 +86,7 @@ def preview(mod, name, work, env):
 
 
 def verify(work, env, mode, expected, tests):
-    result = subprocess.run([go, "test", mode, *(["-race"] if args.candidate else []), "-count=1", "-v", "."],
+    result = subprocess.run([go, "test", mode, *(["-race"] if coordinated else []), "-count=1", "-v", "."],
                             cwd=work, env=env, text=True, stdout=subprocess.PIPE)
     if result.returncode:
         raise SystemExit(result.stdout or f"{work.name}: go test failed")
@@ -106,7 +98,7 @@ def verify(work, env, mode, expected, tests):
                                                       cwd=work, env=env))
         if selected.get("Replace") or selected["Version"] != want:
             raise SystemExit(f"{module}: expected {want} without replacement")
-    if args.released or args.candidate:
+    if coordinated:
         subprocess.run([go, "mod", "verify"], cwd=work, env=env, check=True)
     print("OK", *(f"{m}@{v}" for m, v in expected.items()), *tests, flush=True)
 
@@ -120,7 +112,7 @@ for mod in modules:
         work = Path(tmp)
         env = base.copy()
         subprocess.run([go, "mod", "init", "example.org/consumer"], cwd=work, env=env, check=True)
-        version = releases.get(mod, args.version)
+        version = target
         mode = "-mod=readonly" if version else "-mod=mod"
         if version:
             subprocess.run([go, "get", f"{name}@{version}"], cwd=work, env=env, check=True)
@@ -132,34 +124,31 @@ for mod in modules:
         (work / "main.go").write_text(imports)
         tests = []
         expected = {name: version}
-        if args.candidate:
+        if coordinated:
             for dep in manifest.get("Require") or []:
                 if dep["Path"] == core_name or dep["Path"].startswith(core_name + "/"):
                     if dep["Version"] != version:
                         raise SystemExit(f"{name}: unexpected dependency {dep}")
                     expected[dep["Path"]] = version
             if mod == core:
-                (work / "store_test.go").write_bytes(fixture("scripts/testdata/store_test.go"))
+                (work / "store_test.go").write_bytes((root / "scripts/testdata/store_test.go").read_bytes())
                 tests.append("TestStore")
         if name.endswith("/contrib/fosite"):
-            (work / "service_test.go").write_bytes(fixture("examples/service_test.go"))
+            example = "examples/service_test.go"
+            source = (subprocess.check_output(["git", "show", f"refs/tags/contrib/fosite/{version}:{example}"], cwd=root)
+                      if args.version else (root / example).read_bytes())
+            (work / "service_test.go").write_bytes(source)
             tests.append("Example_service")
         if not args.version and name.endswith(("/contrib/fosite", "/contrib/zitadel")):
-            fixtures = Path("scripts/testdata")
+            fixtures = root / "scripts/testdata"
             for src in (fixtures / "logout_test.go", fixtures / mod.parent.name / "provider_test.go"):
-                (work / src.name).write_bytes(fixture(src))
+                (work / src.name).write_bytes(src.read_bytes())
             tests.append("TestLogoutFailure")
-            if args.released:
-                # The maintenance tags can pin different versions from the development tree.
-                tag = f"{mod.parent.relative_to(root).as_posix()}/{version}"
-                pinned = subprocess.check_output(["git", "show", f"refs/tags/{tag}:{mod.relative_to(root)}"],
-                                                 cwd=root, text=True)
-                expected[core_name] = re.search(rf"^\s*{re.escape(core_name)} (v\S+)", pinned, re.M)[1]
 
         verify(work, env, mode, expected, tests)
 
 
-if args.candidate:
+if coordinated and not args.modules:
     # Use only the public APIs and explicit test dependencies. The host gets
     # neither providercheck's local replacements nor its module path.
     suite = root / "internal/providercheck"
@@ -168,14 +157,14 @@ if args.candidate:
         for src in suite.glob("*_test.go"):
             (work / src.name).write_bytes(src.read_bytes())
         deps = {d["Path"]: d["Version"] for d in manifest_at(suite)["Require"] if not d.get("Indirect")}
-        expected = {name: candidate for name in deps if name == core_name or name.startswith(core_name + "/")}
-        if any(deps[name] != candidate for name in expected):
-            raise SystemExit("providercheck must pin the same candidate as the public modules")
+        expected = {name: target for name in deps if name == core_name or name.startswith(core_name + "/")}
+        if any(deps[name] != target for name in expected):
+            raise SystemExit("providercheck must pin the same target as the public modules")
         subprocess.run([go, "mod", "init", "example.org/engines"], cwd=work, env=base, check=True)
         subprocess.run([go, "mod", "edit", *(f"-require={name}@{version}" for name, version in deps.items())],
                        cwd=work, env=base, check=True)
         # Populate sums for packages used only by the host's tests.
         subprocess.run([go, "list", "-mod=mod", "-deps", "-test", "."], cwd=work, env=base,
                        stdout=subprocess.DEVNULL, check=True)
-        verify(work, base, "-mod=readonly", expected, ["TestCompare", "TestDependencyOutages",
+        verify(work, base, "-mod=readonly", expected, ["TestCompare", "TestDiscoveryCapabilities", "TestDependencyOutages",
                "TestRegistryLogoutRecheck", "TestP1M2FositeEndToEnd", "TestP2RFCExtensionsFositeEndToEnd"])

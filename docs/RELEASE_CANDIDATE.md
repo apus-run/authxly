@@ -1,8 +1,6 @@
 # Authxly 发布与验收记录
 
-[正式版本表](#53-正式版本安装验收)是 `scripts/check_consumer.py --released` 的版本来源。根模块和每个公开子模块独立打标签。本文区分代码支持、自动化测试实际覆盖的场景和部署方仍需验证的条件。
-
-> **[v0.2.0-rc.2 候选版](#54-候选版安装验收)。** 功能范围为[第一阶段](#12-第一阶段工作区验收)和[第二阶段](#13-第二阶段存储验收)。第三、四阶段暂缓。统一交互与部分授权、命名端点中间件、管理服务和 Worker 不列入本次验收。
+[v0.2.0 正式版](#53-正式版本安装验收)包含[授权与客户端](#12-第一阶段工作区验收)和[闭包式存储](#13-第二阶段存储验收)。第三、四阶段暂缓。维护版的八个独立版本保留在[迁移基线](#54-维护版迁移基线)，用于复跑升级与回退。
 
 ## 1. 核心验收矩阵
 
@@ -31,7 +29,7 @@
 | A19 | 主体禁用后恢复 | [TestCompare](../internal/providercheck/compare_test.go) 的 `manage` 检查旧授权不复活 |
 | A20 | 跨租户隔离 | [TestMultiIssuerRouterIsolation](../examples/multi_issuer_test.go) 检查 Host 白名单和同名键分区。[TestShared](../internal/providercheck/compare_test.go) 在第二个命名空间执行授权管理 |
 | A21 | 签名密钥轮换 | [TestRotatingKeySetZeroRestartLifecycle](../keys_test.go) 检查分阶段切换。[TestZitadelOverlap](../internal/providercheck/rotation_test.go) 检查新旧验证公钥共存 |
-| A22 | 发现文档与端点一致 | [TestFositeDefaultGrants](../internal/providercheck/p1_m2_test.go)、[TestServiceOnly](../contrib/fosite/service_test.go) 及 [TestP2RFCExtensionsFositeEndToEnd](../internal/providercheck/rfc_extensions_test.go) 检查默认授权、机器模式与扩展声明 |
+| A22 | 发现文档与端点一致 | [TestDiscoveryCapabilities](../internal/providercheck/discovery_test.go) 对照双引擎的授权类型、响应类型、Basic 认证、S256 与可选能力，验证 ZITADEL 自定义 scope、端点及原生 OP 不受影响。[TestFositeDefaultGrants](../internal/providercheck/p1_m2_test.go)、[TestServiceOnly](../contrib/fosite/service_test.go) 和 [扩展测试](../internal/providercheck/rfc_extensions_test.go) 验证默认、机器及可选流程 |
 | A23 | 事件和错误脱敏 | [TestOutboxDeliveryAndRedaction](../recovery_test.go) 检查事件内容，[错误响应测试](../internal/providercheck/hardening_review_test.go) 检查依赖错误未透传。宿主日志另行审查 |
 | A24 | 消费失败与重启恢复 | [TestOutboxRestart](../storage/db/outbox_test.go) 用 SQLite 文件跨进程验证消费回调报错和写入后未确认即退出。前者可立即重试，后者在租约到期时恢复。重投保留原事件 ID 和队列顺序，`UpdateOnce` 保证同库业务写入只提交一次，后续事件可正常出队 |
 | A25 | 浏览器绑定、CSRF、Origin | [TestLogoutServiceEndToEnd](../internal/ssohttp/ssohttp_test.go) 检查缺少 Origin、错误 CSRF 和缺少 Cookie。[TestSSOM14](../internal/providercheck/sso_test.go) 检查跨浏览器批准失败 |
@@ -39,7 +37,7 @@
 
 ### 1.1 刷新、设备授权、令牌交换与 DPoP 回归
 
-[§5.3 的维护版](#53-正式版本安装验收)已包含这些 P0 修复，存量凭据处理见 [SPEC §10](SPEC.md#10-事件与恢复)。下表按工作区源码复验。候选版的切换要求见 [SPEC §6.2](SPEC.md#62-第一阶段迁移边界)。
+[§5.4 的维护版](#54-维护版迁移基线)已包含这些 P0 修复，存量凭据处理见 [SPEC §10](SPEC.md#10-事件与恢复)。下表按工作区源码复验。正式版的切换要求见 [SPEC §6.2](SPEC.md#62-第一阶段迁移边界)。
 
 | 场景 | 验收证据 |
 |---|---|
@@ -83,7 +81,7 @@ ZITADEL 一列仅指使用 [`*zitadel.Storage`](../contrib/zitadel/storage.go) �
 |---|---|---|---|
 | OIDC 授权码、S256、UserInfo | 支持 | 无浏览器路由 | 支持，要求 openid 和 nonce |
 | 纯 OAuth 授权码 | 支持 | 不支持 | 不支持，要求 openid |
-| 公共客户端 | 支持 | 不支持 | 适配与测试范围为机密客户端 |
+| 公共客户端 | 支持 | 不支持 | 仅 Basic 机密客户端 |
 | `client_credentials` | 配置 `AllowService` | 唯一授权类型 | 未接入 |
 | 内省与撤销 | `ResourceAuth` | `ResourceAuth` | `ResourceAuth`。关闭时从发现文档移除，路径返回 404 |
 | RP 发起退出 | `EndSession` | 不支持 | `EndSession`。关闭时从发现文档移除，路径返回 404 |
@@ -151,14 +149,23 @@ AUTHXLY_PG=1 ./verify.sh --workspace
 
 ### 5.2 子模块发布与验证
 
-正式版和候选版分别复验。复查 §5.3 时，脚本从根模块的正式标签读取示例与退出测试，从各适配器的正式标签读取对应的根模块版本。请保留这些本地标签。工作区联调使用当前源码。
-
-1. 对外模块只能依赖可解析的版本，不能依赖本地 `replace` 或占位版本。若多个模块同时变更，按根模块、存储模块、适配器的依赖顺序逐个执行验证和发布。
-2. 运行全量验证以准备依赖缓存。执行 `python3 scripts/check_consumer.py`，在临时文件代理中预演本地子模块。临时版本不会上传。
-3. 验证通过后发布对应模块的标签。子模块标签带完整目录前缀，例如 `contrib/fosite/vX.Y.Z`。同步 §5.3、[README 安装命令](../README.md#安装与能力范围)和仓库内示例、测试的依赖声明。[`check_consumer.py`](../scripts/check_consumer.py) 从表格前两列读取目录和版本，每个模块只保留一行。缺少或重复版本时检查失败。
-4. 执行 `GOPROXY=direct python3 scripts/check_consumer.py --released` 逐个验证根模块和七个子模块。只复验上次维护版更新的两个模块时，追加 `. contrib/fosite`。复查历史安装时，用 `--version vX.Y.Z contrib/fosite` 替代 `--released`，跳过当前版本的退出断言。
+按根模块、存储、配套适配器、提供方的顺序更新内部版本与校验和。各子模块的 Git 标签带目录前缀。公开模块不能依赖本地替换或占位版本。最后同步仓库示例、对照测试和 [README](../README.md#安装与能力范围)。发布前在隔离文件代理中预演，发布后下载并核对每个模块的来源、版本及校验和。
 
 ### 5.3 正式版本安装验收
+
+根模块与七个公开子模块统一使用 `v0.2.0`，例如数据库适配器标签为 `storage/db/v0.2.0`。脚本从 [Fosite 清单](../contrib/fosite/go.mod)读取目标根版本并检查各模块的内部依赖。使用对应的发布源码运行，不带模块参数时包含双引擎验收。
+
+```sh
+GOPROXY=direct python3 scripts/check_consumer.py --released
+```
+
+- 每个模块在独立空项目执行 `go get`、只读竞态测试、版本核对和 `go mod verify`。根模块运行 [storetest](../scripts/testdata/store_test.go)，两个提供方运行退出故障测试，Fosite 另运行机器授权示例。
+- 第九个项目使用公开 API 复跑双引擎对照、A22、内省、撤销、退出、授权扩展、重试和提交结果未知等场景。所有独立项目关闭工作区，不复制仓库的模块清单、校验文件或本地替换。
+- 仅复验指定模块可追加目录，如 `. contrib/zitadel`。候选版使用其对应源码和 `--candidate`，历史结果见 [RC.2 记录](https://github.com/apus-run/authxly/blob/2faddc30a4426bd55aae7fa0b6ef3da544fa1772/docs/RELEASE_CANDIDATE.md#54-候选版安装验收)。
+
+### 5.4 维护版迁移基线
+
+以下为升级前的 `v0.1.x` 组合。`--migration` 仅用这张表确定旧宿主依赖。
 
 2026-12-30，macOS arm64。每个模块使用单独的空 Go 项目，关闭工作区，不复制仓库的 `go.mod`、`go.sum` 或本地替换。使用 `GOPROXY=direct`，允许 Go 复用下载缓存。结果不代表第三方模块代理已同步。
 
@@ -177,53 +184,29 @@ AUTHXLY_PG=1 ./verify.sh --workspace
 
 **维护版回归**　§5.1 的 PostgreSQL 主备全量检查和 Fosite 独立模式竞态测试均通过。发布前用本地文件代理预演，发布后在新的空项目从远端复验。两次解析的根模块和 Fosite 校验和一致。根模块项目用 Go 1.25.8 运行刷新、设备、交换、DPoP 和存储测试。Fosite 项目用 Go 1.27.5 运行 [TestP2RFCExtensionsFositeEndToEnd](../internal/providercheck/rfc_extensions_test.go)，核对刷新范围、设备授权、交换受众和 DPoP 记录时机。两个项目均无本地替换。
 
-**退出故障验收**　两个独立项目分别只安装 [Fosite](../scripts/testdata/fosite/provider_test.go) 或 [ZITADEL](../scripts/testdata/zitadel/provider_test.go)，脚本按各自的 `go.mod` 核对选中的根模块。Fosite 选中本次正式版，ZITADEL 保持其原有依赖。[TestLogoutFailure](../scripts/testdata/logout_test.go) 验证了以下行为。
+**退出故障验收**　两个独立项目分别只安装 [Fosite](../scripts/testdata/fosite/provider_test.go) 或 [ZITADEL](../scripts/testdata/zitadel/provider_test.go)，Fosite 选中根模块 `v0.1.3`，ZITADEL 保持 `v0.1.2`。[TestLogoutFailure](../scripts/testdata/logout_test.go) 验证了以下行为。
 
 - 登录查询故障时，退出页和提交确认均返回 503，不重定向、不泄露底层错误、不调用 `EndSession`。服务恢复后原确认仍可使用。
 - `EndSession` 失败时返回 503，重复提交确认返回 403。宿主调用两次 `RetryLogout`，仅首次重新执行 `EndSession`。
 
 **已知警告**　Go 在安装 Fosite 时提示 `github.com/dgraph-io/ristretto v1.0.0` 已撤回。`go mod why -m github.com/dgraph-io/ristretto` 显示该依赖由 `github.com/ory/fosite v0.49.0` 引入。[上游撤回说明](https://github.com/dgraph-io/ristretto/blob/v1.0.1/go.mod)指出版本兼容性问题，`v1.0.1` 也已撤回。本次保留上游依赖选择，未给消费方添加 `replace`。升级时需复验 Fosite 的兼容性。
 
-### 5.4 候选版安装验收
-
-根模块与七个公开子模块统一使用 `v0.2.0-rc.2`。子模块的 Git 标签带目录前缀，例如 `storage/db/v0.2.0-rc.2`。版本号取自 Fosite 的根模块依赖。安装命令见 [README](../README.md#安装与能力范围)。
-
-在对应候选版源码根目录执行以下命令。脚本创建独立临时项目，关闭工作区，不复制仓库的模块清单、校验文件或本地替换。
-
-```sh
-GOPROXY=direct python3 scripts/check_consumer.py --candidate
-```
-
-- 每个公开模块均从空项目执行 `go get`，核对版本选择并执行只读竞态测试和 `go mod verify`。根模块另运行 [storetest](../scripts/testdata/store_test.go)，两个提供方另运行退出故障测试，Fosite 还运行机器授权示例。
-- 额外的双引擎宿主只使用公开 API，按[对照项目](../internal/providercheck/go.mod)选取测试依赖。复跑授权、登录、内省、撤销、退出、授权扩展、事务重试和提交结果未知等场景。临时 PostgreSQL 主备用例单独按 §5.1 验证。
-
-**RC.2 远端验收通过**　2026-12-30，macOS arm64。八个附注标签均指向 [`8408a21`](https://github.com/apus-run/authxly/commit/8408a2184ff31cceeee8dc642d2f2a894a7ad827)。通过 `GOPROXY=direct` 下载，每个模块的 Git 来源、版本、源码包及 `go.mod` 的校验和均与发布前预演一致。第三方代理同步时间另行确认。
-
-| 验证环境 | 结果 |
-|---|---|
-| Go 1.25.8 独立根模块宿主 | `storetest.Run` 七组用例通过，模块列表仅含宿主与根模块 |
-| Go 1.27.5 八个独立安装项目 | 版本、模块校验、只读竞态测试、机器授权示例及两套退出故障用例通过 |
-| Go 1.27.5 双引擎宿主 | 通过授权、内省、撤销、退出、授权扩展、事务重试和回执丢失等对照测试 |
-| 退出修复与存储 | 下载后的根模块通过管理端退出交接及旧标记恢复测试，存储模块分别通过 SQLite 与 miniredis 测试。发布前关闭工作区完成全模块静态检查、竞态、PostgreSQL 主备和 Fosite 独立模式验证 |
-
-RC.1 的历史安装结果见[上一版验收记录](https://github.com/apus-run/authxly/blob/da737d56a82d58d5c6216f80ea9d84bbc3b92975/docs/RELEASE_CANDIDATE.md#54-候选版安装验收)。Fosite 仍有 §5.3 所述的 Ristretto 撤回警告，本次未调整第三方依赖。
-
 ### 5.5 旧宿主迁移与回退演练
 
-2026-12-30，macOS arm64，Go 1.27.5。使用 §5.3 的维护版组合和 §5.4 的 RC.2，版本清单分别取自正式版本表及 Fosite 的根模块依赖。复跑时使用对应候选版的测试源码。需要维护版根模块的本地标签、SQLite 所需的 CGO 工具链及 Python 的 `sqlite3` 模块。
+2026-12-30，macOS arm64，Go 1.27.5。使用 §5.4 的维护版组合和 §5.3 的正式版，版本清单分别取自维护版清单及 Fosite 的根模块依赖。复跑时使用对应正式版的测试源码。需要维护版根模块的本地标签、SQLite 所需的 CGO 工具链及 Python 的 `sqlite3` 模块。
 
 ```sh
 python3 scripts/check_consumer.py --migration
 ```
 
-[检查脚本](../scripts/migration.py)在临时目录里创建独立 Go 项目。维护版和候选版均关闭工作区，不使用 `replace`。脚本实际编译并核对 Go 选中的模块版本。只有匹配预期接口错误的混装失败才通过检查，下载或环境故障不能算作兼容性结论。
+[检查脚本](../scripts/migration.py)在临时目录里创建独立 Go 项目。维护版和正式版均关闭工作区，不使用 `replace`。脚本实际编译并核对 Go 选中的模块版本。只有匹配预期接口错误的混装失败才通过检查，下载或环境故障不能算作兼容性结论。
 
 | 组合 | 实测结果 |
 |---|---|
-| RC 根模块与七个旧子模块分别配对 | Authnly、Authzly 两组可编译。旧 Fosite 依赖旧目录回调，旧 ZITADEL、OIDC 客户端和两个存储模块依赖旧事务接口，五组编译失败 |
-| 维护版根模块与七个 RC 子模块分别配对 | 七组均可编译，Go 实际将根模块提升到候选版本，未验证旧根模块能运行新适配器 |
-| 旧 Fosite 与 RC 数据库模块 | 数据库依赖提升根模块，旧 Fosite 编译失败 |
-| RC Fosite 与旧数据库模块 | Go 同时提升数据库和根模块到候选版本，编译通过 |
+| 正式版根模块与七个旧子模块分别配对 | Authnly、Authzly 两组可编译。旧 Fosite 依赖旧目录回调，旧 ZITADEL、OIDC 客户端和两个存储模块依赖旧事务接口，五组编译失败 |
+| 维护版根模块与七个正式版子模块分别配对 | 七组均可编译，Go 实际将根模块提升到正式版本，未验证旧根模块能运行新适配器 |
+| 旧 Fosite 与正式版数据库模块 | 数据库依赖提升根模块，旧 Fosite 编译失败 |
+| 正式版 Fosite 与旧数据库模块 | Go 同时提升数据库和根模块到正式版本，编译通过 |
 
 共 16 组。可编译仅表示包级构建通过。建议按[旧宿主升级顺序](../tasks/spec-authxly-api-migration.md#旧宿主升级顺序)整组对齐。旧应用只改依赖时，旧目录回调和包级事务调用无法编译。切换到 `ClientRegistry`、`Store.Update` 和显式授权类型后重新构建。两代宿主均通过模块校验、机器授权示例和 ZITADEL 退出故障用例。
 
@@ -231,10 +214,10 @@ python3 scripts/check_consumer.py --migration
 
 | 场景 | 结果 |
 |---|---|
-| 切换前回退 | 候选试运行未改变试用分区。恢复原宿主时原检查点通过，旧访问、刷新和机器令牌仍有效。已退出及待退出会话仍被阻断 |
+| 切换前回退 | 新版试运行未改变试用分区。恢复原宿主时原检查点通过，旧访问、刷新和机器令牌仍有效。已退出及待退出会话仍被阻断 |
 | 切换后运行 | 旧访问、刷新、机器令牌内省均不活跃，旧授权码、刷新凭据、设备码和 PAR 均无法兑换。有效会话重新授权成功，禁用主体不能授权。待退出会话只结束一次，后通道任务保留原 ID，事件重投未重复写入业务数据 |
 | 写入后恢复 | 原分区不能通过最新检查点。旧二进制改用从最新状态导入的新分区。两代旧凭据均失效，最新撤销和业务写入保留，新会话可以重新授权 |
 
-**退出验收**　RC.1 在管理端撤销后交给旧程序恢复，曾观察到两条不同 ID 的 `session.ended`。RC.2 的隔离预演和远端复验均通过全部六步。管理端撤销后能在交接前查到待办，旧程序恢复后恰好一条完成事件、一次业务效果。即使宿主去重成功，多发事件也会使验收失败。[TestAdminLogoutHandoff](../recovery_test.go) 和 [TestLegacyLogoutMarker](../recovery_test.go) 覆盖宿主失败、重启、重复确认及旧待办。详见 [SPEC §9](SPEC.md#9-撤权与退出)。
+**退出验收**　RC.1 在管理端撤销后交给旧程序恢复，曾观察到两条不同 ID 的 `session.ended`。从 RC.2 起，验收直接检查发布模块。管理端撤销后能在交接前查到待办，旧程序恢复后恰好一条完成事件、一次业务效果。即使宿主去重成功，多发事件也会使验收失败。[TestAdminLogoutHandoff](../recovery_test.go) 和 [TestLegacyLogoutMarker](../recovery_test.go) 覆盖宿主失败、重启、重复确认及旧待办。详见 [SPEC §9](SPEC.md#9-撤权与退出)。
 
 脚本只处理固定测试清单和未加密的 SQLite 测试表。它不连接生产系统，也不验证真实网关、跨库切换、密钥轮换、缓存失效或生产流量容量。

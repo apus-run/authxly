@@ -1,5 +1,5 @@
-github.com/apus-run/authxly v0.2.0-rc.2 h1:AcINNCqLAT8NTIuZi17yZAaGtse2srELFoPiSbaJrj0=
-github.com/apus-run/authxly v0.2.0-rc.2/go.mod h1:2ULcSkfiBGq8DYd5IW0Jjo1/PWBidQT+9mAl9C2c3KE=
+github.com/apus-run/authxly v0.2.0 h1:kGNlxBQek1t0yAQxkQgFhuo+cWxcxeoKjr3gIB+R8dU=
+github.com/apus-run/authxly v0.2.0/go.mod h1:2ULcSkfiBGq8DYd5IW0Jjo1/PWBidQT+9mAl9C2c3KE=
 github.com/bmatcuk/doublestar/v4 v4.10.7 h1:zcFCzVP2tosKRCXLXISX2dQ9YWXAvB3u7bhc1CDLc64=
 github.com/bmatcuk/doublestar/v4 v4.10.7/go.mod h1:xBQ8jztBU6kakFMg+8WGxn0c6z1fTSPVIjEY1Wr7jzc=
 github.com/cespare/xxhash/v2 v2.3.0 h1:UL815xU9SqsFlibzuggzjXhog7bL6oX9BbNZnL2UFvs=

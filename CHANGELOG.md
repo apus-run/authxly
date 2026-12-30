@@ -2,6 +2,12 @@
 
 All notable changes to `authxly` are documented in this file.
 
+## [0.2.0] - 2026-12-30
+
+- Upgrade the root and all imported Authxly modules together. Typed grants, explicit client grant types, a single client registry and callback-based storage transactions are breaking changes. Follow the [migration guide](tasks/spec-authxly-api-migration.md) and reauthorize in a fresh namespace.
+- ZITADEL discovery with Authxly storage now advertises only the code flow and Basic client authentication. It omits unsupported device, offline, request object and back-channel capabilities while preserving custom scopes and routes. Native OP discovery is unchanged.
+- Includes the administrative logout fix from RC.2. The stable release checks cover both engines, storage contracts and rollback from the new version.
+
 ## [0.2.0-rc.2] - 2026-12-30
 
 - Administrative session revocation now records pending work and emits `session.ended` only when the host completes logout. Duplicate acknowledgements do not emit another event.

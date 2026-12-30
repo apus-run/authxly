@@ -34,10 +34,10 @@ github.com/antlr4-go/antlr/v4 v4.13.0 h1:lxCg3LAv+EUK6t1i0y1V6/SLeUi0eKEKdhQAlS8
 github.com/antlr4-go/antlr/v4 v4.13.0/go.mod h1:pfChB/xh/Unjila75QW7+VU4TSnWnnk9UTnmpPaOR2g=
 github.com/apus-run/authnly v0.2.1 h1:nELw4q+p3HmPGQ8eaa6Unkc2mlTafrXawTHvJxlH1VQ=
 github.com/apus-run/authnly v0.2.1/go.mod h1:+xOYaLolSrMVGXtK9Qg76/6UAaMPTHnv7lf0FdOOPsI=
-github.com/apus-run/authxly v0.2.0-rc.2 h1:AcINNCqLAT8NTIuZi17yZAaGtse2srELFoPiSbaJrj0=
-github.com/apus-run/authxly v0.2.0-rc.2/go.mod h1:2ULcSkfiBGq8DYd5IW0Jjo1/PWBidQT+9mAl9C2c3KE=
-github.com/apus-run/authxly/storage/db v0.2.0-rc.2 h1:B35EtAapYf3r76/Algt8lUAqrbRKgRyDe1RJ1VSivRI=
-github.com/apus-run/authxly/storage/db v0.2.0-rc.2/go.mod h1:+J+wDmVA81e2gAQKkDzul7whSCcdvjuJ3s5UCy1ynbc=
+github.com/apus-run/authxly v0.2.0 h1:kGNlxBQek1t0yAQxkQgFhuo+cWxcxeoKjr3gIB+R8dU=
+github.com/apus-run/authxly v0.2.0/go.mod h1:2ULcSkfiBGq8DYd5IW0Jjo1/PWBidQT+9mAl9C2c3KE=
+github.com/apus-run/authxly/storage/db v0.2.0 h1:oZ/IjQJeZS28hSQ+XrwD6DDI7MmNZoaSFiQyoRT3t2U=
+github.com/apus-run/authxly/storage/db v0.2.0/go.mod h1:0eIJSqEfQep+UqMgTXAX6FfZeHVme/Xvlx3+I4ooYM4=
 github.com/apus-run/authzly v1.0.0 h1:cSXGq44Z/Ki4Y7P/n/m1Sw4N6R6eNBajpq1DH9r112E=
 github.com/apus-run/authzly v1.0.0/go.mod h1:T9zKJ0NZxAfZmp1o7cicekrQIJxUaF0nJO65aKGbKOM=
 github.com/apus-run/gala/components/authn v0.21.3 h1:CnIKKM3dECz8jKZBv9/SkI9SyF2iRpJem8iGjmYjoms=

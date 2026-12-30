@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 
 	ax "github.com/apus-run/authxly"
@@ -68,6 +69,20 @@ func New(p op.OpenIDProvider, login http.Handler) (*Provider, error) {
 		logoutEnabled := st.deps.EndSession != nil
 		mux.Handle("GET "+oidc.DiscoveryEndpoint, intercept.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			m := op.CreateDiscoveryConfig(r.Context(), p, st)
+			// The native defaults include flows the ledger adapter cannot serve.
+			m.GrantTypesSupported = []oidc.GrantType{oidc.GrantTypeCode}
+			m.ResponseTypesSupported = []string{string(oidc.ResponseTypeCode)}
+			m.TokenEndpointAuthMethodsSupported = []oidc.AuthMethod{oidc.AuthMethodBasic}
+			m.TokenEndpointAuthSigningAlgValuesSupported = nil
+			m.DeviceAuthorizationEndpoint = ""
+			m.RequestParameterSupported = false
+			m.RequestObjectSigningAlgValuesSupported = nil
+			m.BackChannelLogoutSupported = false
+			m.BackChannelLogoutSessionSupported = false
+			// Explicitly configured scopes can alias the host's slice.
+			m.ScopesSupported = slices.DeleteFunc(slices.Clone(m.ScopesSupported), func(scope string) bool {
+				return scope == oidc.ScopeOfflineAccess
+			})
 			m.RevocationEndpointAuthSigningAlgValuesSupported = nil
 			m.IntrospectionEndpointAuthSigningAlgValuesSupported = nil
 			m.RevocationEndpointAuthMethodsSupported = nil
