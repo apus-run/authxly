@@ -1,6 +1,6 @@
 # Authxly 破坏性 API 改版与迁移方案
 
-> **`v0.2.0-rc.1` 只包含第一、二阶段。** 以 [main 438d787](https://github.com/apus-run/authxly/commit/438d78757e2b14ece9c23ec159b4682bd2fe2f35) 为基线，联调[授权与客户端](../docs/SPEC.md#3-客户端会话与策略)和[闭包式存储接口](../docs/SPEC.md#6-事务与存储)。第三、四阶段暂缓。[候选版安装](../docs/RELEASE_CANDIDATE.md#54-候选版安装验收)与[旧宿主迁移演练](../docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)分开验收。管理端退出事件修复在开发分支，RC.1 标签保持原样。[正式版本](../docs/RELEASE_CANDIDATE.md#53-正式版本安装验收)不变。
+> **`v0.2.0-rc.2` 只包含第一、二阶段。** 以 [main 438d787](https://github.com/apus-run/authxly/commit/438d78757e2b14ece9c23ec159b4682bd2fe2f35) 为基线，联调[授权与客户端](../docs/SPEC.md#3-客户端会话与策略)和[闭包式存储接口](../docs/SPEC.md#6-事务与存储)。第三、四阶段暂缓。[候选版安装](../docs/RELEASE_CANDIDATE.md#54-候选版安装验收)与[旧宿主迁移演练](../docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)分开验收。RC.2 包含管理端退出事件修复，RC.1 标签保持原样。[正式版本](../docs/RELEASE_CANDIDATE.md#53-正式版本安装验收)不变。
 
 ## 1. 先决定如何切换
 
@@ -170,7 +170,7 @@ type GrantDecision struct {
 
 ```sh
 export GOWORK=off
-rc=v0.2.0-rc.1
+rc=v0.2.0-rc.2
 base=github.com/apus-run/authxly
 go get "$base@$rc" "$base/storage/db@$rc" "$base/storage/rdb@$rc" \
   "$base/contrib/authnly@$rc" "$base/contrib/authzly@$rc" \
@@ -252,7 +252,7 @@ go test -mod=readonly -race ./...
 
 ### 演练结果与复跑
 
-在仓库执行 `python3 scripts/check_consumer.py --migration`。脚本按实际 Go 模块选择验证两代依赖，分别构建维护版宿主和候选宿主，再用当前根模块做修复对照。结果、依赖条件和边界见[验收记录 §5.5](../docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)。演练仅操作临时测试数据。生产环境必须单独确认数据清单、密钥、检查点和切流授权。
+在仓库执行 `python3 scripts/check_consumer.py --migration`。脚本按实际 Go 模块选择验证两代依赖，在关闭工作区且无本地替换的情况下分别构建维护版宿主和候选宿主，交接前检查退出待办，恢复后核对完成事件与业务效果均为一次。结果、依赖条件和边界见[验收记录 §5.5](../docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)。演练仅操作临时测试数据。生产环境必须单独确认数据清单、密钥、检查点和切流授权。
 
 ### 模块发布顺序
 

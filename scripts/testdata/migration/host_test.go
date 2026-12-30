@@ -98,6 +98,11 @@ func TestCutover(t *testing.T) {
 		state.RC = h.issue(t)
 		h.active(t, state.RC, true)
 		check(t, l.RevokeSession(ctx, h.session))
+		pending, err := l.LogoutPending(ctx, h.session)
+		check(t, err)
+		if !pending {
+			t.Fatal("administrative logout missing before handoff")
+		}
 		check(t, update(ctx, s, func(tx ax.Tx) error { return tx.Set(ctx, "effect/cutover", []byte("accepted")) }))
 		check(t, ax.Checkpoint(ctx, s, "live", "rc-frozen"))
 	case "recover":
@@ -447,7 +452,7 @@ func verifyCompletion(t *testing.T, l ax.Ledger) {
 		})
 	})
 	check(t, err)
-	if events < 1 || events > 2 || (os.Getenv("AX_SOURCE") == "checkout" && events != 1) {
+	if events != 1 {
 		t.Fatalf("unexpected logout completions: %d", events)
 	}
 	check(t, update(ctx, l.Store, func(tx ax.Tx) error {

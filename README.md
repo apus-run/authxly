@@ -2,7 +2,7 @@
 
 Authxly 是可嵌入 Go 应用的 OAuth 2.0、OpenID Connect 和 SSO 协议库。宿主提供账号、会话、授权策略和页面。根模块只使用 Go 标准库，协议引擎和持久存储按需引入。
 
-> **v0.2.0-rc.1 候选版**　根模块和七个公开子模块使用同一候选版本。包含强类型授权、统一客户端目录、授权类型白名单和[闭包式事务](docs/SPEC.md#6-事务与存储)。从维护版升级需[切换存储分区并重新授权](docs/SPEC.md#62-第一阶段迁移边界)。[维护版版本表](docs/RELEASE_CANDIDATE.md#53-正式版本安装验收)单独维护。
+> **v0.2.0-rc.2 候选版**　根模块和七个公开子模块使用同一候选版本。本版修复了[管理端退出事件](docs/SPEC.md#9-撤权与退出)提前发出和重复记录的问题。从维护版升级需[切换存储分区并重新授权](docs/SPEC.md#62-第一阶段迁移边界)。[维护版版本表](docs/RELEASE_CANDIDATE.md#53-正式版本安装验收)单独维护。
 
 ## 安装与能力范围
 
@@ -10,12 +10,12 @@ Authxly 是可嵌入 Go 应用的 OAuth 2.0、OpenID Connect 和 SSO 协议库�
 
 ```sh
 # 保护业务 API，或只使用协议核心
-go get github.com/apus-run/authxly@v0.2.0-rc.1
+go get github.com/apus-run/authxly@v0.2.0-rc.2
 
 # 按需安装提供方或上游 OIDC 客户端
-go get github.com/apus-run/authxly/contrib/fosite@v0.2.0-rc.1
-go get github.com/apus-run/authxly/contrib/zitadel@v0.2.0-rc.1
-go get github.com/apus-run/authxly/contrib/oidcclient@v0.2.0-rc.1
+go get github.com/apus-run/authxly/contrib/fosite@v0.2.0-rc.2
+go get github.com/apus-run/authxly/contrib/zitadel@v0.2.0-rc.2
+go get github.com/apus-run/authxly/contrib/oidcclient@v0.2.0-rc.2
 ```
 
 | 业务需求 | 从这里开始 |

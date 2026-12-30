@@ -88,23 +88,20 @@ def run(go, env, core, stable, candidate):
             shutil.copy(fixtures / ("legacy.go" if legacy else "candidate.go"), host / "directory.go")
             for path in ("examples/service_test.go", "scripts/testdata/logout_test.go",
                          "scripts/testdata/zitadel/provider_test.go"):
-                (host / Path(path).name).write_bytes(subprocess.check_output(
-                    ["git", "show", f"refs/tags/{tag}:{path}"], cwd=fixtures))
+                # Only the legacy examples need the old API. The candidate
+                # host uses this checkout's tests, never its library source.
+                data = (subprocess.check_output(["git", "show", f"refs/tags/{tag}:{path}"], cwd=fixtures)
+                        if legacy else (fixtures.parents[2] / path).read_bytes())
+                (host / Path(path).name).write_bytes(data)
             build(host, ["list", "-mod=mod", "-test", "-deps", "."])
             selected(host, versions)
             build(host, ["test", "-mod=readonly", "-race", "-c", "-o", str(root / name), "."])
             subprocess.run([go, "mod", "verify"], cwd=host, env=env, check=True)
             print("built", name, tag, "without replacements", flush=True)
 
-        # Keep both tagged binaries intact. Build the proposed fix separately
-        # against this checkout's root module and the same published adapters.
-        subprocess.run([go, "work", "init", "./host", fixtures.parents[2]], cwd=root, env=env, check=True)
-        subprocess.run([go, "test", "-mod=readonly", "-race", "-c", "-o", root / "checkout", "."],
-                       cwd=host, env=dict(env, GOWORK=str(root / "go.work")), check=True)
-
         def exercise(binary, partition, phase):
-            result = subprocess.run([root / binary, "-test.v", "-test.timeout=45s"], cwd=workdir,
-                                    env=dict(env, AX_PHASE=phase, AX_PARTITION=partition, AX_SOURCE=program),
+            result = subprocess.run([root / binary, "-test.v", "-test.timeout=45s"], cwd=root,
+                                    env=dict(env, AX_PHASE=phase, AX_PARTITION=partition),
                                     text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             if result.returncode or any(f"--- PASS: {name} " not in result.stdout
                                         for name in ("TestCutover", "TestLogoutFailure", "Example_service")):
@@ -114,22 +111,19 @@ def run(go, env, core, stable, candidate):
                 print(summary, flush=True)
             print("PASS", binary, phase, flush=True)
 
-        for program in ("rc", "checkout"):
-            workdir = root / ("drill-" + program)
-            workdir.mkdir()
-            exercise("old", "old", "seed")
-            # Stop each binary before handing off. The trial partition never goes live.
-            transfer(workdir, "old", "trial", "frozen")
-            trial = (workdir / "trial.db").read_bytes()
-            exercise(program, "trial", "trial")
-            if trial != (workdir / "trial.db").read_bytes():
-                raise RuntimeError("trial partition changed before rollback")
-            exercise("old", "old", "rollback")
-            transfer(workdir, "old", "rc", "retired")
-            exercise(program, "rc", "live")
-            exercise("old", "old", "reject-stale")
-            transfer(workdir, "rc", "recovered", "rc-frozen")
-            exercise("old", "recovered", "recover")
+        exercise("old", "old", "seed")
+        # Stop each binary before handing off. The trial partition never goes live.
+        transfer(root, "old", "trial", "frozen")
+        trial = (root / "trial.db").read_bytes()
+        exercise("rc", "trial", "trial")
+        if trial != (root / "trial.db").read_bytes():
+            raise RuntimeError("trial partition changed before rollback")
+        exercise("old", "old", "rollback")
+        transfer(root, "old", "rc", "retired")
+        exercise("rc", "rc", "live")
+        exercise("old", "old", "reject-stale")
+        transfer(root, "rc", "recovered", "rc-frozen")
+        exercise("old", "recovered", "recover")
 
 
 def transfer(root, source, target, checkpoint):

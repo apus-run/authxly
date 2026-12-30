@@ -2,6 +2,12 @@
 
 All notable changes to `authxly` are documented in this file.
 
+## [0.2.0-rc.2] - 2026-12-30
+
+- Administrative session revocation now records pending work and emits `session.ended` only when the host completes logout. Duplicate acknowledgements do not emit another event.
+- Recovery recognizes older administrative jobs that only have a `logout/` marker. Their original completion event is preserved.
+- Pin the root and all imported submodules to the same candidate. The [migration drill](docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练) checks the released modules without local replacements.
+
 ## [0.2.0-rc.1] - 2026-12-30
 
 - All eight public Go modules share this release candidate. Pin each imported module explicitly.

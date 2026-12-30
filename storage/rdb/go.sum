@@ -1,7 +1,7 @@
 github.com/alicebob/miniredis/v2 v2.40.0 h1:6IgTQbvm2JiMYZ8yur/acNJzVjtSOWCelxXbk/LUBXc=
 github.com/alicebob/miniredis/v2 v2.40.0/go.mod h1:TcL7YfarKPGDAthEtl5NBeHZfeUQj6OXMm/+iu5cLMM=
-github.com/apus-run/authxly v0.2.0-rc.1 h1:vWY+i1Yh8NbysC+3mbLOGQN15wKJGlyNHrFnqEm9m+s=
-github.com/apus-run/authxly v0.2.0-rc.1/go.mod h1:2ULcSkfiBGq8DYd5IW0Jjo1/PWBidQT+9mAl9C2c3KE=
+github.com/apus-run/authxly v0.2.0-rc.2 h1:AcINNCqLAT8NTIuZi17yZAaGtse2srELFoPiSbaJrj0=
+github.com/apus-run/authxly v0.2.0-rc.2/go.mod h1:2ULcSkfiBGq8DYd5IW0Jjo1/PWBidQT+9mAl9C2c3KE=
 github.com/apus-run/gala/components/rdb v0.21.3 h1:d//0tdNORCjTZH2WkKDZhhnMvEG6i9XGq9aR17USBz8=
 github.com/apus-run/gala/components/rdb v0.21.3/go.mod h1:I5Lo3G7h02dNRktVEbU98O7z+u2m8Ao4K6qAEEcOjFs=
 github.com/bsm/ginkgo/v2 v2.12.0 h1:Ny8MWAHyOepLGlLKYmXG4IEkioBysk6GpaRTLC8zwWs=
