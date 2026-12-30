@@ -18,7 +18,7 @@ import (
 // In production load a stable client secret and use durable storage.
 func Example_service() {
 	secret := rand.Text() + rand.Text()
-	h, err := fosite.NewService(fosite.Config{
+	h, err := fosite.NewService(fosite.ServiceConfig{
 		Issuer: "https://id.example", Audience: "orders",
 		Clients: []fosite.Client{{
 			Secret: secret,
@@ -28,12 +28,9 @@ func Example_service() {
 				Audiences:  []string{"orders"}, Scopes: []string{"orders.read"},
 			},
 		}},
-	}, ax.Dependencies{
 		Store: memory.New(),
-		Tokens: ax.Tokens{
-			AllowService: func(_ context.Context, s ax.ServiceIdentity) (bool, error) {
-				return s.ClientID == "worker" && s.Audience == "orders" && slices.Equal(s.Scopes, []string{"orders.read"}), nil
-			},
+		Allow: func(_ context.Context, s ax.ServiceIdentity) (bool, error) {
+			return s.ClientID == "worker" && s.Audience == "orders" && slices.Equal(s.Scopes, []string{"orders.read"}), nil
 		},
 	})
 	if err != nil {

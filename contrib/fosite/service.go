@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -15,22 +14,31 @@ import (
 	"github.com/apus-run/authxly/internal/endpoints"
 )
 
-// NewService serves client_credentials only. Supply an issuer, audience,
-// confidential clients, Store and AllowService. Dynamic clients also require
-// ClientRegistry. ResourceAuth enables introspection and revocation.
-// No browser routes, redirects, host sessions or signing keys are required.
-func NewService(c Config, h Dependencies, layers ...ax.EndpointMiddleware) (http.Handler, error) {
-	switch {
-	case check.Nil(h.Store):
-		return nil, fmt.Errorf("fosite: missing Store")
-	case h.Tokens.AllowService == nil:
-		return nil, fmt.Errorf("fosite: missing AllowService")
-	case !reflect.ValueOf(h.Browser).IsZero() || h.Tokens.Refresh != nil || h.Claims != nil || h.KeySet != nil || c.Secret != "" || len(c.Key) != 0 || len(c.VerificationKeys) != 0:
-		return nil, fmt.Errorf("fosite: NewService cannot enable browser, signing or refresh features")
-	case h.Extensions != (ax.Extensions{DPoP: h.Extensions.DPoP}):
-		return nil, fmt.Errorf("fosite: NewService supports only client_credentials")
+// ServiceConfig contains only the inputs for client_credentials.
+// Choose static Clients or a ClientRegistry. Store and Allow are required.
+type ServiceConfig struct {
+	Issuer         string
+	Audience       string
+	Clients        []Client
+	ClientRegistry ax.ClientRegistry
+	Store          ax.Store
+	Allow          ax.AllowService
+	ResourceAuth   ax.ResourceAuth
+	DPoP           *ax.DPoPConfig
+}
+
+// NewService serves client_credentials, OAuth metadata and optional resource
+// endpoints. It needs no interactive UI, host session or signing key.
+func NewService(cfg ServiceConfig, layers ...ax.EndpointMiddleware) (http.Handler, error) {
+	if check.Nil(cfg.Store) || cfg.Allow == nil {
+		return nil, fmt.Errorf("fosite: service requires Store and Allow")
 	}
-	c.serviceOnly = true
+	c := Config{Issuer: cfg.Issuer, Audience: cfg.Audience, Clients: cfg.Clients, serviceOnly: true}
+	h := Dependencies{
+		Store: cfg.Store, ClientRegistry: cfg.ClientRegistry,
+		Tokens:     ax.Tokens{AllowService: cfg.Allow, ResourceAuth: cfg.ResourceAuth},
+		Extensions: ax.Extensions{DPoP: cfg.DPoP},
+	}
 	if err := c.prepareClients(&h); err != nil {
 		return nil, err
 	}

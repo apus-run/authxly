@@ -29,8 +29,9 @@ func New(p op.OpenIDProvider, login http.Handler, layers ...ax.EndpointMiddlewar
 	authorize, token := p.AuthorizationEndpoint().Relative(), p.TokenEndpoint().Relative()
 	userinfo, keys := p.UserinfoEndpoint().Relative(), p.KeysEndpoint().Relative()
 	callback := authorize + "/callback"
+	device := p.DeviceAuthorizationEndpoint().Relative()
 	ip, rp, ep := p.IntrospectionEndpoint().Relative(), p.RevocationEndpoint().Relative(), p.EndSessionEndpoint().Relative()
-	for _, v := range []string{authorize, token, userinfo, keys, ip, rp, ep} {
+	for _, v := range []string{authorize, token, userinfo, keys, ip, rp, ep, device} {
 		if v == "/login" || strings.HasPrefix(v, "/login/") {
 			return nil, errors.New("zitadel: login route conflict")
 		}
@@ -41,6 +42,7 @@ func New(p op.OpenIDProvider, login http.Handler, layers ...ax.EndpointMiddlewar
 		if login != nil {
 			return nil, errors.New("zitadel: use Dependencies.Browser.UI with ledger storage")
 		}
+		mux.Block(device)
 		flow := &ssohttp.Flow{Host: st.deps, Audience: st.audience, Issuer: op.IssuerFromContext, Callback: op.AuthCallbackURL(p)}
 		mux.Handle(ax.EndpointAuthorize, authorize, browser(flow, p))
 
@@ -138,6 +140,9 @@ func New(p op.OpenIDProvider, login http.Handler, layers ...ax.EndpointMiddlewar
 		mux.Handle(ax.EndpointIntrospect, ip, p)
 		mux.Handle(ax.EndpointRevoke, rp, p)
 		mux.Handle(ax.EndpointLogout, ep, p)
+		if _, enabled := p.Storage().(op.DeviceAuthorizationStorage); enabled {
+			mux.Handle(ax.EndpointDevice, device, p)
+		}
 		native := http.NewServeMux()
 		native.Handle("/login/", login)
 		native.Handle("/", p)

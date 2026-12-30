@@ -35,12 +35,14 @@ type Browser struct {
 	GrantIssued func(context.Context, string, Access)
 }
 
+// ResourceAuth authenticates a resource server and returns its audience.
+type ResourceAuth func(ctx context.Context, id, secret string) (string, error)
+
 // Tokens enables service accounts, resource endpoints and refresh rotation.
 type Tokens struct {
 	AllowService AllowService
-	// ResourceAuth authenticates a resource server and returns its audience.
-	// Setting it enables introspection and revocation together.
-	ResourceAuth func(ctx context.Context, id, secret string) (string, error)
+	// ResourceAuth enables introspection and revocation together.
+	ResourceAuth ResourceAuth
 	Refresh      *RefreshConfig
 }
 

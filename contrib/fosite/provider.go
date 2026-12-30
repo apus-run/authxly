@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/check"
 	"github.com/apus-run/authxly/internal/endpoints"
 	"github.com/apus-run/authxly/internal/ssohttp"
 	jose "github.com/go-jose/go-jose/v4"
@@ -57,8 +58,6 @@ func New(c Config, h Dependencies, layers ...ax.EndpointMiddleware) (http.Handle
 	switch {
 	case len(c.Secret) < 32:
 		return nil, fmt.Errorf("fosite: secret must contain at least 32 bytes")
-	case h.KeySet != nil && (len(c.Key) != 0 || len(c.VerificationKeys) != 0):
-		return nil, fmt.Errorf("fosite: choose KeySet or static signing keys")
 	case h.Extensions.Device != nil && !ax.ValidRedirectURI(h.Extensions.Device.VerificationURI, false):
 		return nil, fmt.Errorf("fosite: invalid Device VerificationURI")
 	case h.Extensions.Exchange != nil && h.Extensions.Exchange.Allow == nil:
@@ -212,6 +211,9 @@ func (c *Config) signingKeys(keySet ax.KeySet) (jose.JSONWebKeySet, error) {
 	c.Key = slices.Clone(c.Key)
 	keys := jose.JSONWebKeySet{}
 	if keySet != nil {
+		if check.Nil(keySet) || len(c.Key) != 0 || len(c.VerificationKeys) != 0 {
+			return jose.JSONWebKeySet{}, fmt.Errorf("fosite: choose KeySet or static signing keys")
+		}
 		sk, err := ax.ResolveSigningKey(context.Background(), keySet)
 		if err != nil {
 			return jose.JSONWebKeySet{}, fmt.Errorf("fosite: invalid KeySet: %w", err)

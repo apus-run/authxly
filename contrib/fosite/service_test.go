@@ -19,27 +19,24 @@ import (
 func TestServiceOnly(t *testing.T) {
 	const issuer = "https://id.example"
 	const secret = "client-secret-used-only-in-tests-123"
-	cfg := fosite.Config{Issuer: issuer, Audience: "orders", Clients: []fosite.Client{
+	cfg := fosite.ServiceConfig{Issuer: issuer, Audience: "orders", Clients: []fosite.Client{
 		{Secret: secret, Client: ax.Client{Revision: "v1", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeClientCredentials}, Audiences: []string{"orders"}, ID: "worker", Scopes: []string{"read", "write", "openid"}}},
-	}}
-	deps := ax.Dependencies{
+	},
 		Store: memory.New(),
-		Tokens: ax.Tokens{
-			AllowService: func(_ context.Context, s ax.ServiceIdentity) (bool, error) {
-				return s.ClientID == "worker" && s.Audience == "orders" && slices.Equal(s.Scopes, []string{"read"}), nil
-			},
-			ResourceAuth: func(_ context.Context, id, key string) (string, error) {
-				if id == "api" && key == secret {
-					return "orders", nil
-				}
-				return "", ax.ErrDenied
-			},
+		Allow: func(_ context.Context, s ax.ServiceIdentity) (bool, error) {
+			return s.ClientID == "worker" && s.Audience == "orders" && slices.Equal(s.Scopes, []string{"read"}), nil
+		},
+		ResourceAuth: func(_ context.Context, id, key string) (string, error) {
+			if id == "api" && key == secret {
+				return "orders", nil
+			}
+			return "", ax.ErrDenied
 		},
 	}
-	if _, err := fosite.New(cfg, deps); err == nil {
+	if _, err := fosite.New(fosite.Config{Issuer: issuer, Audience: cfg.Audience, Clients: cfg.Clients}, ax.Dependencies{Store: cfg.Store}); err == nil {
 		t.Fatal("New must still require browser dependencies")
 	}
-	h, err := fosite.NewService(cfg, deps)
+	h, err := fosite.NewService(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +109,7 @@ func TestServiceOnly(t *testing.T) {
 		t.Fatal("expected a live service identity")
 	}
 	// A registration in a different directory must not affect this token.
-	ledger := ax.Ledger{Store: deps.Store, Issuer: issuer}
+	ledger := ax.Ledger{Store: cfg.Store, Issuer: issuer}
 	_, err = ledger.SaveClient(t.Context(), ax.ClientView{
 		ID: "worker", GrantTypes: []ax.GrantType{ax.GrantTypeClientCredentials}, Enabled: true, Scopes: []string{"read"}, Audiences: []string{"orders"},
 	})
@@ -130,7 +127,7 @@ func TestServiceOnly(t *testing.T) {
 		t.Fatal("unrelated ledger registration overrode static directory")
 	}
 	lookups := 0
-	deps.ClientRegistry = testRegistry{lookup: func(ctx context.Context, id string) (ax.ClientView, bool, error) {
+	cfg.ClientRegistry = testRegistry{lookup: func(ctx context.Context, id string) (ax.ClientView, bool, error) {
 		lookups++
 		if ctx.Value(requestKey{}) != "service" {
 			t.Error("client lookup lost request context")
@@ -138,7 +135,7 @@ func TestServiceOnly(t *testing.T) {
 		return ledger.LookupClient(ctx, id)
 	}, verify: ledger.VerifyClientSecret}
 	cfg.Clients = nil
-	h, err = fosite.NewService(cfg, deps)
+	h, err = fosite.NewService(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,63 +163,49 @@ func TestServiceOnly(t *testing.T) {
 }
 
 func TestServiceRequirements(t *testing.T) {
-	cfg := fosite.Config{Issuer: "https://op.example", Audience: "api", Clients: []fosite.Client{
+	cfg := fosite.ServiceConfig{Issuer: "https://op.example", Audience: "api", Clients: []fosite.Client{
 		{Secret: strings.Repeat("s", 32), Client: ax.Client{Revision: "v1", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeClientCredentials}, Audiences: []string{"api"}, ID: "worker", Scopes: []string{"read"}}},
 	}}
 	allow := func(context.Context, ax.ServiceIdentity) (bool, error) { return true, nil }
 	var missing *memory.Store
-	for _, deps := range []ax.Dependencies{
-		{Store: memory.New()}, {
-			Store:  missing,
-			Tokens: ax.Tokens{AllowService: allow},
-		},
-		{
-			Store: memory.New(),
-			Tokens: ax.Tokens{
-				AllowService: allow,
-				Refresh:      &ax.RefreshConfig{},
-			},
-		},
-	} {
-		if h, err := fosite.NewService(cfg, deps); err == nil || h != nil {
-			t.Fatal("accepted incomplete or incompatible service configuration")
-		}
+	cfg.Store = memory.New()
+	if h, err := fosite.NewService(cfg); err == nil || h != nil {
+		t.Fatal("accepted missing policy")
 	}
+	cfg.Allow = allow
+	cfg.Store = missing
+	if h, err := fosite.NewService(cfg); err == nil || h != nil {
+		t.Fatal("accepted typed nil store")
+	}
+	cfg.Store = memory.New()
 	cfg.Clients[0].Public = true
 	cfg.Clients[0].Secret = ""
-	if _, err := fosite.NewService(cfg, ax.Dependencies{
-		Store:  memory.New(),
-		Tokens: ax.Tokens{AllowService: allow},
-	}); err == nil {
+	if _, err := fosite.NewService(cfg); err == nil {
 		t.Fatal("accepted public client")
 	}
 }
 
 func TestDynamicServiceClient(t *testing.T) {
-	cfg := fosite.Config{Issuer: "https://issuer.example", Audience: "orders"}
+	cfg := fosite.ServiceConfig{Issuer: "https://issuer.example", Audience: "orders"}
 	var updateDuringPolicy bool
 	view := ax.ClientView{ID: "batch", Revision: "v1", GrantTypes: []ax.GrantType{ax.GrantTypeClientCredentials}, Enabled: true, Scopes: []string{"read"}, Audiences: []string{"orders"}}
-	deps := ax.Dependencies{
-		Store: memory.New(),
-		Tokens: ax.Tokens{
-			AllowService: func(_ context.Context, svc ax.ServiceIdentity) (bool, error) {
-				if updateDuringPolicy {
-					view.Revision = "v2"
-				}
-				return svc.ClientID == "batch", nil
-			},
-		},
+	cfg.Store = memory.New()
+	cfg.Allow = func(_ context.Context, svc ax.ServiceIdentity) (bool, error) {
+		if updateDuringPolicy {
+			view.Revision = "v2"
+		}
+		return svc.ClientID == "batch", nil
 	}
-	if _, err := fosite.NewService(cfg, deps); err == nil {
+	if _, err := fosite.NewService(cfg); err == nil {
 		t.Fatal("dynamic clients require separate authentication")
 	}
-	deps.ClientRegistry = testRegistry{lookup: func(_ context.Context, id string) (ax.Client, bool, error) { return view, id == "batch", nil }, verify: func(_ context.Context, id, secret string) error {
+	cfg.ClientRegistry = testRegistry{lookup: func(_ context.Context, id string) (ax.Client, bool, error) { return view, id == "batch", nil }, verify: func(_ context.Context, id, secret string) error {
 		if id != "batch" || secret != "fixture" {
 			return ax.ErrDenied
 		}
 		return nil
 	}}
-	h, err := fosite.NewService(cfg, deps)
+	h, err := fosite.NewService(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,12 +268,11 @@ func (s *uncertainStore) Update(ctx context.Context, fn func(ax.Tx) error) error
 
 func TestServiceUnknownCommit(t *testing.T) {
 	store := &uncertainStore{Store: memory.New()}
-	cfg := fosite.Config{Issuer: "https://op.example", Audience: "api",
+	cfg := fosite.ServiceConfig{Issuer: "https://op.example", Audience: "api",
 		Clients: []fosite.Client{{Secret: strings.Repeat("s", 32), Client: ax.Client{Revision: "v1", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeClientCredentials}, Audiences: []string{"api"}, ID: "worker", Scopes: []string{"read"}}}}}
-	h, err := fosite.NewService(cfg, ax.Dependencies{
-		Store:  store,
-		Tokens: ax.Tokens{AllowService: func(context.Context, ax.ServiceIdentity) (bool, error) { return true, nil }},
-	})
+	cfg.Store = store
+	cfg.Allow = func(context.Context, ax.ServiceIdentity) (bool, error) { return true, nil }
+	h, err := fosite.NewService(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
