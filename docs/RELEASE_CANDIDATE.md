@@ -2,6 +2,23 @@
 
 [v0.7.0](#53-正式版本安装验收) 增加换发链校验、客户端安全纪元和数据回收。请核对[升级与回退要求](../tasks/spec-authxly-api-migration.md#v070-升级与回退)。上一版结果见 [v0.6.1 验收记录](https://github.com/apus-run/authxly/blob/23b9f961327eeb611fae55c3ca69fb9262ef1a50/docs/RELEASE_CANDIDATE.md)。
 
+## v0.8.0 开发验收
+
+当前分支为开发版本，§5.3 至 §5.5 为 v0.7.0 正式版的历史验收。升级前须阅读[新分区切换与回退](../tasks/spec-authxly-api-migration.md#v080-存储升级与回退)。
+
+| 验收项 | 证据 |
+|---|---|
+| STO-1、STO-5 | [并发契约](../storetest/concurrency.go)验证暂停回调时其他键能提交、缺失键变化后重读、交叉读写不会同时成功。旧版内存、SQLite 与模拟 Redis 均复现了阻塞 |
+| STO-2 至 STO-4、STO-6 | [队列契约](../storetest/queue.go)覆盖回滚无消息、事务内读取、顺序游标、延期、并发领取、严格队首、超时和旧租约拒绝。[期限测试](../storetest/domain.go)覆盖替换期限、边界与无损时间范围 |
+| STO-7 | [包装测试](../store_test.go)核对密文和跨命名空间隔离。[观测测试](../observe_test.go)核对最终尝试计数、协议事件入队与关闭记录 |
+| 后端 | 同套契约直接运行在内存、SQLite WAL、PostgreSQL 16.15 同步主备的主库、MySQL 8.4.13、miniredis、Redis 8.12.2 单机和三主节点 Redis Cluster。集群覆盖 16,384 个槽，三个节点在同一临时容器，未演练故障切换 |
+| 工具链 | Go 1.25.8 根模块零外部依赖检查，Go 1.27.5 全工作区 vet、竞态测试、PostgreSQL 回滚注入与 Fosite standalone 均通过。关闭 CGO 可构建 SQL 适配器 |
+| 性能 | [协议基准](STORAGE_BENCHMARKS.md)对照 v0.7.0，五种后端、一与四并发，每组三轮，共 60 组有效样本。记录各阶段 P99、额外回调次数与吞吐，包含 SQLite 尾延迟回退 |
+
+**独立预演**　使用本地文件代理 `v0.8.0-dev.1`，8 个独立安装项目和第九个双引擎宿主无 replace、关闭工作区，全部通过。旧 SQL 和 Redis 适配器与新版 KV 端口不兼容，须同步升级。维护线、v0.2.0、v0.3.0、v0.4.0、v0.5.0、v0.6.0、v0.6.1、v0.7.0 共验证 128 组混装结果，48 个切换与回退步骤、16 次队列回退保护检查。每轮恢复仅产生一次退出完成事件和一次业务效果。演练仅使用临时 SQLite 清单，旧凭据需重新申请。未发布远端版本。
+
+**复跑**　使用 AUTHXLY_MYSQL_DSN、AUTHXLY_REDIS、AUTHXLY_REDIS_CLUSTER 指向可丢弃的测试数据集。集群地址用逗号分隔。再运行 `AUTHXLY_PG=1 ./verify.sh --workspace`。省略对应环境变量会跳过相应真实后端。使用 `python3 scripts/check_consumer.py --preview` 复跑独立预演。
+
 ## v0.7.0 功能验收
 
 | 范围 | 验收用例 |
@@ -127,9 +144,9 @@
 | 存储契约 | [内存与包装](../storage/memory/memory_test.go)、[SQL](../storage/db/db_test.go)、[Redis](../storage/rdb/rdb_test.go) 和 [TestPostgresStore](../contrib/fosite/pg_test.go) 检查快照、切片隔离、写后读、删除、回滚、取消、panic 后释放锁、回调报错不重放、命名空间、缺失键并发创建和单次消费 |
 | 回滚与重试 | 测试用 `storetest.RetryOnce` 仅在确认完整回滚后再次尝试。[TestRetryOnceRequiresCleanRollback](../retry_test.go) 检查清理失败后不重试。[TestRetryDiscardsCandidate](../retry_test.go) 验证撤销、过期、其他消费者领取及客户端版本变化。[TestCleanupRetryCountsOnlyCommittedRemoval](../storage/memory/memory_test.go) 验证清理只统计已提交的删除。[TestDPoPProofVerificationAndReplayProtection](../dpop_test.go) 复核重试时证明期限。[上游登录测试](../contrib/oidcclient/client_test.go) 验证重试时重新检查登录状态有效期 |
 | 对外交付 | [TestCompare](../internal/providercheck/compare_test.go) 的 `retry` 在两个引擎完成换码与 UserInfo，断言授权通知一次、事件序列无重复。`lost-ack` 和 ZITADEL 的 `lost-ack-cleanup` 检查回执丢失后返回 503、无凭据、原授权码不能再用且换码事件仅一次。退出与消费回执见 [TestUnknownLogoutResult](../retry_test.go) 和 A24 |
-| 租约 | [TestLeaseLost](../storage/rdb/rdb_test.go) 检查失去租约时不提交且返回冲突。[TestViewLeaseAndCancellation](../storage/rdb/rdb_test.go) 检查争用取消、快照失效及新持有者的锁仍存在。[TestLostCommitReply](../storage/rdb/rdb_test.go) 在 miniredis 写入后丢弃连接回执，确认返回提交结果未知，数据仍存在 |
+| 租约和回执 | [队列契约](../storetest/queue.go) 检查过期租约和旧持有者无法确认。[TestLostCommitReply](../storage/rdb/rdb_test.go) 在 miniredis 写入后丢弃回执，验证提交结果未知且没有自动重发 |
 
-[TestReadDiscardsInvalidSnapshot](../retry_test.go) 验证失效的快照不会交付已读数据或把冲突误报为记录不存在。账本及双引擎通过测试包装模拟重试和回执丢失。内置适配器保留串行写入，未做吞吐承诺。
+[TestReadDiscardsInvalidSnapshot](../retry_test.go) 验证失效的快照不会交付已读数据或把冲突误报为记录不存在。账本及双引擎通过测试包装模拟重试和回执丢失。v0.8.0 使用后端各自的冲突校验及有界重试。
 
 ### 1.4 第三阶段交互验收
 

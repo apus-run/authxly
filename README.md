@@ -2,7 +2,7 @@
 
 Authxly 是可嵌入 Go 应用的 OAuth 2.0、OpenID Connect 和 SSO 协议库。宿主提供账号、会话、授权策略和页面。根模块只使用 Go 标准库，协议引擎和持久存储按需引入。
 
-> **v0.7.0 已发布。** 令牌交换现在校验父链，客户端登记增加 SecurityEpoch。请同步升级根模块和所有使用的子模块。从 v0.6.x 升级可沿用原分区，回退前必须显式撤销新换发的派生授权或等待它们到期。详见[升级与回退](tasks/spec-authxly-api-migration.md#v070-升级与回退)。
+> **v0.8.0 开发中**　当前分支采用并发存储和原生队列。以下安装命令仍对应正式版 v0.7.0。新版 SQL 和 Redis 需要新分区，升级前先读[切换与回退说明](tasks/spec-authxly-api-migration.md#v080-存储升级与回退)。
 
 Fosite 和 ZITADEL 账本适配器共用 [Interactions](interaction.go) 和[同一套宿主页](examples/hostui.go)。策略先裁剪可选范围，用户再选择批准范围。记忆同意和离线授权均需显式选择。
 
@@ -110,6 +110,12 @@ for {
 - **客户端管理**　扩展客户端权限会更新 Revision，保留既有授权的原范围。要永久吊销一个本地客户端的全部授权，使用 `admin.RevokeClientGrants(ctx, id)`。见[登记与授权](docs/SPEC.md#31-每个实例选择一个客户端目录)。
 - **数据回收**　Worker 清理已到期的授权和会话参与方。上游登录客户端在独立分区调用 `client.Cleanup(ctx, limit)`。事件默认记录，调用 `admin.SetEventRecording(ctx, false)` 可关闭该分区后续事件写入，已入队任务仍需处理。
 
+## v0.8.0 存储和任务
+
+领域操作和队列共用一次提交。通过 `tx.Enqueue` 写入任务，`tx.Claim` 领取租约，处理完成后用新事务确认。严格顺序投递等待队首，普通领取可越过延期或已租用的任务。外部调用始终放在事务之外。见[队列接口](queue.go)和[存储契约](docs/SPEC.md#6-事务与存储)。
+
+各实例共享同一权威后端。不相交写入可以并发执行，写回调可能因已回滚的存储冲突而重跑。第三方实现使用 `storetest.Run` 验证。使用 `scripts/bench.sh --protocol` 复测批准、换码、刷新与访问令牌检查，见[协议基准](docs/STORAGE_BENCHMARKS.md)。
+
 ## 运行与集成
 
 - **事件投递**　`admin.Worker` 自动退避，多次失败后转入死信队列。`admin.Outbox(ctx)` 查看积压，`admin.DeadLetter(ctx)` 查看队首，修复消费端后调用 `admin.Requeue(ctx, letter.Event.ID)`。重投保留原事件 ID。确认无需再投递时用 `admin.Discard(ctx, letter.Event.ID)` 永久删除队首死信。需要严格先进先出时使用 `Ledger.DeliverEvents`。[调度与迁移](docs/SPEC.md#10-事件与恢复)
@@ -123,8 +129,7 @@ for {
 ```sh
 ./verify.sh --root-only
 ./verify.sh --workspace
-GOPROXY=direct python3 scripts/check_consumer.py --released
-GOPROXY=direct python3 scripts/check_consumer.py --migration
+python3 scripts/check_consumer.py --preview
 ```
 
 - [协议规格](docs/SPEC.md)说明路由、交互、存储和恢复契约。[轻量接入决策](tasks/spec-authxly-kiss.md)记录参考项目与取舍。

@@ -1,16 +1,17 @@
 # Redis 事务存储
 
-`storage/rdb.New` 接收宿主管理的 Gala `rdb.Provider`。宿主负责连接和关闭。使用指向权威主库的连接，所有访问同一批数据的实例须使用相同前缀。默认前缀为 `authxly`，`WithPrefix` 可隔离不同数据集。
+`storage/rdb.New` 接收宿主管理的 Gala `rdb.Provider`。用 `WithPrefix` 选择独立的物理前缀，默认值为 `authxly`。使用权威主库、禁止逐出，禁止自行给记录设置 Redis TTL。Worker 在事务内清理到期记录和二级索引。
 
-| 操作 | 行为 |
-|---|---|
-| `View` | 读取期间持有与写入相同的租约，回调只执行一次。结束时检查并释放自己的租约，失效时丢弃快照 |
-| `Update` | 先读事务内的暂存改动。提交时 Lua 脚本核对租约持有者，原子应用写入和删除并释放锁。回调报错或取消时放弃暂存改动 |
-| `DeleteExpired` | 在一次写事务中按全局预算清理领域记录和索引，物理清理由宿主定时调度 |
-| 租约失效 | 已确认失去租约时返回 `ErrLockLost`，可用 `errors.Is(err, authxly.ErrConflict)` 判断。无法确认提交结果时返回 `ErrCommitUnknown`，不能自动重放写操作 |
+## 事务与队列
 
-写入使用 Gala 的 `script.NoRetry` 直接发送一次 Lua 脚本。避免回执丢失后重发脚本，导致已提交的写入被误判为租约冲突。请使用 Gala 提供的原生客户端，禁止钩子重发命令。ClusterClient 设置 `MaxRedirects: -1`，使用 Sentinel 的 FailoverClusterClient 时设置 `MaxRetries: -1`。不支持自定义命令包装器或流水线代替原生客户端执行提交。
+- 每个逻辑键使用独立 Redis hash，包含值、版本和可选期限。缺失同样进入读集。每次新增读取会先在同一 Lua 调用中校验既有观察。View 只调用一次，出现冲突时丢弃全部结果。
+- Update 在本地暂存改动，提交脚本先比较所有版本，再写入记录、到期索引和队列。已确认的版本冲突有界重试。应用返回错误或取消时放弃本次写入。
+- 每个分区的键共享 `{prefix:hex(namespace)}` 哈希标签。不同命名空间可以分散到不同槽。同一队列的两个有序集合分别索引提交顺序与可领取时间，包含租约到期时间。脚本在提交时为追加项分配队列位置。领取、释放、删除会同步更新索引。
+- 提交使用 Gala `script.NoRetry` 发送一次 EVAL。回执丢失按 ErrCommitUnknown 处理，先核对权威状态。必须使用原生客户端，禁止钩子自行重发。ClusterClient 设置 `MaxRedirects: -1`，Sentinel 的 FailoverClusterClient 设置 `MaxRetries: -1`。
+- 保持事务短小，读集越大校验成本越高。Lua 脚本执行期间会占用所在节点，避免超大批次。预留内存并独占前缀，禁止其他程序修改内部数据类型。故障切换后仍需核对[恢复检查点](../../docs/SPEC.md#10-事件与恢复)。
 
-同一前缀的读写串行。默认租期 10 秒，使用 `WithLockTTL` 调整。保持回调短小，网络操作和宿主回调放在事务外。`{prefix}:kv` 和 `{prefix}:lock` 使用同一 Redis Cluster 哈希标签。租约不能保证故障切换后数据不回退，部署前按 [SPEC](../../docs/SPEC.md#10-事件与恢复) 验证恢复方案。
+v0.8.0 移除了全分区写入租约、WithLockTTL 和 ErrLockLost。旧的单 hash 数据布局不能直接复用。停止全部旧写入器后按[迁移说明](../../tasks/spec-authxly-api-migration.md#v080-存储升级与回退)改用新前缀。
 
-在开发分支仓库根目录运行 `go test -race -count=1 ./storage/rdb/...`。测试使用 miniredis，覆盖[共享存储契约及租约失效](rdb_test.go)。真实哨兵、集群和主从切换需单独验收。
+## 验证
+
+在工作区执行 `go test -race -count=1 ./storage/rdb/...`。默认运行 miniredis 和丢失回执测试。设置 AUTHXLY_REDIS 追加单机实例测试。设置 AUTHXLY_REDIS_CLUSTER 追加集群测试，地址以逗号分隔。仅使用可丢弃的测试库。测试会保留随机分区中的数据。

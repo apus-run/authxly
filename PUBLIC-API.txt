@@ -404,6 +404,16 @@ type Browser struct {
 }
     Browser configures login, consent and session termination.
 
+type Claim struct {
+	Queue   string
+	Now     time.Time
+	Lease   time.Duration
+	Limit   int
+	Ordered bool
+}
+    Claim selects ready jobs. Ordered claims inspect just the absolute head.
+    Now and Lease use the worker's clock, including on acknowledgement.
+
 type ClaimsRequest struct {
 	Subject       string
 	ClientID      string
@@ -935,6 +945,16 @@ type JARVerifyInput struct {
     JARVerifyInput contains the inputs required to verify an RFC 9101 signed
     authorization request object JWT.
 
+type Job struct {
+	Queue, ID        string
+	Position         uint64
+	Item             []byte
+	NotBefore, Until time.Time
+	Lease            string
+}
+    Job is a detached queue entry. ID is opaque, Position is a backend- assigned
+    cursor. Only a successful Claim returns a lease token.
+
 type KeySet interface {
 	SigningKey(ctx context.Context) (SigningKey, error)
 	Keys(ctx context.Context) ([]PublicKey, error)
@@ -1242,6 +1262,7 @@ type Observation struct {
 	Outcome   string
 	Status    int
 	Count     int
+	Attempts  int // Update callbacks, including the initial attempt.
 	Duration  time.Duration
 }
     Observation uses bounded labels only. It never contains request paths,
@@ -1350,6 +1371,30 @@ func (k PublicKey) Validate() error
     Validate checks that k has a valid key ID, supported asymmetric algorithm,
     and a matching public key of sufficient cryptographic strength.
 
+type QueueQuery struct {
+	Queue string
+	After uint64
+	Limit int
+}
+    QueueQuery pages entries in enqueue order, including deferred and leased
+    jobs.
+
+type QueueReader interface {
+	Jobs(context.Context, QueueQuery) ([]Job, error)
+	QueueSize(context.Context, string) (uint64, error)
+}
+    QueueReader shares the enclosing transaction's snapshot.
+
+type QueueTx interface {
+	Enqueue(ctx context.Context, queue string, notBefore time.Time, item []byte) error
+	Claim(context.Context, Claim) ([]Job, error)
+	Ack(context.Context, Job, time.Time) error
+	Release(context.Context, Job, time.Time) error
+}
+    QueueTx participates in the same commit as domain changes. Retry, dead
+    lettering and requeue are atomic Ack + Enqueue operations. Release keeps the
+    original position. Ack and Release reject stale or expired leases.
+
 type ReadProfile func(ctx context.Context, subject, clientID string, grantedScopes []string) (Profile, error)
     ReadProfile returns optional identity claims for the subject, client,
     and granted scopes.
@@ -1359,6 +1404,7 @@ func (read ReadProfile) Claims(ctx context.Context, r ClaimsRequest) (map[string
     Skip the lookup when the client cannot receive either profile or email.
 
 type Reader interface {
+	QueueReader
 	Grant(context.Context, GrantID) (Grant, error)
 	GrantByFamily(context.Context, FamilyID) (Grant, error)
 	Token(context.Context, Digest) (Token, error)
@@ -1541,7 +1587,7 @@ type StateTx interface {
 	StateReader
 	Set(context.Context, string, []byte) error
 	Delete(context.Context, string) error
-	// Expire schedules a key independently of its bytes. Set preserves the deadline,
+	// Expire schedules an existing key independently of its bytes. Missing keys are ignored. Set preserves the deadline,
 	// another Expire replaces it, and Delete clears it.
 	Expire(context.Context, string, time.Time) error
 }
@@ -1651,6 +1697,7 @@ type Tokens struct {
     Tokens enables service accounts, resource endpoints and refresh rotation.
 
 type Tx interface {
+	QueueTx
 	Reader
 	CreateGrant(context.Context, Grant) error
 	ActivateGrant(context.Context, Activation) error
@@ -1928,16 +1975,39 @@ package kv // import "github.com/apus-run/authxly/storage/kv"
 
 Package kv adapts transactional key-value backends to the domain Store.
 
+FUNCTIONS
+
+func Retry(ctx context.Context, attempt func() (retry bool, err error)) error
+    Retry runs up to 16 attempts. Return true only for a proven rollback caused
+    by backend contention. Application errors always take precedence.
+
+
 TYPES
 
 type Backend interface {
-	View(context.Context, func(Reader) error) error
-	Update(context.Context, func(Tx) error) error
+	View(ctx context.Context, namespace string, fn func(Reader) error) error
+	Update(ctx context.Context, namespace string, fn func(Tx) error) error
 }
-    Backend is the small persistence port for implementing an authxly.Store over
-    atomic KV.
+    Backend handles one isolated namespace per callback. View runs once.
+    Update is serializable and may replay only proven storage rollbacks.
+    Implementations must honor the same failure rules as authxly.Store.
 
-type Reader = ax.StateReader
+type Filter struct {
+	ax.QueueQuery
+	ID               string
+	ReadyAt          time.Time
+	Lock, SkipLocked bool
+}
+    Filter is the backend's ordered queue selection. A nonempty ID means exact
+    lookup. ReadyAt filters scheduled jobs and outstanding leases. Lock requests
+    a claim inside Update. Only unordered claims may skip locks.
+
+type Reader interface {
+	ax.StateReader
+	Select(context.Context, Filter) ([]ax.Job, error)
+	Count(context.Context, string) (uint64, error)
+}
+    Reader returns detached records and ordered native queue entries.
 
 type Source interface {
 	ax.Store
@@ -1970,24 +2040,32 @@ type Tx interface {
 	Reader
 	Set(context.Context, string, []byte) error
 	Delete(context.Context, string) error
+	Expire(context.Context, string, time.Time) error
+	Due(context.Context, time.Time, int) ([]string, error)
+	Push(context.Context, ax.Job) error
+	Lease(ctx context.Context, queue, id, token string, until time.Time) error
+	Remove(ctx context.Context, queue, id string) error
 }
+    Tx provides read-your-writes across records, deadlines and jobs.
+    Set preserves an existing deadline, Expire replaces it, Delete clears it.
+    Due returns at most limit due keys and protects them through commit. Push
+    assigns the next queue position. Lease and Remove operate on a selection
+    locked or validated by this same transaction.
 
 
 === ./storage/memory ===
 package memory // import "github.com/apus-run/authxly/storage/memory"
 
-Package memory provides a process-local transactional store for tests and
-examples.
+Package memory provides a process-local optimistic store for tests and examples.
 
 TYPES
 
 type Store struct {
 	*kv.Store
-
 	// Has unexported fields.
 }
-    Writers clone the last immutable snapshot. Readers only hold the mutex long
-    enough to take a reference to it.
+    Each partition publishes immutable snapshots. No lock spans a callback.
+    Record pointers double as versions, including nil for absent keys.
 
 func New() *Store
 

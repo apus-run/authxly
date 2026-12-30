@@ -2,6 +2,13 @@
 
 All notable changes to `authxly` are documented in this file.
 
+## Unreleased — v0.8.0
+
+- **Breaking**. Reader and Tx include transactional queues. The KV backend now owns namespaces, expiration indexes and ordered jobs. Remove WithLockKey, WithLockTTL and ErrLockLost. Upgrade all modules together using a fresh partition. See [migration and rollback](tasks/spec-authxly-api-migration.md#v080-存储升级与回退).
+- Replace the partition-wide write lock and Redis read lease with snapshot reads and bounded optimistic retries. Only confirmed storage conflicts may replay a callback. Unknown commits require reconciliation.
+- Check lease ownership and expiry on acknowledgement. Ordered delivery waits for the head. Managed delivery skips deferred or leased work. Observation.Attempts counts callback attempts.
+- Add storage conformance checks and a four-stage protocol benchmark reporting latency percentiles and retries.
+
 ## [0.7.0] - 2026-12-30
 
 - **Breaking**. Remove TokenExchangeDecision.Act. PublishExchange requires source digests and returns ExchangeResult. Upgrade Fosite and core together. See the [migration guide](tasks/spec-authxly-api-migration.md#v070-升级与回退).

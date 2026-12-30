@@ -62,6 +62,10 @@ func TestCutover(t *testing.T) {
 	check(t, err)
 	t.Cleanup(func() { _ = p.Close() })
 	s := db.New(p)
+	if phase == "init" {
+		check(t, s.Migrate(ctx))
+		return
+	}
 	if phase == "seed" {
 		check(t, s.Migrate(ctx))
 	}

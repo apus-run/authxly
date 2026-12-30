@@ -1,4 +1,5 @@
 """Release checks invoked by check_consumer.py --migration. Only uses disposable projects."""
+import hashlib
 import json
 import re
 import sqlite3
@@ -9,8 +10,8 @@ from pathlib import Path
 
 
 def run(go, env, core, stable, current):
-    same_layout = stable[core] in ("v0.6.0", "v0.6.1")
-    grouped = same_layout or stable[core] in ("v0.4.0", "v0.5.0")
+    domain_api = stable[core] in ("v0.6.0", "v0.6.1", "v0.7.0")
+    grouped = domain_api or stable[core] in ("v0.4.0", "v0.5.0")
     shared_ui = grouped or stable[core] == "v0.3.0"
     maintenance = stable[core].startswith("v0.1.")
     fixtures = Path(__file__).parent / "testdata/migration"
@@ -65,15 +66,19 @@ def run(go, env, core, stable, current):
             removed = (r"undefined: ax\.(Provider|Routes|Decorator)|"
                        r"has no field or method (UI|Login|Policy|Status|EndSession|Refresh|Device|PAR)\b")
             errors[adapter] = f"{errors[adapter]}|{removed}" if adapter in errors else removed
-        if grouped:
+        if grouped and stable[core] != "v0.7.0":
             # PublishExchange returns ExchangeResult instead of bool in v0.7.
             errors["contrib/fosite"] = r"operator ! not defined on issued|invalid operation: !issued"
         # The domain port replaced raw Reader/Tx operations in v0.6.
-        for adapter in (() if same_layout else ("storage/db", "storage/rdb", "contrib/oidcclient", "contrib/zitadel")):
+        for adapter in (() if domain_api else ("storage/db", "storage/rdb", "contrib/oidcclient", "contrib/zitadel")):
             changes = (r"has no field or method (Get|Set|Delete)\b|"
                        r"does not implement (authxly|ax)\.(Reader|Tx|Store)\b|"
                        r"missing method (Grant|ActivateGrant|DeleteExpired)\b")
             errors[adapter] = f"{errors[adapter]}|{changes}" if adapter in errors else changes
+        if domain_api:
+            # Native queues and expiry changed the low-level backend interface.
+            for adapter in ("storage/db", "storage/rdb"):
+                errors[adapter] = r"does not implement kv\.(Backend|Reader|Tx)|wrong type for method (Update|View)|missing method (Select|Count|Expire)"
         for module, old in stable.items():
             if module == core:
                 continue
@@ -98,28 +103,6 @@ def run(go, env, core, stable, current):
             selected(work, {core: current, db: current, fosite: versions[fosite]})
             print("fosite", versions[fosite], "requested db", versions[db], "selected db and core", current)
 
-        if same_layout:
-            # Keep the authoritative partition. Explicitly retire new exchanges before downgrade.
-            for name, version in (("old", stable[core]), ("new", current)):
-                versions = {core: version, db: version}
-                work = project(name + "-patch", versions)
-                (work / "patch_test.go").write_bytes((fixtures / "patch_test.go").read_bytes())
-                if name == "new":
-                    (work / "lineage_test.go").write_bytes((fixtures / "lineage_test.go").read_bytes())
-                build(work, ["list", "-mod=mod", "-test", "-deps", "."])
-                selected(work, versions)
-                build(work, ["test", "-race", "-mod=readonly", "-c", "-o", str(root / name), "."])
-                build(work, ["mod", "verify"])
-            for binary, phase in (("old", "seed"), ("new", "upgrade"), ("new", "lineage"), ("old", "rollback")):
-                test = "TestLineage" if phase == "lineage" else "TestPatch"
-                result = subprocess.run([root / binary, "-test.timeout=45s", "-test.v", f"-test.run=^{test}$"],
-                                        cwd=root, env=dict(env, AX_PHASE=phase, AX_BASELINE=stable[core]),
-                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-                if result.returncode or f"--- PASS: {test} " not in result.stdout:
-                    raise SystemExit(f"{binary} {phase} failed\n{result.stdout}")
-                print("PASS in-place", binary, phase, flush=True)
-            return
-
         # Only hosts older than v0.4 need source edits for grouped dependencies.
         host = project("host", stable)
         previous = "current.go" if shared_ui else ("legacy.go" if maintenance else "v020.go")
@@ -137,7 +120,7 @@ def run(go, env, core, stable, current):
                 subprocess.run([go, "mod", "edit", *(f"-require={k}@{v}" for k, v in versions.items())],
                                cwd=host, env=env, check=True)
                 build(host, ["test", "-race", "-mod=mod", "-run", "^$", "."],
-                      r"has no field or method (Set|Get|Delete)\b|undefined: ax\.(Namespace|ProtectStore)\b|unknown field (Login|Status|Refresh|EndSession|AllowService|GrantIssued|UI|Consent|Device|Policy)\b|h\.(UI|LookupClient|Consent) undefined|undefined: ax\.(Consent|Update)\b|too many arguments in call to fosite.NewService")
+                      None if domain_api else r"has no field or method (Set|Get|Delete)\b|undefined: ax\.(Namespace|ProtectStore)\b|unknown field (Login|Status|Refresh|EndSession|AllowService|GrantIssued|UI|Consent|Device|Policy)\b|h\.(UI|LookupClient|Consent) undefined|undefined: ax\.(Consent|Update)\b|too many arguments in call to fosite.NewService")
             name = "old" if legacy else "new"
             (host / "host_test.go").write_bytes(fixture("host_test.go", legacy))
             (host / "directory.go").write_bytes(fixture(previous if legacy else "current.go", legacy))
@@ -170,12 +153,14 @@ def run(go, env, core, stable, current):
 
         exercise("old", "old", "seed")
         # Stop each binary before handing off. The trial partition never goes live.
+        exercise("new", "trial", "init")
         transfer(root, "old", "trial", "frozen", maintenance)
         trial = (root / "trial.db").read_bytes()
         exercise("new", "trial", "trial")
         if trial != (root / "trial.db").read_bytes():
             raise RuntimeError("trial partition changed before rollback")
         exercise("old", "old", "rollback")
+        exercise("new", "new", "init")
         transfer(root, "old", "new", "retired", maintenance)
         exercise("new", "new", "live")
         exercise("old", "old", "reject-stale")
@@ -202,30 +187,63 @@ class PendingDelivery(RuntimeError):
     """The previous worker cannot preserve this delivery state."""
 
 
+QUEUES = {"work/event/": "events", "work/end/": "sessions",
+          "bcl/": "notifications", "work/dead/": "dead"}
+UNSET = -(1 << 63)
+
+
+def read_legacy(rows):
+    """The fixture freezes old workers and drains outstanding retries first."""
+    jobs = []
+    for prefix, queue in QUEUES.items():
+        head = int(rows.get(prefix + "head", b"0"))
+        tail = int(rows.get(prefix + "tail", b"0"))
+        if not 0 <= head <= tail:
+            raise RuntimeError("invalid queue bounds")
+        for index in range(head, tail):
+            key = prefix + str(index)
+            item = json.loads(rows[key])
+            if item.get("Owner") or item.get("RetryAt"):
+                raise PendingDelivery("leased or deferred source job")
+            payload = json.dumps(item, separators=(",", ":")).encode()
+            job_id = hashlib.sha256(key.encode()).hexdigest()
+            jobs.append((queue, index - head + 1, job_id, payload))
+    return jobs
+
+
+def read_native(src, data):
+    for prefix, queue in QUEUES.items():
+        jobs = src.execute("select v,ready,owner from authxly_kv_jobs where ns='' and q=? order by seq", (queue,))
+        for n, (payload, ready, owner) in enumerate(jobs):
+            if queue == "dead":
+                raise PendingDelivery("dead")
+            if ready != UNSET or owner:
+                raise PendingDelivery("deferred")
+            data[prefix + str(n)] = payload
+            data[prefix + "tail"] = str(n + 1).encode()
+
+
 def transfer(root, source, target, checkpoint, maintenance):
-    """Only the synthetic, unencrypted SQLite fixture has this schema and client inventory."""
+    """Offline, single-namespace, unencrypted SQLite fixture only."""
+    downgrade = target == "recovered"
     with closing(sqlite3.connect((root / f"{source}.db").as_uri() + "?mode=ro", uri=True)) as src:
         if src.execute("pragma integrity_check").fetchone() != ("ok",):
             raise RuntimeError("source integrity check failed")
+        if downgrade and (src.execute("select 1 from authxly_kv where ns!=''").fetchone()
+                          or src.execute("select 1 from authxly_kv_jobs where ns!='' or q not in ('events','sessions','notifications','dead')").fetchone()):
+            raise RuntimeError("unexpected partition or queue")
         rows = dict(src.execute("select k, v from authxly_kv"))
-    if rows.get("checkpoint") != checkpoint.encode():
-        raise RuntimeError("unexpected checkpoint")
-    if target == "recovered":
-        for key, value in rows.items():
-            prefix, _, index = key.rpartition("/")
-            if not index.isdecimal():
-                continue
-            if prefix == "work/dead":
-                raise PendingDelivery("dead")
-            if prefix == "work/event" and json.loads(value).get("RetryAt"):
-                raise PendingDelivery("deferred")
-    # Old FIFO deadlines and the new heap are not interchangeable. Never
-    # discard outstanding replay records during a version handoff.
-    if any(key.startswith("dpop/") for key in rows):
-        raise RuntimeError("drain the proof replay window before transfer")
-    keep = ("client/", "csec/", "link/", "subject/", "f/", "archive/", "receipt/", "effect/",
-            "work/", "logout/", "logout_pending/", "sp/", "bcl/", "e/logout/")
-    data = {k: v for k, v in rows.items() if k.startswith(keep)}
+        if rows.get("checkpoint") != checkpoint.encode():
+            raise RuntimeError("unexpected checkpoint")
+        if any(key.startswith("dpop/") for key in rows):
+            raise RuntimeError("drain the proof replay window before transfer")
+        keep = ("client/", "csec/", "link/", "subject/", "f/", "archive/", "receipt/", "effect/",
+                "logout/", "logout_pending/", "sp/", "settings/")
+        data = {k: v for k, v in rows.items() if k.startswith(keep)}
+        if downgrade:
+            read_native(src, data)
+        else:
+            jobs = read_legacy(rows)
     if {k for k in data if k.startswith("client/")} != {"client/web", "client/disabled"}:
         raise RuntimeError("unreviewed client inventory")
     grants = ["authorization_code", "refresh_token", "client_credentials",
@@ -243,10 +261,20 @@ def transfer(root, source, target, checkpoint, maintenance):
             client["GrantTypes"] = grants
         data[key] = json.dumps(client).encode()
     with closing(sqlite3.connect(root / f"{target}.db")) as dst:
-        dst.execute("create table authxly_kv (k text primary key, v blob not null)")
+        if downgrade:
+            dst.execute("create table authxly_kv (k text primary key, v blob not null)")
         for _ in range(2):
             with dst:
-                dst.executemany("insert or ignore into authxly_kv values (?,?)", data.items())
+                if downgrade:
+                    dst.executemany("insert or ignore into authxly_kv values (?,?)", data.items())
+                else:
+                    dst.executemany("insert or ignore into authxly_kv(ns,k,v) values ('',?,?)", data.items())
+                    dst.executemany("insert or ignore into authxly_kv_jobs(ns,q,seq,id,v,ready,owner,lease_until) values ('',?,?,?,?,?,'',?)",
+                                    [(*row, UNSET, UNSET) for row in jobs])
+                    dst.execute("insert or ignore into authxly_kv_order(ns,q,tail) select ns,q,max(seq) from authxly_kv_jobs group by ns,q")
+                    copied = list(dst.execute("select q,seq,id,v from authxly_kv_jobs order by q,seq"))
+                    if sorted(jobs) != copied:
+                        raise RuntimeError("queue handoff mismatch")
                 if dict(dst.execute("select k,v from authxly_kv")) != data:
                     raise RuntimeError("handoff mismatch")
     print("verified", source, "->", target, len(data), "durable rows, two imports", flush=True)

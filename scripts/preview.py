@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import zipfile
 
-VERSION = "v0.7.0-dev.0"
+VERSION = "v0.8.0-dev.2"
 
 
 def prepare(root, manifests, core, cache, work):

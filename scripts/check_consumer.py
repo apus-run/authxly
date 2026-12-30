@@ -13,7 +13,7 @@ parser.add_argument("--preview", action="store_true", help="assemble all local m
 source = parser.add_mutually_exclusive_group()
 source.add_argument("--released", action="store_true", help="test the coordinated stable release pinned by the adapters")
 source.add_argument("--candidate", action="store_true", help="test the coordinated RC pinned by the adapters, including storetest and both engines")
-source.add_argument("--migration", action="store_true", help="check mixed versions and rehearse migration from v0.1.x through v0.6.1")
+source.add_argument("--migration", action="store_true", help="check mixed versions and rehearse migration from v0.1.x through v0.7.0")
 source.add_argument("--version", help="override the version for all selected modules")
 parser.add_argument("modules", nargs="*", help="module directories (default: all public modules, submodules only for --version)")
 args = parser.parse_args()
@@ -63,8 +63,8 @@ elif coordinated or args.migration:
                   if dep["Path"] == core_name)
     if not re.fullmatch(r"v\d+\.\d+\.\d+(-rc\.\d+)?", target):
         parser.error("expected a stable or RC root version in contrib/fosite")
-    if target.startswith(("v0.3.", "v0.4.", "v0.5.", "v0.6.")):
-        parser.error("this checkout uses v0.7 interfaces. Use --preview or run release checks at the corresponding tag")
+    if target.startswith(("v0.3.", "v0.4.", "v0.5.", "v0.6.", "v0.7.")):
+        parser.error("this checkout uses v0.8 interfaces. Use --preview or run release checks at the corresponding tag")
     if coordinated and args.candidate != ("-rc." in target):
         parser.error("choose --candidate for an RC or --released for a stable version")
 
@@ -81,7 +81,7 @@ def migrations():
         if len(versions) != 1:
             parser.error(f"expected one maintenance version for {path}")
         legacy[manifest_at(mod.parent)["Module"]["Path"]] = versions[0]
-    for version in ("v0.6.1", "v0.6.0", "v0.5.0", "v0.4.0", "v0.3.0", "v0.2.0", None):
+    for version in ("v0.7.0", "v0.6.1", "v0.6.0", "v0.5.0", "v0.4.0", "v0.3.0", "v0.2.0", None):
         baseline = dict.fromkeys(legacy, version) if version else legacy
         print("Migration", baseline[core_name], "->", target, flush=True)
         run(go, base, core_name, baseline, target)
