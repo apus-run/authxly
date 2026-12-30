@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"net"
+	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"github.com/apus-run/authxly/storage/kv"
 	"github.com/apus-run/authxly/storetest"
 	galardb "github.com/apus-run/gala/components/rdb"
+	"github.com/redis/go-redis/v9"
 )
 
 func openMiniRedisStore(t testing.TB, opts ...Option) (*Store, *miniredis.Miniredis) {
@@ -34,32 +37,18 @@ func TestRedisContract(t *testing.T) {
 	storetest.Run(t, func() ax.Store { return kv.Namespace(s, rand.Text()) })
 }
 
-func TestLeaseLost(t *testing.T) {
-	s, mr := openMiniRedisStore(t, WithLockTTL(100*time.Millisecond), WithPrefix("custom"))
-	ctx := t.Context()
-	for _, mode := range []string{"view", "update"} {
-		t.Run(mode, func(t *testing.T) {
-			expire := func() { mr.FastForward(200 * time.Millisecond) }
-			var err error
-			if mode == "view" {
-				err = s.View(ctx, func(r ax.Reader) error { expire(); return nil })
-			} else {
-				err = s.Update(ctx, func(tx ax.Tx) error {
-					if e := tx.StateTx().Set(ctx, "k", []byte("v")); e != nil {
-						return e
-					}
-					expire()
-					return nil
-				})
-			}
-			if !errors.Is(err, ErrLockLost) || !errors.Is(err, ax.ErrConflict) || errors.Is(err, ax.ErrCommitUnknown) {
-				t.Fatalf("lease loss: %v", err)
-			}
-			if _, err := ax.Get(ctx, s, "k"); !errors.Is(err, ax.ErrNotFound) {
-				t.Fatalf("unexpected write: %v", err)
-			}
-		})
+func TestRealRedisContract(t *testing.T) {
+	addr := os.Getenv("AUTHXLY_REDIS")
+	if addr == "" {
+		t.Skip("set AUTHXLY_REDIS to a disposable instance")
 	}
+	p, err := galardb.New(&galardb.Options{Addr: addr})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	s := New(p, WithPrefix(rand.Text()))
+	storetest.Run(t, func() ax.Store { return kv.Namespace(s, rand.Text()) })
 }
 
 func TestRejectInvalidConfig(t *testing.T) {
@@ -91,35 +80,8 @@ func TestRejectInvalidConfig(t *testing.T) {
 	}
 }
 
-func TestViewLeaseAndCancellation(t *testing.T) {
-	s, mr := openMiniRedisStore(t)
-	ctx := t.Context()
-	err := s.View(ctx, func(r ax.Reader) error {
-		blocked, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
-		defer cancel()
-		done := make(chan error, 1)
-		go func() {
-			done <- s.Update(blocked, func(tx ax.Tx) error { return tx.StateTx().Set(blocked, "x", []byte("new")) })
-		}()
-		if err := <-done; !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("writer bypassed read lease: %v", err)
-		}
-		mr.FastForward(defaultLockTTL)
-		if err := mr.Set(s.lockKey(), "new-owner"); err != nil {
-			return err
-		}
-		return nil
-	})
-	if !errors.Is(err, ax.ErrConflict) || errors.Is(err, ax.ErrCommitUnknown) {
-		t.Fatal("lost snapshot", err)
-	}
-	if owner, e := mr.Get(s.lockKey()); e != nil || owner != "new-owner" {
-		t.Fatal("another owner's lease was released", e)
-	}
-}
-
 // Drop one reply after Redis has applied the write. Re-sending the Lua
-// script would now find the lease gone and misreport a known rollback.
+// script could duplicate the job or overwrite a concurrent change.
 type lostReplyConn struct {
 	net.Conn
 	drop func() bool
@@ -146,7 +108,7 @@ func TestLostCommitReply(t *testing.T) {
 				return nil, err
 			}
 			return lostReplyConn{conn, func() bool {
-				return mr.HGet("{authxly}:kv", "key") == "committed" && dropped.CompareAndSwap(false, true)
+				return mr.HGet("{authxly:}:v:key", "value") == "committed" && dropped.CompareAndSwap(false, true)
 			}}, nil
 		},
 	})
@@ -171,4 +133,47 @@ func TestLostCommitReply(t *testing.T) {
 func BenchmarkStore(b *testing.B) {
 	s, _ := openMiniRedisStore(b)
 	storebench.Run(b, s)
+}
+
+func TestRedisClusterContract(t *testing.T) {
+	addrs := os.Getenv("AUTHXLY_REDIS_CLUSTER")
+	if addrs == "" {
+		t.Skip("set AUTHXLY_REDIS_CLUSTER to disposable cluster addresses")
+	}
+	cli := redis.NewClusterClient(&redis.ClusterOptions{Addrs: strings.Split(addrs, ","), MaxRedirects: -1})
+	p, err := galardb.NewFromUniversalClient(cli)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	s := New(p, WithPrefix(rand.Text()))
+	storetest.Run(t, func() ax.Store { return kv.Namespace(s, rand.Text()) })
+}
+
+func TestDeferredBacklog(t *testing.T) {
+	s, _ := openMiniRedisStore(t)
+	ctx := t.Context()
+	now := time.Unix(1800000000, 0)
+	if err := s.Update(ctx, func(tx ax.Tx) error {
+		for range 300 {
+			if err := tx.Enqueue(ctx, "q", now.Add(time.Hour), []byte("later")); err != nil {
+				return err
+			}
+		}
+		return tx.Enqueue(ctx, "q", time.Time{}, []byte("ready"))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Update(ctx, func(tx ax.Tx) error {
+		jobs, err := tx.Claim(ctx, ax.Claim{Queue: "q", Now: now, Lease: time.Minute, Limit: 1})
+		if err != nil {
+			return err
+		}
+		if len(jobs) != 1 || string(jobs[0].Item) != "ready" {
+			return errors.New("unavailable jobs hid ready work")
+		}
+		return tx.Ack(ctx, jobs[0], now)
+	}); err != nil {
+		t.Fatal(err)
+	}
 }

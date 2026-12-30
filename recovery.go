@@ -6,17 +6,17 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
-	"strconv"
 	"time"
 )
 
 const (
-	workEvents        = "work/event/"
-	workLogouts       = "work/end/"
-	workNotifications = "bcl/"
+	workEvents        = "events"
+	workLogouts       = "sessions"
+	workNotifications = "notifications"
 )
 
 type workItem struct {
@@ -25,22 +25,47 @@ type workItem struct {
 	*LogoutJob
 	Event    Event     `json:",omitzero"`
 	Ref      string    `json:",omitempty"`
-	Owner    string    `json:",omitempty"`
-	Until    time.Time `json:",omitzero"`
 	Attempts int       `json:",omitempty"`
 	RetryAt  time.Time `json:",omitzero"`
 	FailedAt time.Time `json:",omitzero"`
 }
 
 func pushWork(c context.Context, t Tx, prefix string, w workItem) error {
-	var tail uint64
-	if _, err := load(c, t, prefix+"tail", &tail); err != nil {
+	raw, err := json.Marshal(w)
+	if err != nil {
 		return err
 	}
-	if err := create(c, t, prefix+strconv.FormatUint(tail, 10), w); err != nil {
-		return err
+	return t.Enqueue(c, prefix, w.RetryAt, raw)
+}
+
+func (l Ledger) decodeJob(j Job) (workItem, error) {
+	var w workItem
+	if err := json.Unmarshal(j.Item, &w); err != nil {
+		return w, err
 	}
-	return put(c, t, prefix+"tail", tail+1)
+	switch j.Queue {
+	case workEvents, workDead:
+		if w.Event.ID == "" || w.Event.Kind == "" {
+			return w, ErrInvalid
+		}
+		if w.Event.Issuer == "" && j.Queue == workEvents {
+			w.Event.Issuer = l.Issuer
+		}
+		if l.Issuer != "" && w.Event.Issuer != l.Issuer {
+			return w, ErrConflict
+		}
+	case workNotifications:
+		if w.LogoutJob == nil || w.EventID == "" {
+			return w, ErrInvalid
+		}
+	case workLogouts:
+		if w.Ref == "" {
+			return w, ErrInvalid
+		}
+	default:
+		return w, ErrInvalid
+	}
+	return w, nil
 }
 
 // AppendEvent implements Tx.AppendEvent for stores using the built-in outbox.
@@ -53,7 +78,13 @@ func AppendEvent(c context.Context, t Tx, e Event) error {
 	if found, err := load(c, t, recordingKey, &enabled); err != nil || found && !enabled {
 		return err
 	}
-	return pushWork(c, t, workEvents, workItem{Event: e})
+	if err := pushWork(c, t, workEvents, workItem{Event: e}); err != nil {
+		return err
+	}
+	if recorded, ok := c.Value(eventEnqueued{}).(*bool); ok {
+		*recorded = true
+	}
+	return nil
 }
 
 func (l Ledger) emit(c context.Context, t Tx, kind, ref string, at time.Time) error {
@@ -85,14 +116,13 @@ func (l Ledger) OutboxOldest(c context.Context) (time.Time, bool, error) {
 	var ts time.Time
 	var found bool
 	err := l.Store.View(c, func(r Reader) error {
-		var seq uint64
-		if _, e := load(c, r, workEvents+"head", &seq); e != nil {
-			return e
+		jobs, err := r.Jobs(c, QueueQuery{Queue: workEvents, Limit: 1})
+		if err != nil || len(jobs) == 0 {
+			return err
 		}
-		var w workItem
-		ok, e := load(c, r, workEvents+strconv.FormatUint(seq, 10), &w)
-		if e != nil || !ok {
-			return e
+		w, err := l.decodeJob(jobs[0])
+		if err != nil {
+			return err
 		}
 		ts = w.Event.OccurredAt
 		found = true
@@ -159,81 +189,40 @@ func (l Ledger) endBatch(c context.Context, limit int, b *batch, end EndSession)
 	})
 }
 
-// drainWork limits the scan to the original tail. A failed or deferred
-// item may move to the tail, but cannot be visited twice in the same pass.
+// Claim just before delivery, so a slow callback cannot consume the
+// lease budget of other items in its batch. The initial size bounds work.
 func (l Ledger) drainWork(c context.Context, prefix string, limit int, b *batch, run func(context.Context, workItem) error) (int, error) {
 	if limit < 1 || limit > 1000 {
 		return 0, ErrDenied
 	}
-	var end uint64
-	for i := 0; i < limit; i++ {
+	var budget int
+	if err := l.Store.View(c, func(r Reader) error {
+		n, e := r.QueueSize(c, prefix)
+		budget = int(min(n, uint64(limit)))
+		return e
+	}); err != nil {
+		return 0, err
+	}
+	for i := 0; i < budget; i++ {
 		if err := context.Cause(c); err != nil {
 			return b.delivered, err
 		}
-		owner := rand.Text()
 		var w workItem
-		var head, tail uint64
-		var moved bool
+		var jobs []Job
 		err := l.Store.Update(c, func(t Tx) error {
-			w, moved = workItem{}, false
+			jobs = nil
 			var err error
-			head, tail, err = bounds(c, t, prefix)
-			if err != nil || head == tail || i > 0 && head >= end {
+			jobs, err = t.Claim(c, Claim{Queue: prefix, Now: l.now(), Lease: 30 * time.Second, Limit: 1, Ordered: prefix == workEvents && b.policy == nil})
+			if err != nil || len(jobs) == 0 {
 				return err
 			}
-			key := prefix + strconv.FormatUint(head, 10)
-			ok, err := load(c, t, key, &w)
-			if err != nil {
-				return err
-			}
-			if !ok {
-				return errors.New("authxly: queue gap")
-			}
-			if prefix == workEvents {
-				if w.Event.ID == "" || w.Event.Kind == "" {
-					return ErrInvalid
-				}
-				if w.Event.Issuer == "" {
-					w.Event.Issuer = l.Issuer
-				}
-				if l.Issuer != "" && w.Event.Issuer != l.Issuer {
-					return ErrConflict
-				}
-			} else if prefix == workNotifications {
-				if w.LogoutJob == nil || w.EventID == "" {
-					return ErrInvalid
-				}
-			} else if w.Ref == "" {
-				return ErrInvalid
-			}
-			now := l.now()
-			if now.Before(w.Until) {
-				return nil
-			}
-			if now.Before(w.RetryAt) {
-				if prefix == workEvents && b.policy == nil || head+1 == tail {
-					return nil
-				}
-				if err := pushWork(c, t, prefix, w); err != nil {
-					return err
-				}
-				moved = true
-				return advance(c, t, prefix, head)
-			}
-			w.Owner = owner
-			w.Until = now.Add(30 * time.Second)
-			return put(c, t, key, w)
+			w, err = l.decodeJob(jobs[0])
+			return err
 		})
 		if err != nil {
 			return b.delivered, err
 		}
-		if i == 0 {
-			end = tail
-		}
-		if moved {
-			continue
-		}
-		if w.Owner != owner {
+		if len(jobs) == 0 {
 			break
 		}
 		ctx, cancel := context.WithTimeout(c, 25*time.Second)
@@ -243,7 +232,7 @@ func (l Ledger) drainWork(c context.Context, prefix string, limit int, b *batch,
 		if skipped {
 			failure = nil
 		}
-		dead, err := l.ackWork(c, prefix, head, owner, b.policy, failure, skipped)
+		dead, err := l.ackWork(c, jobs[0], w, b.policy, failure, skipped)
 		if err != nil {
 			return b.delivered, errors.Join(failure, err)
 		}
@@ -269,18 +258,17 @@ func (l Ledger) drainWork(c context.Context, prefix string, limit int, b *batch,
 
 // ackWork confirms ownership, updates retry state and appends any
 // notification event atomically. Only outbox delivery has a dead-letter limit.
-func (l Ledger) ackWork(ctx context.Context, prefix string, head uint64, owner string, policy *RetryPolicy, failure error, skipped bool) (bool, error) {
+func (l Ledger) ackWork(ctx context.Context, job Job, original workItem, policy *RetryPolicy, failure error, skipped bool) (bool, error) {
+	prefix := job.Queue
 	dead := false
 	err := l.Store.Update(ctx, func(t Tx) error {
 		dead = false
-		key := prefix + strconv.FormatUint(head, 10)
-		var item workItem
-		ok, err := load(ctx, t, key, &item)
-		if err != nil {
-			return err
+		item := original
+		if failure != nil && prefix == workEvents && policy == nil {
+			return t.Release(ctx, job, l.now())
 		}
-		if !ok || item.Owner != owner {
-			return ErrConflict
+		if err := t.Ack(ctx, job, l.now()); err != nil {
+			return err
 		}
 		if prefix == workNotifications && !skipped {
 			if item.LogoutJob == nil {
@@ -295,10 +283,6 @@ func (l Ledger) ackWork(ctx context.Context, prefix string, head uint64, owner s
 			}
 		}
 		if failure != nil {
-			item.Owner, item.Until = "", time.Time{}
-			if prefix == workEvents && policy == nil {
-				return put(ctx, t, key, item)
-			}
 			dst := prefix
 			if policy != nil {
 				item.Attempts++
@@ -315,7 +299,7 @@ func (l Ledger) ackWork(ctx context.Context, prefix string, head uint64, owner s
 				return err
 			}
 		}
-		return advance(ctx, t, prefix, head)
+		return nil
 	})
 	return dead, err
 }

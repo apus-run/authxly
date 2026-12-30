@@ -34,6 +34,7 @@ func TestClientDirectoryContract(t *testing.T) {
 }
 
 type readerContract interface {
+	ax.QueueReader
 	Grant(context.Context, ax.GrantID) (ax.Grant, error)
 	GrantByFamily(context.Context, ax.FamilyID) (ax.Grant, error)
 	Token(context.Context, ax.Digest) (ax.Token, error)
@@ -42,6 +43,7 @@ type readerContract interface {
 	State() ax.StateReader
 }
 type txContract interface {
+	ax.QueueTx
 	readerContract
 	CreateGrant(context.Context, ax.Grant) error
 	ActivateGrant(context.Context, ax.Activation) error

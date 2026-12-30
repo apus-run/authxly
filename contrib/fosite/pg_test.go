@@ -52,7 +52,7 @@ create or replace view ax_token as
 create or replace view ax_event as
  select coalesce(t.k,evt->>'Reference') k,
         case evt->>'Kind' when 'grant.approved' then 'approved' when 'code.exchanged' then 'issued' when 'code.reused' then 'reuse' end kind
- from (select convert_from(v,'UTF8')::jsonb->'Event' evt from authxly_kv where k ~ '^work/event/[0-9]+$') a
+ from (select convert_from(v,'UTF8')::jsonb->'Event' evt from authxly_kv_jobs where q='events' and ns='') a
  left join ax_token t on evt->>'Kind'='code.exchanged' and t.hash=evt->>'Reference'
  where evt->>'Kind' in ('grant.approved','code.exchanged','code.reused');
 create or replace view ax_fence as select substr(k,3) ref,true blocked from authxly_kv where k like 'f/%';
@@ -63,7 +63,7 @@ begin
 end $$;
 create or replace trigger inject_code after update on authxly_kv for each row when(new.k like 'token/%' and convert_from(new.v,'UTF8')::jsonb->>'Kind'='1') execute function ax_fault('code');
 create or replace trigger inject_token after insert on authxly_kv for each row when(new.k like 'token/%' and convert_from(new.v,'UTF8')::jsonb->>'Kind'='2') execute function ax_fault('token');
-create or replace trigger inject_event after insert on authxly_kv for each row when(new.k ~ '^work/event/[0-9]+$') execute function ax_fault('event');
+create or replace trigger inject_event after insert on authxly_kv_jobs for each row when(new.q='events') execute function ax_fault('event');
 drop trigger if exists inject_commit on authxly_kv;
 create constraint trigger inject_commit after insert on authxly_kv deferrable initially deferred for each row execute function ax_fault('commit');
 `)

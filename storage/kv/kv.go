@@ -10,17 +10,45 @@ import (
 	"github.com/apus-run/authxly/internal/check"
 )
 
-type Reader = ax.StateReader
+// Filter is the backend's ordered queue selection. A nonempty ID means
+// exact lookup. ReadyAt filters scheduled jobs and outstanding leases.
+// Lock requests a claim inside Update. Only unordered claims may skip locks.
+type Filter struct {
+	ax.QueueQuery
+	ID               string
+	ReadyAt          time.Time
+	Lock, SkipLocked bool
+}
+
+// Reader returns detached records and ordered native queue entries.
+type Reader interface {
+	ax.StateReader
+	Select(context.Context, Filter) ([]ax.Job, error)
+	Count(context.Context, string) (uint64, error)
+}
+
+// Tx provides read-your-writes across records, deadlines and jobs. Set
+// preserves an existing deadline, Expire replaces it, Delete clears it.
+// Due returns at most limit due keys and protects them through commit.
+// Push assigns the next queue position. Lease and Remove operate on a
+// selection locked or validated by this same transaction.
 type Tx interface {
 	Reader
 	Set(context.Context, string, []byte) error
 	Delete(context.Context, string) error
+	Expire(context.Context, string, time.Time) error
+	Due(context.Context, time.Time, int) ([]string, error)
+	Push(context.Context, ax.Job) error
+	Lease(ctx context.Context, queue, id, token string, until time.Time) error
+	Remove(ctx context.Context, queue, id string) error
 }
 
-// Backend is the small persistence port for implementing an authxly.Store over atomic KV.
+// Backend handles one isolated namespace per callback. View runs once.
+// Update is serializable and may replay only proven storage rollbacks.
+// Implementations must honor the same failure rules as authxly.Store.
 type Backend interface {
-	View(context.Context, func(Reader) error) error
-	Update(context.Context, func(Tx) error) error
+	View(ctx context.Context, namespace string, fn func(Reader) error) error
+	Update(ctx context.Context, namespace string, fn func(Tx) error) error
 }
 
 type Store struct{ backend Backend }
@@ -29,21 +57,21 @@ func New(b Backend) *Store {
 	if check.Nil(b) {
 		panic("authxly: missing backend")
 	}
-	return &Store{b}
+	return &Store{backend: b}
 }
 
 func (s *Store) View(ctx context.Context, fn func(ax.Reader) error) error {
 	if fn == nil || ctx == nil {
 		return ax.ErrInvalid
 	}
-	return s.backend.View(ctx, func(r Reader) error { return fn(records{r}) })
+	return s.backend.View(ctx, "", func(r Reader) error { return fn(records{r}) })
 }
 
 func (s *Store) Update(ctx context.Context, fn func(ax.Tx) error) error {
 	if fn == nil || ctx == nil {
 		return ax.ErrInvalid
 	}
-	return s.backend.Update(ctx, func(t Tx) error {
+	return s.backend.Update(ctx, "", func(t Tx) error {
 		m := &mutation{records: records{t}, tx: t, ctx: ctx}
 		defer func() { m.grant, m.token, m.ctx = nil, nil, nil }()
 		return fn(m)
@@ -112,20 +140,14 @@ func (a auxiliary) Delete(c context.Context, k string) error {
 	if reserved(k) {
 		return ax.ErrInvalid
 	}
-	if err := a.m.tx.Delete(c, deadlineKey(k)); err != nil {
-		return err
-	}
 	return a.m.tx.Delete(c, k)
 }
 
 func (a auxiliary) Expire(c context.Context, k string, at time.Time) error {
-	if reserved(k) || k == "" || at.IsZero() {
+	if reserved(k) || k == "" || !validTime(at) {
 		return ax.ErrInvalid
 	}
-	if err := put(c, a.m.tx, deadlineKey(k), at); err != nil {
-		return err
-	}
-	return schedule(c, a.m.tx, k, at)
+	return a.m.tx.Expire(c, k, at)
 }
 
 // Source is a KV-backed domain store. Only KV stores support these decorators.

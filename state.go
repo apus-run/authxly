@@ -18,7 +18,7 @@ type StateTx interface {
 	StateReader
 	Set(context.Context, string, []byte) error
 	Delete(context.Context, string) error
-	// Expire schedules a key independently of its bytes. Set preserves the deadline,
+	// Expire schedules an existing key independently of its bytes. Missing keys are ignored. Set preserves the deadline,
 	// another Expire replaces it, and Delete clears it.
 	Expire(context.Context, string, time.Time) error
 }

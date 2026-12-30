@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -116,9 +115,6 @@ func recordSessionParticipant(c context.Context, t Tx, g Grant, until time.Time)
 	changed := false
 	if until.After(sp.Expires) {
 		sp.Expires = until
-		if err := enqueue(c, t, "sp", ref, until); err != nil {
-			return err
-		}
 		changed = true
 	}
 	if subject != "" && sp.Subject == "" {
@@ -132,7 +128,10 @@ func recordSessionParticipant(c context.Context, t Tx, g Grant, until time.Time)
 	if !changed {
 		return nil
 	}
-	return put(c, t, "sp/"+ref, sp)
+	if err := put(c, t, "sp/"+ref, sp); err != nil {
+		return err
+	}
+	return enqueue(c, t, "sp", ref, sp.Expires)
 }
 
 func (l Ledger) enqueueSessionLogoutJobs(c context.Context, t Tx, ref, subject string) error {
@@ -147,10 +146,6 @@ func (l Ledger) enqueueSessionLogoutJobs(c context.Context, t Tx, ref, subject s
 	if subject == "" {
 		subject = sp.Subject
 	}
-	var tail uint64
-	if _, e := load(c, t, workNotifications+"tail", &tail); e != nil {
-		return e
-	}
 	for _, clientID := range sp.Clients {
 		job := LogoutJob{
 			EventID:    rand.Text(),
@@ -159,13 +154,9 @@ func (l Ledger) enqueueSessionLogoutJobs(c context.Context, t Tx, ref, subject s
 			Subject:    subject,
 			SID:        SessionID(l.Issuer, clientID, ref),
 		}
-		if e := put(c, t, workNotifications+strconv.FormatUint(tail, 10), job); e != nil {
-			return e
+		if err := pushWork(c, t, workNotifications, workItem{LogoutJob: &job}); err != nil {
+			return err
 		}
-		tail++
-	}
-	if e := put(c, t, workNotifications+"tail", tail); e != nil {
-		return e
 	}
 	return t.StateTx().Delete(c, "sp/"+ref)
 }
@@ -174,9 +165,9 @@ func (l Ledger) enqueueSessionLogoutJobs(c context.Context, t Tx, ref, subject s
 func (l Ledger) PendingLogoutJobs(c context.Context) (int, error) {
 	var pending int
 	err := l.Store.View(c, func(r Reader) error {
-		head, tail, err := bounds(c, r, workNotifications)
+		n, err := r.QueueSize(c, workNotifications)
 		if err == nil {
-			pending = int(tail - head)
+			pending = int(n)
 		}
 		return err
 	})

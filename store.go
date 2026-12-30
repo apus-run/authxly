@@ -8,6 +8,7 @@ import (
 // Reader is a consistent snapshot. Missing records return ErrNotFound.
 // Results are detached from the store. Do not retain a reader after its callback.
 type Reader interface {
+	QueueReader
 	Grant(context.Context, GrantID) (Grant, error)
 	GrantByFamily(context.Context, FamilyID) (Grant, error)
 	Token(context.Context, Digest) (Token, error)
@@ -20,6 +21,7 @@ type Reader interface {
 // Tx reads its own writes. Creation never overwrites a record. Consumption,
 // activation and revocation are one-way transitions.
 type Tx interface {
+	QueueTx
 	Reader
 	CreateGrant(context.Context, Grant) error
 	ActivateGrant(context.Context, Activation) error

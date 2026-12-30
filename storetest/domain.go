@@ -99,6 +99,9 @@ func expiry(t *testing.T, s ax.Store) {
 	at := time.Unix(12345, 0).UTC()
 	if err := s.Update(ctx, func(tx ax.Tx) error {
 		state := tx.StateTx()
+		if err := state.Expire(ctx, "too-far", time.Date(2300, 1, 1, 0, 0, 0, 0, time.UTC)); !errors.Is(err, ax.ErrInvalid) {
+			return errors.New("out-of-range deadline can wrap")
+		}
 		for _, k := range []string{"later", "rescheduled", "now"} {
 			if err := state.Set(ctx, k, []byte("opaque bytes")); err != nil {
 				return err

@@ -3,11 +3,10 @@ package authxly
 import (
 	"context"
 	"log/slog"
-	"strconv"
 	"time"
 )
 
-const workDead = "work/dead/"
+const workDead = "dead"
 const recordingKey = "settings/event-recording"
 
 // SetEventRecording controls new outbox entries for this entire store
@@ -70,30 +69,17 @@ type DeadLetter struct {
 	FailedAt time.Time
 }
 
-func bounds(ctx context.Context, r Reader, prefix string) (head, tail uint64, err error) {
-	if _, err = load(ctx, r, prefix+"head", &head); err != nil {
-		return
-	}
-	if _, err = load(ctx, r, prefix+"tail", &tail); err == nil && tail < head {
-		err = ErrInvalid
-	}
-	return
-}
-
 // Outbox reads both queue sizes from one snapshot.
 func (a *Admin) Outbox(ctx context.Context) (OutboxStatus, error) {
 	var out OutboxStatus
 	err := a.ledger.Store.View(ctx, func(r Reader) error {
-		h, t, err := bounds(ctx, r, workEvents)
+		var err error
+		out.Pending, err = r.QueueSize(ctx, workEvents)
 		if err != nil {
 			return err
 		}
-		dh, dt, err := bounds(ctx, r, workDead)
-		if err != nil {
-			return err
-		}
-		out = OutboxStatus{Pending: t - h, Dead: dt - dh}
-		return nil
+		out.Dead, err = r.QueueSize(ctx, workDead)
+		return err
 	})
 	if err != nil {
 		return OutboxStatus{}, err
@@ -101,33 +87,18 @@ func (a *Admin) Outbox(ctx context.Context) (OutboxStatus, error) {
 	return out, nil
 }
 
-func (l Ledger) dead(ctx context.Context, r Reader) (workItem, uint64, error) {
-	h, t, err := bounds(ctx, r, workDead)
-	if err != nil {
-		return workItem{}, 0, err
-	}
-	if h == t {
-		return workItem{}, 0, ErrNotFound
-	}
-	var item workItem
-	ok, err := load(ctx, r, workDead+strconv.FormatUint(h, 10), &item)
-	if err != nil {
-		return workItem{}, 0, err
-	}
-	if !ok || item.Event.ID == "" || item.Event.Kind == "" {
-		return workItem{}, 0, ErrInvalid
-	}
-	if item.Event.Issuer != l.Issuer {
-		return workItem{}, 0, ErrConflict
-	}
-	return item, h, nil
-}
-
 // DeadLetter returns the first quarantined event or ErrNotFound.
 func (a *Admin) DeadLetter(ctx context.Context) (DeadLetter, error) {
 	var d DeadLetter
 	err := a.ledger.Store.View(ctx, func(r Reader) error {
-		i, _, err := a.ledger.dead(ctx, r)
+		jobs, err := r.Jobs(ctx, QueueQuery{Queue: workDead, Limit: 1})
+		if err != nil {
+			return err
+		}
+		if len(jobs) == 0 {
+			return ErrNotFound
+		}
+		i, err := a.ledger.decodeJob(jobs[0])
 		if err != nil {
 			return err
 		}
@@ -165,7 +136,14 @@ func (a *Admin) removeDead(ctx context.Context, id string, requeue bool) error {
 		return ErrInvalid
 	}
 	return a.ledger.Store.Update(ctx, func(t Tx) error {
-		item, h, err := a.ledger.dead(ctx, t)
+		jobs, err := t.Claim(ctx, Claim{Queue: workDead, Limit: 1, Ordered: true, Now: a.ledger.now(), Lease: 30 * time.Second})
+		if err != nil {
+			return err
+		}
+		if len(jobs) == 0 {
+			return ErrNotFound
+		}
+		item, err := a.ledger.decodeJob(jobs[0])
 		if err != nil {
 			return err
 		}
@@ -177,15 +155,8 @@ func (a *Admin) removeDead(ctx context.Context, id string, requeue bool) error {
 				return err
 			}
 		}
-		return advance(ctx, t, workDead, h)
+		return t.Ack(ctx, jobs[0], a.ledger.now())
 	})
-}
-
-func advance(ctx context.Context, t Tx, prefix string, head uint64) error {
-	if err := t.StateTx().Delete(ctx, prefix+strconv.FormatUint(head, 10)); err != nil {
-		return err
-	}
-	return put(ctx, t, prefix+"head", head+1)
 }
 
 type batch struct {

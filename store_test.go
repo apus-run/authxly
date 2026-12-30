@@ -185,3 +185,36 @@ func TestKVRejectsLossyGrantData(t *testing.T) {
 		t.Fatalf("lossy reason accepted: %v", err)
 	}
 }
+
+func TestQueueDecorationIsolation(t *testing.T) {
+	ctx := t.Context()
+	raw := memory.New()
+	sealed, err := kv.Protect(raw, make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := kv.Namespace(sealed, "a")
+	if err := a.Update(ctx, func(tx ax.Tx) error { return tx.Enqueue(ctx, "mail", time.Time{}, []byte("private body")) }); err != nil {
+		t.Fatal(err)
+	}
+	read := func(s ax.Store) []ax.Job {
+		var page []ax.Job
+		if err := s.View(ctx, func(r ax.Reader) error {
+			var err error
+			page, err = r.Jobs(ctx, ax.QueueQuery{Queue: "mail", Limit: 1})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return page
+	}
+	if page := read(kv.Namespace(raw, "a")); len(page) != 1 || bytes.Contains(page[0].Item, []byte("private body")) {
+		t.Fatal("plaintext visible")
+	}
+	if len(read(kv.Namespace(sealed, "b"))) != 0 {
+		t.Fatal("queue crossed partitions")
+	}
+	if page := read(a); len(page) != 1 || string(page[0].Item) != "private body" {
+		t.Fatal("queue decode failed")
+	}
+}

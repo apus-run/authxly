@@ -51,11 +51,18 @@ func TestRetentionInventory(t *testing.T) {
 		_, err := l.Cleanup(ctx, 2)
 		check(err)
 	}
-	for key := range s.snapshot(ctx).data {
-		switch key {
-		case "client/web", "f/leave", "expiry/size", "work/event/head", "work/event/tail", "work/end/head", "work/end/tail", "bcl/head", "bcl/tail":
-		default:
-			t.Errorf("unexpected retained record %q", key)
+	for name, q := range s.partition("").Load().queues {
+		if len(q.jobs) != 0 {
+			t.Errorf("unconsumed jobs in %s", name)
+		}
+	}
+	for _, part := range s.partition("").Load().data {
+		for key := range part {
+			switch key {
+			case "client/web", "f/leave":
+			default:
+				t.Errorf("unexpected retained record %q", key)
+			}
 		}
 	}
 }

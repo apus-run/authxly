@@ -17,6 +17,12 @@ import (
 // must return an empty, isolated store for a single subtest.
 func Run(t *testing.T, fresh func() ax.Store) {
 	t.Helper()
+	t.Run("absent", func(t *testing.T) { absent(t, fresh()) })
+	t.Run("queue-overlay", func(t *testing.T) { queueOverlay(t, fresh()) })
+	t.Run("queue", func(t *testing.T) { queue(t, fresh()) })
+	t.Run("concurrent-claims", func(t *testing.T) { concurrentClaims(t, fresh()) })
+	t.Run("independent", func(t *testing.T) { independent(t, fresh()) })
+	t.Run("skew", func(t *testing.T) { skew(t, fresh()) })
 	t.Run("expiry", func(t *testing.T) { expiry(t, fresh()) })
 	t.Run("domain", func(t *testing.T) { domain(t, fresh()) })
 	t.Run("lifecycle", func(t *testing.T) { lifecycle(t, fresh()) })

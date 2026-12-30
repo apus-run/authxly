@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"strconv"
+	"time"
 
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/internal/check"
@@ -16,48 +17,22 @@ import (
 // Namespace applies identical length-delimited prefixes inside and outside Tx.
 // Use a stable issuer/tenant identifier. It is not a database ACL.
 func Namespace(store Source, id string) *Store {
-	return New(scoped{store.kvBackend(), strconv.Itoa(len(id)) + ":" + id + ":"})
+	b := store.kvBackend()
+	return New(scoped{b, strconv.Itoa(len(id)) + ":" + id + ":"})
 }
 
 type scoped struct {
 	Backend
-	p string
+	prefix string
 }
 
-func (s scoped) View(c context.Context, fn func(Reader) error) error {
-	if fn == nil {
-		return ax.ErrInvalid
-	}
-	return s.Backend.View(c, func(r Reader) error {
-		return fn(scopedReader{r, s.p})
-	})
+func (s scoped) View(ctx context.Context, ns string, fn func(Reader) error) error {
+	return s.Backend.View(ctx, s.prefix+ns, fn)
 }
 
-func (s scoped) Update(c context.Context, fn func(Tx) error) error {
-	if fn == nil {
-		return ax.ErrInvalid
-	}
-	return s.Backend.Update(c, func(t Tx) error {
-		return fn(scopedTx{scopedReader{t, s.p}, t})
-	})
+func (s scoped) Update(ctx context.Context, ns string, fn func(Tx) error) error {
+	return s.Backend.Update(ctx, s.prefix+ns, fn)
 }
-
-type scopedReader struct {
-	Reader
-	p string
-}
-
-func (r scopedReader) Get(c context.Context, k string) ([]byte, error) {
-	return r.Reader.Get(c, r.p+k)
-}
-
-type scopedTx struct {
-	scopedReader
-	tx Tx
-}
-
-func (s scopedTx) Set(c context.Context, k string, v []byte) error { return s.tx.Set(c, s.p+k, v) }
-func (s scopedTx) Delete(c context.Context, k string) error        { return s.tx.Delete(c, s.p+k) }
 
 // Protect wraps store with AES-256-GCM authenticated encryption at rest.
 // Each record key is bound as AAD so ciphertext cannot be transplanted across keys.
@@ -105,27 +80,48 @@ func (p protectedStore) open(key string, raw []byte) ([]byte, error) {
 	return p.aead.Open(nil, nonce, ciphertext, []byte(key))
 }
 
-func (p protectedStore) View(c context.Context, fn func(Reader) error) error {
+func (p protectedStore) View(c context.Context, ns string, fn func(Reader) error) error {
 	if fn == nil {
 		return ax.ErrInvalid
 	}
-	return p.store.View(c, func(r Reader) error {
-		return fn(protectedReader{r, p})
+	return p.store.View(c, ns, func(r Reader) error {
+		return fn(protectedReader{r, p, ns})
 	})
 }
 
-func (p protectedStore) Update(c context.Context, fn func(Tx) error) error {
+func (p protectedStore) Update(c context.Context, ns string, fn func(Tx) error) error {
 	if fn == nil {
 		return ax.ErrInvalid
 	}
-	return p.store.Update(c, func(t Tx) error {
-		return fn(protectedTx{protectedReader{t, p}, t})
+	return p.store.Update(c, ns, func(t Tx) error {
+		return fn(protectedTx{protectedReader{t, p, ns}, t})
 	})
+}
+
+func (r protectedReader) Select(c context.Context, f Filter) ([]ax.Job, error) {
+	jobs, err := r.Reader.Select(c, f)
+	if err != nil {
+		return nil, err
+	}
+	for i, j := range jobs {
+		jobs[i].Item, err = r.parent.open(queueAAD(r.ns, j), j.Item)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return jobs, nil
+}
+
+func recordAAD(ns, k string) string { return "record/" + strconv.Itoa(len(ns)) + ":" + ns + k }
+
+func queueAAD(ns string, j ax.Job) string {
+	return "job/" + strconv.Itoa(len(ns)) + ":" + ns + strconv.Itoa(len(j.Queue)) + ":" + j.Queue + "/" + j.ID
 }
 
 type protectedReader struct {
 	Reader
 	parent protectedStore
+	ns     string
 }
 
 func (r protectedReader) Get(c context.Context, k string) ([]byte, error) {
@@ -133,7 +129,7 @@ func (r protectedReader) Get(c context.Context, k string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return r.parent.open(k, raw)
+	return r.parent.open(recordAAD(r.ns, k), raw)
 }
 
 type protectedTx struct {
@@ -142,7 +138,7 @@ type protectedTx struct {
 }
 
 func (t protectedTx) Set(c context.Context, k string, v []byte) error {
-	sealed, err := t.parent.seal(k, v)
+	sealed, err := t.parent.seal(recordAAD(t.ns, k), v)
 	if err != nil {
 		return err
 	}
@@ -150,3 +146,26 @@ func (t protectedTx) Set(c context.Context, k string, v []byte) error {
 }
 
 func (t protectedTx) Delete(c context.Context, k string) error { return t.tx.Delete(c, k) }
+
+func (t protectedTx) Push(c context.Context, j ax.Job) error {
+	sealed, err := t.parent.seal(queueAAD(t.ns, j), j.Item)
+	if err != nil {
+		return err
+	}
+	j.Item = sealed
+	return t.tx.Push(c, j)
+}
+
+func (t protectedTx) Expire(ctx context.Context, k string, at time.Time) error {
+	return t.tx.Expire(ctx, k, at)
+}
+
+func (t protectedTx) Due(ctx context.Context, at time.Time, n int) ([]string, error) {
+	return t.tx.Due(ctx, at, n)
+}
+
+func (t protectedTx) Lease(ctx context.Context, q, id, token string, until time.Time) error {
+	return t.tx.Lease(ctx, q, id, token, until)
+}
+
+func (t protectedTx) Remove(ctx context.Context, q, id string) error { return t.tx.Remove(ctx, q, id) }

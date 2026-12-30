@@ -1,87 +1,92 @@
-// Package memory provides a process-local transactional store for tests and examples.
+// Package memory provides a process-local optimistic store for tests and examples.
 package memory
 
 import (
 	"bytes"
 	"context"
+	"hash/maphash"
 	"maps"
+	"slices"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/storage/kv"
 )
 
-// Writers clone the last immutable snapshot. Readers only hold the mutex
-// long enough to take a reference to it.
+// Each partition publishes immutable snapshots. No lock spans a callback.
+// Record pointers double as versions, including nil for absent keys.
 type Store struct {
 	*kv.Store
-	gate chan struct{}
-	mu   sync.Mutex
-	data map[string][]byte
+	partitions sync.Map
+}
+
+type row struct {
+	data     []byte
+	deadline time.Time
+}
+
+type queue struct {
+	next uint64
+	jobs []*ax.Job
+}
+
+type snapshot struct {
+	data   [64]map[string]*row
+	queues map[string]*queue
+}
+
+var seed = maphash.MakeSeed()
+
+func shard(k string) uint64           { return maphash.String(seed, k) % 64 }
+func (s *snapshot) get(k string) *row { return s.data[shard(k)][k] }
+
+// Copy only shards touched by this transaction. Published rows stay immutable.
+func (s *snapshot) apply(writes map[string]*row) {
+	var copied [64]bool
+	for k, v := range writes {
+		i := shard(k)
+		if !copied[i] {
+			if s.data[i] == nil {
+				s.data[i] = make(map[string]*row)
+			} else {
+				s.data[i] = maps.Clone(s.data[i])
+			}
+			copied[i] = true
+		}
+		if v == nil {
+			delete(s.data[i], k)
+		} else {
+			s.data[i][k] = v
+		}
+	}
 }
 
 func New() *Store {
-	s := &Store{gate: make(chan struct{}, 1), data: make(map[string][]byte)}
+	s := new(Store)
 	s.Store = kv.New(driver{s})
 	return s
 }
 
-func (s *Store) snapshot(ctx context.Context) reader {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return reader{ctx, s.data}
+func (s *Store) partition(ns string) *atomic.Pointer[snapshot] {
+	if p, ok := s.partitions.Load(ns); ok {
+		return p.(*atomic.Pointer[snapshot])
+	}
+	p := new(atomic.Pointer[snapshot])
+	p.Store(&snapshot{queues: map[string]*queue{}})
+	actual, _ := s.partitions.LoadOrStore(ns, p)
+	return actual.(*atomic.Pointer[snapshot])
 }
 
-func (s *Store) view(ctx context.Context, fn func(kv.Reader) error) error {
-	if ctx == nil || fn == nil {
-		return ax.ErrInvalid
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	r := s.snapshot(ctx)
-	defer func() { r.data = nil }()
-	if err := fn(&r); err != nil {
-		return err
-	}
-	return ctx.Err()
-}
-
-func (s *Store) update(ctx context.Context, fn func(kv.Tx) error) error {
-	if ctx == nil || fn == nil {
-		return ax.ErrInvalid
-	}
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case s.gate <- struct{}{}:
-	}
-	defer func() { <-s.gate }()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	t := tx{s.snapshot(ctx)}
-	t.data = maps.Clone(t.data)
-	defer func() { t.data = nil }()
-	if err := fn(&t); err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	s.mu.Lock()
-	s.data = t.data
-	s.mu.Unlock()
-	return nil
-}
-
+type driver struct{ s *Store }
 type reader struct {
 	ctx  context.Context
-	data map[string][]byte
+	base *snapshot
 }
 
 func (r *reader) check(ctx context.Context) error {
-	if ctx == nil || r.data == nil {
+	if r.base == nil || ctx == nil {
 		return ax.ErrInvalid
 	}
 	if err := r.ctx.Err(); err != nil {
@@ -90,41 +95,281 @@ func (r *reader) check(ctx context.Context) error {
 	return ctx.Err()
 }
 
-func (r *reader) Get(ctx context.Context, k string) ([]byte, error) {
-	if err := r.check(ctx); err != nil {
+func (d driver) View(ctx context.Context, ns string, fn func(kv.Reader) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	r := reader{ctx, d.s.partition(ns).Load()}
+	defer func() { r.base = nil }()
+	if err := fn(&r); err != nil {
+		return err
+	}
+	return ctx.Err()
+}
+
+func (r *reader) Get(c context.Context, k string) ([]byte, error) {
+	if err := r.check(c); err != nil {
 		return nil, err
 	}
-	v, ok := r.data[k]
-	if !ok {
+	v := r.base.get(k)
+	if v == nil {
 		return nil, ax.ErrNotFound
 	}
-	return bytes.Clone(v), nil
+	return bytes.Clone(v.data), nil
 }
 
-type tx struct{ reader }
+func (r *reader) Count(c context.Context, q string) (uint64, error) {
+	if err := r.check(c); err != nil {
+		return 0, err
+	}
+	return size(r.base.queues[q]), nil
+}
 
-func (t *tx) Set(ctx context.Context, k string, v []byte) error {
-	if err := t.check(ctx); err != nil {
+func size(q *queue) uint64 {
+	if q == nil {
+		return 0
+	}
+	return uint64(len(q.jobs))
+}
+
+func (r *reader) Select(c context.Context, f kv.Filter) ([]ax.Job, error) {
+	if err := r.check(c); err != nil {
+		return nil, err
+	}
+	return selectJobs(r.base.queues[f.Queue], f), nil
+}
+
+func selectJobs(q *queue, f kv.Filter) []ax.Job {
+	if q == nil {
+		return nil
+	}
+	var out []ax.Job
+	for _, ptr := range q.jobs {
+		j := *ptr
+		if j.Position <= f.After || f.ID != "" && f.ID != j.ID {
+			continue
+		}
+		if !f.ReadyAt.IsZero() && (f.ReadyAt.Before(j.NotBefore) || f.ReadyAt.Before(j.Until)) {
+			continue
+		}
+		j.Item = bytes.Clone(j.Item)
+		out = append(out, j)
+		if len(out) == f.Limit {
+			break
+		}
+	}
+	return out
+}
+
+type tx struct {
+	reader
+	reads   map[string]bool
+	writes  map[string]*row
+	queues  map[string]*queue
+	scanned bool
+	pending map[string][]ax.Job
+}
+
+func (d driver) Update(ctx context.Context, ns string, fn func(kv.Tx) error) error {
+	p := d.s.partition(ns)
+	return kv.Retry(ctx, func() (bool, error) {
+		t := &tx{reader: reader{ctx, p.Load()}, reads: make(map[string]bool), writes: make(map[string]*row), queues: make(map[string]*queue)}
+		defer func() { t.base = nil }()
+		if err := fn(t); err != nil {
+			return false, err
+		}
+		for {
+			if err := ctx.Err(); err != nil {
+				return false, err
+			}
+			prev := p.Load()
+			if prev != t.base && !t.valid(prev) {
+				return true, nil
+			}
+			if len(t.writes)+len(t.queues)+len(t.pending) == 0 {
+				return false, nil
+			}
+			next := *prev
+			next.apply(t.writes)
+			if len(t.queues)+len(t.pending) > 0 {
+				next.queues = maps.Clone(prev.queues)
+				maps.Copy(next.queues, t.queues)
+				for name, adds := range t.pending {
+					next.queues[name] = appendJobs(prev.queues[name], adds)
+				}
+			}
+			if p.CompareAndSwap(prev, &next) {
+				return false, nil
+			}
+		}
+	})
+}
+
+func (t *tx) valid(now *snapshot) bool {
+	if t.scanned {
+		return false
+	}
+	for k := range t.reads {
+		if now.get(k) != t.base.get(k) {
+			return false
+		}
+	}
+	for q := range t.queues {
+		if now.queues[q] != t.base.queues[q] {
+			return false
+		}
+	}
+	return true
+}
+
+func (t *tx) read(k string) *row {
+	t.reads[k] = true
+	if v, ok := t.writes[k]; ok {
+		return v
+	}
+	return t.base.get(k)
+}
+
+func (t *tx) Get(c context.Context, k string) ([]byte, error) {
+	if err := t.check(c); err != nil {
+		return nil, err
+	}
+	v := t.read(k)
+	if v == nil {
+		return nil, ax.ErrNotFound
+	}
+	return bytes.Clone(v.data), nil
+}
+
+func (t *tx) Set(c context.Context, k string, v []byte) error {
+	if err := t.check(c); err != nil {
 		return err
 	}
-	t.data[k] = bytes.Clone(v)
+	r := &row{data: bytes.Clone(v)}
+	if old := t.read(k); old != nil {
+		r.deadline = old.deadline
+	}
+	t.writes[k] = r
 	return nil
 }
 
-func (t *tx) Delete(ctx context.Context, k string) error {
-	if err := t.check(ctx); err != nil {
+func (t *tx) Delete(c context.Context, k string) error {
+	if err := t.check(c); err != nil {
 		return err
 	}
-	delete(t.data, k)
+	t.read(k)
+	t.writes[k] = nil
 	return nil
 }
 
-type driver struct{ s *Store }
-
-func (d driver) View(ctx context.Context, fn func(kv.Reader) error) error {
-	return d.s.view(ctx, fn)
+func (t *tx) Expire(c context.Context, k string, at time.Time) error {
+	if err := t.check(c); err != nil {
+		return err
+	}
+	if old := t.read(k); old != nil {
+		t.writes[k] = &row{data: old.data, deadline: at}
+	}
+	return nil
 }
 
-func (d driver) Update(ctx context.Context, fn func(kv.Tx) error) error {
-	return d.s.update(ctx, fn)
+func (t *tx) Due(c context.Context, before time.Time, n int) ([]string, error) {
+	if err := t.check(c); err != nil {
+		return nil, err
+	}
+	t.scanned = true
+	var keys []string
+	for _, part := range t.base.data {
+		for k, v := range part {
+			if !v.deadline.IsZero() && !v.deadline.After(before) {
+				keys = append(keys, k)
+			}
+		}
+	}
+	slices.SortFunc(keys, func(a, b string) int { return t.base.get(a).deadline.Compare(t.base.get(b).deadline) })
+	return keys[:min(len(keys), n)], nil
+}
+
+func appendJobs(old *queue, adds []ax.Job) *queue {
+	q := new(queue)
+	if old != nil {
+		q.next = old.next
+		q.jobs = make([]*ax.Job, len(old.jobs), len(old.jobs)+len(adds))
+		copy(q.jobs, old.jobs)
+	}
+	for _, j := range adds {
+		q.push(j)
+	}
+	return q
+}
+
+func (q *queue) push(j ax.Job) { q.next++; j.Position = q.next; q.jobs = append(q.jobs, &j) }
+func (t *tx) queue(name string) *queue {
+	if q, ok := t.queues[name]; ok {
+		return q
+	}
+	q := appendJobs(t.base.queues[name], t.pending[name])
+	delete(t.pending, name)
+	t.queues[name] = q
+	return q
+}
+
+func (t *tx) Count(c context.Context, q string) (uint64, error) {
+	if err := t.check(c); err != nil {
+		return 0, err
+	}
+	return size(t.queue(q)), nil
+}
+
+func (t *tx) Select(c context.Context, f kv.Filter) ([]ax.Job, error) {
+	if err := t.check(c); err != nil {
+		return nil, err
+	}
+	return selectJobs(t.queue(f.Queue), f), nil
+}
+
+func (t *tx) Push(c context.Context, j ax.Job) error {
+	if err := t.check(c); err != nil {
+		return err
+	}
+	// Producers that never inspect a queue can append at publication
+	// without re-running unrelated business logic after another producer.
+	j.Item = bytes.Clone(j.Item)
+	if q := t.queues[j.Queue]; q != nil {
+		q.push(j)
+	} else {
+		if t.pending == nil {
+			t.pending = make(map[string][]ax.Job)
+		}
+		t.pending[j.Queue] = append(t.pending[j.Queue], j)
+	}
+	return nil
+}
+
+func (t *tx) Lease(c context.Context, q, id, token string, until time.Time) error {
+	if err := t.check(c); err != nil {
+		return err
+	}
+	for i := range t.queue(q).jobs {
+		j := *t.queues[q].jobs[i]
+		if j.ID == id {
+			j.Lease, j.Until = token, until
+			t.queues[q].jobs[i] = &j
+			return nil
+		}
+	}
+	return ax.ErrConflict
+}
+
+func (t *tx) Remove(c context.Context, name, id string) error {
+	if err := t.check(c); err != nil {
+		return err
+	}
+	q := t.queue(name)
+	for i, j := range q.jobs {
+		if j.ID == id {
+			q.jobs = slices.Delete(q.jobs, i, i+1)
+			return nil
+		}
+	}
+	return ax.ErrConflict
 }

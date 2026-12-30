@@ -79,9 +79,9 @@ type retryCleanup struct {
 	between func() error
 }
 
-func (b retryCleanup) Update(ctx context.Context, fn func(kv.Tx) error) error {
+func (b retryCleanup) Update(ctx context.Context, ns string, fn func(kv.Tx) error) error {
 	abort := errors.New("discard attempt")
-	err := b.Backend.Update(ctx, func(tx kv.Tx) error {
+	err := b.Backend.Update(ctx, ns, func(tx kv.Tx) error {
 		if err := fn(tx); err != nil {
 			return err
 		}
@@ -93,7 +93,7 @@ func (b retryCleanup) Update(ctx context.Context, fn func(kv.Tx) error) error {
 	if err := b.between(); err != nil {
 		return err
 	}
-	return b.Backend.Update(ctx, fn)
+	return b.Backend.Update(ctx, ns, fn)
 }
 
 func TestCleanupRetryCountsOnlyCommittedRemoval(t *testing.T) {
@@ -121,8 +121,8 @@ type countedBackend struct {
 	reads map[string]int
 }
 
-func (b countedBackend) Update(ctx context.Context, fn func(kv.Tx) error) error {
-	return b.Backend.Update(ctx, func(tx kv.Tx) error { return fn(countedTx{tx, b.reads}) })
+func (b countedBackend) Update(ctx context.Context, ns string, fn func(kv.Tx) error) error {
+	return b.Backend.Update(ctx, ns, func(tx kv.Tx) error { return fn(countedTx{tx, b.reads}) })
 }
 
 type countedTx struct {
@@ -177,7 +177,7 @@ func TestRedemptionReadsEachOwnerOnce(t *testing.T) {
 func TestRecordIdentifierMismatch(t *testing.T) {
 	ctx := t.Context()
 	s := New()
-	if err := (driver{s}).Update(ctx, func(tx kv.Tx) error {
+	if err := (driver{s}).Update(ctx, "", func(tx kv.Tx) error {
 		return tx.Set(ctx, "token/requested", []byte(`{"Digest":"other"}`))
 	}); err != nil {
 		t.Fatal(err)

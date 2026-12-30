@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/storage/memory"
@@ -76,5 +77,52 @@ func TestWorkerFallbackLogger(t *testing.T) {
 	slog.SetDefault(slog.New(panicLogHandler{handler}))
 	if _, err := w.RunOnce(t.Context()); err == nil {
 		t.Fatal("missing store error")
+	}
+}
+
+func TestQueueObservationsCommitOnly(t *testing.T) {
+	var got []ax.Observation
+	o := ax.Observer(func(_ context.Context, v ax.Observation) { got = append(got, v) })
+	s := o.Store(storetest.RetryOnce(memory.New(), nil))
+	ctx := t.Context()
+	if err := s.Update(ctx, func(tx ax.Tx) error { return tx.Enqueue(ctx, "private", time.Time{}, []byte("secret")) }); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Update(ctx, func(tx ax.Tx) error {
+		if _, err := tx.Claim(ctx, ax.Claim{Queue: "private", Limit: 1, Now: time.Now(), Lease: time.Minute}); err != nil {
+			return err
+		}
+		return ax.ErrDenied
+	}); !errors.Is(err, ax.ErrDenied) {
+		t.Fatal(err)
+	}
+	if len(got) != 3 || got[0].Operation != "store.update" || got[0].Attempts != 2 || got[1].Operation != "queue.enqueue" || got[1].Count != 1 || got[2].Outcome != "denied" {
+		t.Fatal(got)
+	}
+}
+
+func TestObservedProtocolQueues(t *testing.T) {
+	ctx := t.Context()
+	var counts []int
+	obs := ax.Observer(func(_ context.Context, o ax.Observation) {
+		if o.Operation == "queue.enqueue" {
+			counts = append(counts, o.Count)
+		}
+	})
+	a, err := ax.NewAdmin("https://op.example", obs.Store(storetest.RetryOnce(memory.New(), nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.RevokeSession(ctx, "first"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetEventRecording(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.RevokeSession(ctx, "second"); err != nil {
+		t.Fatal(err)
+	}
+	if len(counts) != 2 || counts[0] != 2 || counts[1] != 1 {
+		t.Fatalf("want session + event then session only, got %v", counts)
 	}
 }

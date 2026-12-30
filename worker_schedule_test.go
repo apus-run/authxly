@@ -88,8 +88,14 @@ func TestWorkerIndependentQueues(t *testing.T) {
 		stats, err := admin.Outbox(ctx)
 		cancel()
 		cause := <-done
-		if err != nil || cause != context.Canceled || stats.Pending != 0 || !slices.Equal(calls, []time.Duration{0, time.Second, 3 * time.Second, 7 * time.Second}) {
+		// OCC contention can add jitter to each otherwise exact interval.
+		if err != nil || cause != context.Canceled || stats.Pending != 0 || len(calls) != 4 {
 			t.Fatal(err, cause, stats, calls)
+		}
+		for i, expected := range []time.Duration{0, time.Second, 3 * time.Second, 7 * time.Second} {
+			if calls[i] < expected || calls[i] > expected+100*time.Millisecond {
+				t.Fatal(err, cause, stats, calls)
+			}
 		}
 	})
 }

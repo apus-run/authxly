@@ -1,18 +1,20 @@
 package db
 
 import (
-	"context"
 	"crypto/rand"
 	"errors"
+	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
-	"time"
 
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/internal/storebench"
 	"github.com/apus-run/authxly/storage/kv"
 	"github.com/apus-run/authxly/storetest"
 	galadb "github.com/apus-run/gala/components/db"
+	"gorm.io/driver/mysql"
 	"gorm.io/driver/sqlite"
 )
 
@@ -97,25 +99,75 @@ func TestRejectInvalidConfig(t *testing.T) {
 	}
 }
 
-func TestSQLiteUpdateRespectsContextCancel(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "cancel.sqlite") + "?_journal_mode=WAL&_busy_timeout=5000"
-	s, _ := openSQLiteStore(t, path)
-
-	if err := s.Update(t.Context(), func(ax.Tx) error {
-		cctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
-		defer cancel()
-		done := make(chan error, 1)
-		go func() { done <- s.Update(cctx, func(ax.Tx) error { return nil }) }()
-		if err := <-done; !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("waiting for write gate: %v", err)
-		}
-		return nil
-	}); err != nil {
+func TestMySQLContract(t *testing.T) {
+	dsn := os.Getenv("AUTHXLY_MYSQL_DSN")
+	if dsn == "" {
+		t.Skip("set AUTHXLY_MYSQL_DSN to a disposable MySQL database")
+	}
+	p, err := galadb.NewDB(mysql.Open(dsn))
+	if err != nil {
 		t.Fatal(err)
 	}
+	defer p.Close()
+	s := New(p, WithTable("contract_"+strings.ToLower(rand.Text())))
+	if err := s.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	storetest.Run(t, func() ax.Store { return kv.Namespace(s, rand.Text()) })
 }
 
 func BenchmarkStore(b *testing.B) {
 	s, _ := openSQLiteStore(b, filepath.Join(b.TempDir(), "bench.sqlite")+"?_journal_mode=WAL&_busy_timeout=5000")
 	storebench.Run(b, s)
+}
+
+func TestMigrateRejectsLegacyLayout(t *testing.T) {
+	p, err := galadb.NewDB(sqlite.Open(filepath.Join(t.TempDir(), "legacy.db")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	db := p.DB(t.Context())
+	if err := db.Exec("CREATE TABLE authxly_kv(k text primary key,v blob not null)").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("INSERT INTO authxly_kv VALUES ('checkpoint','frozen')").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := New(p).Migrate(t.Context()); err == nil {
+		t.Fatal("legacy layout silently reused")
+	}
+	var checkpoint string
+	if err := db.Raw("SELECT v FROM authxly_kv WHERE k='checkpoint'").Row().Scan(&checkpoint); err != nil || checkpoint != "frozen" {
+		t.Fatal(checkpoint, err)
+	}
+}
+
+func TestSingleKeyContention(t *testing.T) {
+	s, _ := openSQLiteStore(t, filepath.Join(t.TempDir(), "contention.sqlite")+"?_journal_mode=WAL&_busy_timeout=5000")
+	ctx := t.Context()
+	var group sync.WaitGroup
+	for range 4 {
+		group.Go(func() {
+			for range 50 {
+				if err := s.Update(ctx, func(tx ax.Tx) error {
+					b, err := tx.State().Get(ctx, "shared")
+					if errors.Is(err, ax.ErrNotFound) {
+						b = []byte{0}
+					} else if err != nil {
+						return err
+					}
+					b[0]++
+					return tx.StateTx().Set(ctx, "shared", b)
+				}); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		})
+	}
+	group.Wait()
+	if got, err := ax.Get(ctx, s, "shared"); err != nil || len(got) != 1 || got[0] != 200 {
+		t.Fatal(got, err)
+	}
 }

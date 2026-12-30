@@ -18,6 +18,7 @@ type Observation struct {
 	Outcome   string
 	Status    int
 	Count     int
+	Attempts  int // Update callbacks, including the initial attempt.
 	Duration  time.Duration
 }
 
@@ -64,7 +65,7 @@ func logObserver(log *slog.Logger, level slog.Level) Observer {
 		return nil
 	}
 	return func(ctx context.Context, v Observation) {
-		log.LogAttrs(ctx, level, "authxly", slog.String("operation", v.Operation), slog.String("endpoint", string(v.Endpoint)), slog.String("outcome", v.Outcome), slog.Int("status", v.Status), slog.Int("count", v.Count), slog.Duration("duration", v.Duration))
+		log.LogAttrs(ctx, level, "authxly", slog.String("operation", v.Operation), slog.String("endpoint", string(v.Endpoint)), slog.String("outcome", v.Outcome), slog.Int("status", v.Status), slog.Int("count", v.Count), slog.Int("attempts", v.Attempts), slog.Duration("duration", v.Duration))
 	}
 }
 
@@ -80,6 +81,7 @@ func (w *statusWriter) WriteHeader(code int) {
 	}
 	w.ResponseWriter.WriteHeader(code)
 }
+
 func (w *statusWriter) Write(b []byte) (int, error) {
 	if w.status == 0 {
 		w.status = http.StatusOK
@@ -144,16 +146,96 @@ func (o Observer) Store(s Store) Store {
 	}
 	return &observedStore{s, o}
 }
+
 func (s *observedStore) View(ctx context.Context, fn func(Reader) error) error {
 	start := time.Now()
 	err := s.Store.View(ctx, fn)
 	s.observe.record(ctx, Observation{Operation: "store.view", Outcome: outcome(err), Count: 1, Duration: time.Since(start)})
 	return err
 }
+
+type observedTx struct {
+	Tx
+	enqueued, claimed, acked, released int
+}
+
+// Keep the original Tx.AppendEvent dispatch (including custom hooks).
+// The outbox helper marks an actual enqueue only after checking recording.
+type eventEnqueued struct{}
+
+func (t *observedTx) AppendEvent(ctx context.Context, e Event) error {
+	if ctx == nil {
+		return ErrInvalid
+	}
+	recorded, ok := ctx.Value(eventEnqueued{}).(*bool)
+	if !ok {
+		recorded = new(bool)
+		ctx = context.WithValue(ctx, eventEnqueued{}, recorded)
+	}
+	err := t.Tx.AppendEvent(ctx, e)
+	if err == nil && *recorded {
+		t.enqueued++
+	}
+	return err
+}
+
+func (t *observedTx) Enqueue(ctx context.Context, q string, at time.Time, item []byte) error {
+	err := t.Tx.Enqueue(ctx, q, at, item)
+	if err == nil {
+		t.enqueued++
+	}
+	return err
+}
+
+func (t *observedTx) Claim(ctx context.Context, c Claim) ([]Job, error) {
+	jobs, err := t.Tx.Claim(ctx, c)
+	if err == nil {
+		t.claimed += len(jobs)
+	}
+	return jobs, err
+}
+
+func (t *observedTx) Ack(ctx context.Context, j Job, at time.Time) error {
+	err := t.Tx.Ack(ctx, j, at)
+	if err == nil {
+		t.acked++
+	}
+	return err
+}
+
+func (t *observedTx) Release(ctx context.Context, j Job, at time.Time) error {
+	err := t.Tx.Release(ctx, j, at)
+	if err == nil {
+		t.released++
+	}
+	return err
+}
+
 func (s *observedStore) Update(ctx context.Context, fn func(Tx) error) error {
+	if fn == nil {
+		return ErrInvalid
+	}
 	start := time.Now()
-	err := s.Store.Update(ctx, fn)
-	s.observe.record(ctx, Observation{Operation: "store.update", Outcome: outcome(err), Count: 1, Duration: time.Since(start)})
+	var last *observedTx
+	attempts := 0
+	err := s.Store.Update(ctx, func(tx Tx) error {
+		attempts++
+		last = &observedTx{Tx: tx}
+		return fn(last)
+	})
+	s.observe.record(ctx, Observation{Operation: "store.update", Outcome: outcome(err), Count: 1, Attempts: attempts, Duration: time.Since(start)})
+	if err == nil && last != nil {
+		for _, op := range []struct {
+			name string
+			n    int
+		}{
+			{"queue.enqueue", last.enqueued}, {"queue.claim", last.claimed}, {"queue.ack", last.acked}, {"queue.release", last.released},
+		} {
+			if op.n > 0 {
+				s.observe.record(ctx, Observation{Operation: op.name, Outcome: "ok", Count: op.n})
+			}
+		}
+	}
 	return err
 }
 

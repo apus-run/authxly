@@ -3,11 +3,12 @@ package authxly_test
 import (
 	"context"
 	"errors"
-	ax "github.com/apus-run/authxly"
-	"github.com/apus-run/authxly/storage/memory"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/storage/memory"
 )
 
 func TestOutboxIsolation(t *testing.T) {
@@ -105,10 +106,10 @@ func TestDeferredHeadYieldsAndBudgetValidation(t *testing.T) {
 	if err := admin.RevokeSession(ctx, "ready"); err != nil {
 		t.Fatal(err)
 	}
-	if r, err := w.RunOnce(ctx); err != nil || r.Events != 0 || calls != 1 {
+	if r, err := w.RunOnce(ctx); err != nil || r.Events != 1 || calls != 2 {
 		t.Fatal(r, err, calls)
 	}
-	if r, err := w.RunOnce(ctx); err != nil || r.Events != 1 || calls != 2 {
+	if r, err := w.RunOnce(ctx); err != nil || r.Events != 0 || calls != 2 {
 		t.Fatal(r, err, calls)
 	}
 }
