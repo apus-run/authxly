@@ -173,29 +173,16 @@ func (l Ledger) ConfirmLogout(c context.Context, id, ref, browser, proof string,
 		if !ok || st.SessionRef != ref || st.Browser != browser || st.Proof != proof || !l.now().Before(st.At.Add(interactionTTL)) {
 			return ErrDenied
 		}
+		if ended, err := blocked(c, t, ref); err != nil {
+			return err
+		} else if ended {
+			return ErrDenied
+		}
 		if e := t.Delete(c, "lc/"+id); e != nil {
 			return e
 		}
-		if e := put(c, t, "f/"+ref, true); e != nil {
-			return e
-		}
-		if e := put(c, t, "logout/"+ref, true); e != nil {
-			return e
-		}
-		if e := put(c, t, "logout_pending/"+ref, logoutPending{SessionRef: ref, At: at}); e != nil {
-			return e
-		}
-		if e := pushWork(c, t, workLogouts, workItem{Ref: ref}); e != nil {
-			return e
-		}
-		if e := put(c, t, "e/logout/"+ref+"/pending", true); e != nil {
-			return e
-		}
-		if e := l.enqueueSessionLogoutJobs(c, t, ref, st.Subject); e != nil {
-			return e
-		}
-		if e := l.emit(c, t, EventSessionLogoutPending, ref, at); e != nil {
-			return e
+		if err := l.startLogout(c, t, ref, st.Subject, at); err != nil {
+			return err
 		}
 		out = st
 		return nil
@@ -206,6 +193,30 @@ func (l Ledger) ConfirmLogout(c context.Context, id, ref, browser, proof string,
 	return out, nil
 }
 
+// Both administrative and browser logout block the session before calling
+// the host. Only completion can emit session.ended.
+func (l Ledger) startLogout(c context.Context, t Tx, ref, subject string, at time.Time) error {
+	if e := put(c, t, "f/"+ref, true); e != nil {
+		return e
+	}
+	if e := put(c, t, "logout/"+ref, true); e != nil {
+		return e
+	}
+	if e := put(c, t, "logout_pending/"+ref, logoutPending{SessionRef: ref, At: at}); e != nil {
+		return e
+	}
+	if e := pushWork(c, t, workLogouts, workItem{Ref: ref}); e != nil {
+		return e
+	}
+	if e := put(c, t, "e/logout/"+ref+"/pending", true); e != nil {
+		return e
+	}
+	if e := l.enqueueSessionLogoutJobs(c, t, ref, subject); e != nil {
+		return e
+	}
+	return l.emit(c, t, EventSessionLogoutPending, ref, at)
+}
+
 // CompleteLogout clears the pending logout marker after the host has terminated
 // the exact sessionRef, while preserving the revocation barrier f/<ref>.
 func (l Ledger) CompleteLogout(c context.Context, ref string, at time.Time) error {
@@ -213,6 +224,13 @@ func (l Ledger) CompleteLogout(c context.Context, ref string, at time.Time) erro
 		return ErrDenied
 	}
 	return l.Store.Update(c, func(t Tx) error {
+		if _, err := t.Get(c, "logout_pending/"+ref); errors.Is(err, ErrNotFound) {
+			// Legacy administrative jobs have only logout/ and already
+			// emitted session.ended. Repeated acknowledgements are no-ops.
+			return t.Delete(c, "logout/"+ref)
+		} else if err != nil {
+			return err
+		}
 		if e := t.Delete(c, "logout/"+ref); e != nil {
 			return e
 		}
@@ -231,14 +249,21 @@ func (l Ledger) LogoutPending(c context.Context, ref string) (bool, error) {
 	if ref == "" {
 		return false, nil
 	}
-	_, e := Get(c, l.Store, "logout_pending/"+ref)
-	if errors.Is(e, ErrNotFound) {
-		return false, nil
-	}
-	if e != nil {
-		return false, e
-	}
-	return true, nil
+	var pending bool
+	err := l.Store.View(c, func(r Reader) error {
+		for _, prefix := range []string{"logout_pending/", "logout/"} {
+			_, err := r.Get(c, prefix+ref)
+			if err == nil {
+				pending = true
+				return nil
+			}
+			if !errors.Is(err, ErrNotFound) {
+				return err
+			}
+		}
+		return nil
+	})
+	return pending && err == nil, err
 }
 
 // RetryEndSession retries terminating the exact pending sessionRef without

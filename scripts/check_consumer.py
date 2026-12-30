@@ -13,6 +13,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 source = parser.add_mutually_exclusive_group()
 source.add_argument("--released", action="store_true", help="use each module's version from the release table")
 source.add_argument("--candidate", action="store_true", help="test the coordinated RC pinned by the adapters, including storetest and both engines")
+source.add_argument("--migration", action="store_true", help="check version selection and rehearse an upgrade and rollback against the RC")
 source.add_argument("--version", help="override the version for all selected modules")
 parser.add_argument("modules", nargs="*", help="module directories (default: all submodules, plus the root for --released or --candidate)")
 args = parser.parse_args()
@@ -21,15 +22,14 @@ core = root / "go.mod"
 core_name = core.read_text().split()[1]
 if args.modules:
     modules = [root / name / "go.mod" for name in args.modules]
-elif args.released or args.candidate:
+elif args.released or args.candidate or args.migration:
     modules.insert(0, core)
-if core in modules and not (args.released or args.candidate or args.version):
+if core in modules and not (args.released or args.candidate or args.migration or args.version):
     parser.error("the root module requires --released, --candidate or --version")
 
-# Only release mode depends on the version table. Fail before installing
-# anything if a selected module has no unambiguous release.
+# Parse the maintenance versions once for installation and migration checks.
 releases = {}
-if args.released:
+if args.released or args.migration:
     report = (root / "docs/RELEASE_CANDIDATE.md").read_text(encoding="utf-8")
     for mod in dict.fromkeys([core, *modules]):
         path = core_name if mod == core else mod.parent.relative_to(root).as_posix()
@@ -50,13 +50,19 @@ def manifest_at(directory):
     return json.loads(subprocess.check_output([go, "mod", "edit", "-json"], cwd=directory, env=base))
 
 
-if args.candidate:
+if args.candidate or args.migration:
     if args.modules:
-        parser.error("--candidate validates all public modules together")
+        parser.error("--candidate and --migration validate all public modules together")
     candidate = next(dep["Version"] for dep in manifest_at(root / "contrib/fosite")["Require"]
                      if dep["Path"] == core_name)
     if not re.fullmatch(r"v\d+\.\d+\.\d+-rc\.\d+", candidate):
         parser.error("contrib/fosite must pin a release candidate of the root module")
+    if args.migration:
+        from migration import run
+
+        stable = {manifest_at(path.parent)["Module"]["Path"]: version for path, version in releases.items()}
+        run(go, base, core_name, stable, candidate)
+        raise SystemExit(0)
     releases = dict.fromkeys(modules, candidate)
 
 

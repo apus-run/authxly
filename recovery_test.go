@@ -55,7 +55,7 @@ func TestDrainEventsLeaseAndIssuer(t *testing.T) {
 	if err != nil || n != 1 || len(got) != 1 {
 		t.Fatalf("DrainEvents = (%d, %v), got=%d", n, err, len(got))
 	}
-	if got[0].Issuer != "https://id.example.org" || got[0].Kind != ax.EventSessionEnded {
+	if got[0].Issuer != "https://id.example.org" || got[0].Kind != ax.EventSessionLogoutPending {
 		t.Fatalf("unexpected event: %+v", got[0])
 	}
 }
@@ -451,5 +451,92 @@ func TestReadyAndReadyHandler(t *testing.T) {
 	hFail.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
 	if rec.Code != http.StatusServiceUnavailable || rec.Body.String() != `{"status":"unavailable"}` {
 		t.Fatalf("failing check probe = (%d, %q)", rec.Code, rec.Body.String())
+	}
+}
+
+func TestAdminLogoutHandoff(t *testing.T) {
+	ctx := t.Context()
+	l := ax.Ledger{Store: memory.New()}
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(l.BeginLogoutConfirm(ctx, "confirm", "active", "alice", "browser", "proof", "web", "", "", time.Now()))
+	check(l.RevokeSession(ctx, "active"))
+	check(l.RevokeSession(ctx, "active"))
+	if _, err := l.ConfirmLogout(ctx, "confirm", "active", "browser", "proof", time.Now()); !ax.IsDenied(err) {
+		t.Fatal("accepted stale browser confirmation after administrative logout", err)
+	}
+	pending, err := l.LogoutPending(ctx, "active")
+	check(err)
+	if !pending {
+		t.Error("administrative logout missing from handoff inventory")
+	}
+	calls := 0
+	end := func(context.Context, string) error {
+		calls++
+		if calls == 1 {
+			return context.DeadlineExceeded
+		}
+		return nil
+	}
+	if err := l.RetryLogout(ctx, "active", end); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
+	var events []string
+	drain := func() {
+		_, err := l.DeliverEvents(ctx, 10, func(_ context.Context, e ax.Event) error {
+			events = append(events, e.Kind)
+			return nil
+		})
+		check(err)
+	}
+	drain()
+	if len(events) != 1 || events[0] != ax.EventSessionLogoutPending {
+		t.Error("reported completion before the host ended the session", events)
+	}
+	restarted := ax.Ledger{Store: l.Store}
+	_, err = restarted.RetryLogouts(ctx, 10, end)
+	check(err)
+	drain()
+	if calls != 2 || len(events) != 2 || events[1] != ax.EventSessionEnded {
+		t.Error("unexpected completion after restart", calls, events)
+	}
+	check(restarted.CompleteLogout(ctx, "active", time.Now()))
+	drain()
+	if len(events) != 2 {
+		t.Error("duplicate completion acknowledgement emitted an event", events)
+	}
+}
+
+func TestLegacyLogoutMarker(t *testing.T) {
+	ctx := t.Context()
+	l := ax.Ledger{Store: memory.New()}
+	// RC.1 administrative logout has a barrier and a work marker but
+	// already emitted its completion event before the host ran.
+	for _, key := range []string{"f/legacy", "logout/legacy"} {
+		if err := setValue(ctx, l.Store, key, []byte("true")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if pending, err := l.LogoutPending(ctx, "legacy"); err != nil || !pending {
+		t.Fatal("legacy job missing", err)
+	}
+	calls := 0
+	for range 2 {
+		if err := l.RetryEndSession(ctx, "legacy", func(context.Context, string) error { calls++; return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls != 1 {
+		t.Fatal("host terminations", calls)
+	}
+	if blocked, err := l.Committed(ctx, "revoke_session", "legacy"); err != nil || !blocked {
+		t.Fatal("barrier lost", err)
+	}
+	if _, found, err := l.OutboxOldest(ctx); err != nil || found {
+		t.Fatal("legacy event emitted twice", err)
 	}
 }

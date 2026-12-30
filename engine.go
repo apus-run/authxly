@@ -614,19 +614,7 @@ func (l Ledger) RevokeSession(c context.Context, ref string) error {
 		if b, e := blocked(c, t, ref); b || e != nil {
 			return e
 		}
-		if e := put(c, t, "f/"+ref, true); e != nil {
-			return e
-		}
-		if e := put(c, t, "logout/"+ref, true); e != nil {
-			return e
-		}
-		if e := pushWork(c, t, workLogouts, workItem{Ref: ref}); e != nil {
-			return e
-		}
-		if e := l.enqueueSessionLogoutJobs(c, t, ref, ""); e != nil {
-			return e
-		}
-		return l.emit(c, t, EventSessionEnded, ref, l.now())
+		return l.startLogout(c, t, ref, "", l.now())
 	})
 }
 

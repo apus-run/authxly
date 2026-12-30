@@ -142,32 +142,7 @@ func (l Ledger) Committed(c context.Context, kind, ref string) (bool, error) {
 // RetryLogout completes one pending host session termination for ref, preserving
 // the revocation barrier f/<ref>. It is a no-op if the session is no longer pending.
 func (l Ledger) RetryLogout(c context.Context, ref string, end EndSession) error {
-	if ref == "" || end == nil {
-		return ErrDenied
-	}
-	var pending bool
-	err := l.Store.View(c, func(r Reader) error {
-		if _, e := r.Get(c, "logout/"+ref); e == nil {
-			pending = true
-			return nil
-		} else if !errors.Is(e, ErrNotFound) {
-			return e
-		}
-		if _, e := r.Get(c, "logout_pending/"+ref); e == nil {
-			pending = true
-			return nil
-		} else if !errors.Is(e, ErrNotFound) {
-			return e
-		}
-		return nil
-	})
-	if err != nil || !pending {
-		return err
-	}
-	if err := end(c, ref); err != nil {
-		return err
-	}
-	return l.CompleteLogout(c, ref, l.now())
+	return l.RetryEndSession(c, ref, end)
 }
 
 // RetryLogouts discovers and retries pending session ends after a restart.

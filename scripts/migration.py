@@ -1,0 +1,165 @@
+"""Release checks invoked by check_consumer.py --migration. Only uses disposable projects."""
+import json
+import re
+import shutil
+import sqlite3
+import subprocess
+import tempfile
+from contextlib import closing
+from pathlib import Path
+
+
+def run(go, env, core, stable, candidate):
+    fixtures = Path(__file__).parent / "testdata/migration"
+    with tempfile.TemporaryDirectory(prefix="authxly-migration-") as tmp:
+        root = Path(tmp).resolve()
+
+        def project(name, versions):
+            work = root / name
+            work.mkdir()
+            subprocess.run([go, "mod", "init", "example.org/host"], cwd=work, env=env,
+                           check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            subprocess.run([go, "mod", "edit", *(f"-require={k}@{v}" for k, v in versions.items())],
+                           cwd=work, env=env, check=True)
+            return work
+
+        def selected(work, expected):
+            for module, version in expected.items():
+                actual = json.loads(subprocess.check_output([go, "list", "-mod=readonly", "-m", "-json", module],
+                                                            cwd=work, env=env))
+                if actual.get("Replace") or actual["Version"] != version:
+                    raise SystemExit(f"{module}: expected {version}, got {actual.get('Version')}")
+
+        def build(work, args, reject=None):
+            result = subprocess.run([go, *args], cwd=work, env=env, text=True,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            if reject and result.returncode and (match := re.search(reject, result.stdout)):
+                print("  expected build rejection:", match[0], flush=True)
+                return
+            if result.returncode or reject:
+                raise SystemExit(f"{work.name}: unexpected build result\n{result.stdout}")
+
+        # Check the actual Go selection in both directions. Never force a downgrade via replace.
+        errors = {
+            "contrib/fosite": r"undefined: ax\.(LookupClient|ClientAuthenticator)|h\.(LookupClient|AuthenticateClient) undefined",
+            "contrib/oidcclient": r"undefined: ax\.Update|has no field or method (Get|Set|Delete)",
+            "contrib/zitadel": r"undefined: ax\.Update|has no field or method (Get|Delete|AuthenticateClient)",
+            "storage/db": r"undefined: ax\.Update|does not implement (authxly|ax)\.(Store|Tx)",
+            "storage/rdb": r"undefined: ax\.Update|does not implement (authxly|ax)\.(Store|Tx)",
+        }
+        for module, old in stable.items():
+            if module == core:
+                continue
+            path = module.removeprefix(core + "/")
+            for legacy in (True, False):
+                requested = {core: candidate if legacy else stable[core], module: old if legacy else candidate}
+                work = project(path.replace("/", "-") + ("-old" if legacy else "-new"), requested)
+                (work / "probe.go").write_text(f'package host\nimport _ "{module}"\n')
+                incompatible = errors.get(path) if legacy else None
+                build(work, ["build", "-race", "-mod=mod", "."], incompatible)
+                selected(work, {core: candidate, module: requested[module]})
+                print(path, requested[module], "requested core", requested[core], "selected", candidate,
+                      "expected incompatibility" if incompatible else "build OK", flush=True)
+
+        # An upgraded storage module can also pull the new core under an old provider.
+        fosite, db = core + "/contrib/fosite", core + "/storage/db"
+        for legacy in (True, False):
+            versions = {fosite: stable[fosite] if legacy else candidate, db: candidate if legacy else stable[db]}
+            work = project(f"fosite-db-{legacy}", versions)
+            (work / "probe.go").write_text(f'package host\nimport (_ "{fosite}"; _ "{db}")\n')
+            build(work, ["build", "-race", "-mod=mod", "."], errors["contrib/fosite"] if legacy else None)
+            selected(work, {core: candidate, db: candidate, fosite: versions[fosite]})
+            print("fosite", versions[fosite], "requested db", versions[db], "selected db and core", candidate)
+
+        # Compile the same application twice. Upgrading go.mod alone must
+        # expose the old callbacks before we migrate the host source.
+        host = project("host", stable)
+        for src in fixtures.glob("*_test.go"):
+            shutil.copy(src, host)
+        for legacy in (True, False):
+            tag = stable[core] if legacy else candidate
+            versions = stable if legacy else dict.fromkeys(stable, candidate)
+            if not legacy:
+                subprocess.run([go, "mod", "edit", *(f"-require={k}@{v}" for k, v in versions.items())],
+                               cwd=host, env=env, check=True)
+                build(host, ["test", "-race", "-mod=mod", "-run", "^$", "."],
+                      r"unknown field (ID|Secret|Scopes)|h.LookupClient undefined|undefined: ax.Update")
+            name = "old" if legacy else "rc"
+            shutil.copy(fixtures / ("legacy.go" if legacy else "candidate.go"), host / "directory.go")
+            for path in ("examples/service_test.go", "scripts/testdata/logout_test.go",
+                         "scripts/testdata/zitadel/provider_test.go"):
+                (host / Path(path).name).write_bytes(subprocess.check_output(
+                    ["git", "show", f"refs/tags/{tag}:{path}"], cwd=fixtures))
+            build(host, ["list", "-mod=mod", "-test", "-deps", "."])
+            selected(host, versions)
+            build(host, ["test", "-mod=readonly", "-race", "-c", "-o", str(root / name), "."])
+            subprocess.run([go, "mod", "verify"], cwd=host, env=env, check=True)
+            print("built", name, tag, "without replacements", flush=True)
+
+        # Keep both tagged binaries intact. Build the proposed fix separately
+        # against this checkout's root module and the same published adapters.
+        subprocess.run([go, "work", "init", "./host", fixtures.parents[2]], cwd=root, env=env, check=True)
+        subprocess.run([go, "test", "-mod=readonly", "-race", "-c", "-o", root / "checkout", "."],
+                       cwd=host, env=dict(env, GOWORK=str(root / "go.work")), check=True)
+
+        def exercise(binary, partition, phase):
+            result = subprocess.run([root / binary, "-test.v", "-test.timeout=45s"], cwd=workdir,
+                                    env=dict(env, AX_PHASE=phase, AX_PARTITION=partition, AX_SOURCE=program),
+                                    text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            if result.returncode or any(f"--- PASS: {name} " not in result.stdout
+                                        for name in ("TestCutover", "TestLogoutFailure", "Example_service")):
+                raise SystemExit(f"{binary} {phase} failed\n{result.stdout}")
+            if phase == "recover":
+                summary = next(line.strip() for line in result.stdout.splitlines() if "administrative logout:" in line)
+                print(summary, flush=True)
+            print("PASS", binary, phase, flush=True)
+
+        for program in ("rc", "checkout"):
+            workdir = root / ("drill-" + program)
+            workdir.mkdir()
+            exercise("old", "old", "seed")
+            # Stop each binary before handing off. The trial partition never goes live.
+            transfer(workdir, "old", "trial", "frozen")
+            trial = (workdir / "trial.db").read_bytes()
+            exercise(program, "trial", "trial")
+            if trial != (workdir / "trial.db").read_bytes():
+                raise RuntimeError("trial partition changed before rollback")
+            exercise("old", "old", "rollback")
+            transfer(workdir, "old", "rc", "retired")
+            exercise(program, "rc", "live")
+            exercise("old", "old", "reject-stale")
+            transfer(workdir, "rc", "recovered", "rc-frozen")
+            exercise("old", "recovered", "recover")
+
+
+def transfer(root, source, target, checkpoint):
+    """Only the synthetic, unencrypted SQLite fixture has this schema and client inventory."""
+    with closing(sqlite3.connect((root / f"{source}.db").as_uri() + "?mode=ro", uri=True)) as src:
+        if src.execute("pragma integrity_check").fetchone() != ("ok",):
+            raise RuntimeError("source integrity check failed")
+        rows = dict(src.execute("select k, v from authxly_kv"))
+    if rows.get("checkpoint") != checkpoint.encode():
+        raise RuntimeError("unexpected checkpoint")
+    keep = ("client/", "csec/", "link/", "subject/", "f/", "archive/", "receipt/", "effect/",
+            "work/", "logout/", "logout_pending/", "sp/", "bcl/", "e/logout/", "dpop/", "expiry/dpop/")
+    data = {k: v for k, v in rows.items() if k.startswith(keep)}
+    if {k for k in data if k.startswith("client/")} != {"client/web", "client/disabled"}:
+        raise RuntimeError("unreviewed client inventory")
+    grants = ["authorization_code", "refresh_token", "client_credentials",
+              "urn:ietf:params:oauth:grant-type:device_code"]
+    for key in ("client/web", "client/disabled"):
+        client = json.loads(data[key])
+        if target == "recovered":
+            if client.pop("GrantTypes") != grants:
+                raise RuntimeError("rollback requires review of changed grant types")
+        else:
+            client["GrantTypes"] = grants
+        data[key] = json.dumps(client).encode()
+    with closing(sqlite3.connect(root / f"{target}.db")) as dst:
+        dst.execute("create table authxly_kv (k text primary key, v blob not null)")
+        for _ in range(2):
+            with dst:
+                dst.executemany("insert or ignore into authxly_kv values (?,?)", data.items())
+                if dict(dst.execute("select k,v from authxly_kv")) != data:
+                    raise RuntimeError("handoff mismatch")
+    print("verified", source, "->", target, len(data), "durable rows, two imports", flush=True)

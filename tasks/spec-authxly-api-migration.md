@@ -1,6 +1,6 @@
 # Authxly 破坏性 API 改版与迁移方案
 
-> **`v0.2.0-rc.1` 只包含第一、二阶段。** 以 [main 438d787](https://github.com/apus-run/authxly/commit/438d78757e2b14ece9c23ec159b4682bd2fe2f35) 为基线，联调[授权与客户端](../docs/SPEC.md#3-客户端会话与策略)和[闭包式存储接口](../docs/SPEC.md#6-事务与存储)。第三、四阶段暂缓。[候选版安装](../docs/RELEASE_CANDIDATE.md#54-候选版安装验收)和 §7 的切换演练分开验收。[正式版本](../docs/RELEASE_CANDIDATE.md#53-正式版本安装验收)不变。
+> **`v0.2.0-rc.1` 只包含第一、二阶段。** 以 [main 438d787](https://github.com/apus-run/authxly/commit/438d78757e2b14ece9c23ec159b4682bd2fe2f35) 为基线，联调[授权与客户端](../docs/SPEC.md#3-客户端会话与策略)和[闭包式存储接口](../docs/SPEC.md#6-事务与存储)。第三、四阶段暂缓。[候选版安装](../docs/RELEASE_CANDIDATE.md#54-候选版安装验收)与[旧宿主迁移演练](../docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)分开验收。管理端退出事件修复在开发分支，RC.1 标签保持原样。[正式版本](../docs/RELEASE_CANDIDATE.md#53-正式版本安装验收)不变。
 
 ## 1. 先决定如何切换
 
@@ -161,6 +161,27 @@ type GrantDecision struct {
 | `Store.Get/Set/Delete/BeginTx`、包级 `Update`、`Tx.Commit/Rollback` | 单键读取可用 `authxly.Get`，多键读取改用一次 `Store.View`，写入改用 `Store.Update`。存储实现负责事务边界，按 §4 复查回调 |
 | `Namespace`、`ProtectStore`、`UpdateOnce` | 保留入口，底层存储和宿主自定义包装必须实现新契约。去重保护同库提交，回调不得产生外部副作用 |
 
+### 旧宿主升级顺序
+
+1. 在宿主副本记录 `GOWORK=off go list -m all` 的实际结果，保留可重新部署的旧二进制、模块锁定文件和分区检查点。维护线的八个版本见[正式版本表](../docs/RELEASE_CANDIDATE.md#53-正式版本安装验收)。
+2. 在一次依赖更新中指定所有已使用的 Authxly 模块。下面是完整候选组合，宿主可删除未使用的子模块。只升级单个适配器也可能隐式提升根模块版本。
+3. 按上表改造调用方。动态目录的最小差异见[旧宿主](../scripts/testdata/migration/legacy.go)和[候选宿主](../scripts/testdata/migration/candidate.go)。静态客户端按照[机器授权示例](../examples/service_test.go)显式登记允许的授权类型。不要用 `replace` 强压旧根模块。
+4. 在宿主关闭工作区执行下面的检查，核对实际选中的版本、程序编译和业务测试。切换前按 §7 交接长期数据，不能只替换二进制。
+
+```sh
+export GOWORK=off
+rc=v0.2.0-rc.1
+base=github.com/apus-run/authxly
+go get "$base@$rc" "$base/storage/db@$rc" "$base/storage/rdb@$rc" \
+  "$base/contrib/authnly@$rc" "$base/contrib/authzly@$rc" \
+  "$base/contrib/oidcclient@$rc" "$base/contrib/fosite@$rc" "$base/contrib/zitadel@$rc"
+# 完成调用方迁移后执行
+go mod tidy
+go list -m all
+go mod verify
+go test -mod=readonly -race ./...
+```
+
 ### 后续提案（第三、四阶段暂缓）
 
 以下替换表、管理示例、端点和任务设计均不适用于本次升级。目标构造函数为 `fosite.New`、`fosite.NewService` 和 `zitadel.New`，均返回 `(http.Handler, error)`。浏览器装配接收一次性 UI 工厂 `func(Interactions) http.Handler`，宿主在其中注册交互路由。管理服务和 Worker 用同一份租户配置分别构造，无需对 HTTP 处理器做类型断言。只需要保护 API 的宿主继续使用 `resource.Middleware`，无需装配提供方。
@@ -196,6 +217,8 @@ type GrantDecision struct {
 | 回放防护与回执 | 保留尚在有效期内的防重放记录和消费回执，或等待相应有效窗口结束。若旧部署使用加密或命名空间包装，按原配置读取、按新配置重写并回读验证 |
 | 消息与退出工作 | 清点 `work/event/`、`work/end/`、`logout/`、`logout_pending/`、`sp/` 和 `bcl/`。旧任务优先排空。未完成项以原事件 ID 和原会话引用交接，保留参与方关系及去重记录。不得让两代宿主调度器同时领取同一批工作 |
 
+**退出待办兼容性**　维护版和 RC.1 的管理端撤销可能只有 `logout/` 和 `work/end/`，且已提前写入 `session.ended`。同时清点两种待办标记及队列，并向宿主复核会话。原任务可排空时优先排空。需跨代重投时保留原 ID，对同一个管理端退出操作还须按租户、issuer、不可复用的会话引用和事件类型去重，详见 [SPEC §9](../docs/SPEC.md#9-撤权与退出)。
+
 ### 7.2 单租户执行顺序
 
 1. **预演。** 在隔离副本安装目标模块组合，生成旧、新目录差异和交接清单。验证备份可读，记录旧路由、签名公钥、分区和恢复检查点。挑选能覆盖浏览器、机器与设备客户端的试点。
@@ -226,6 +249,10 @@ type GrantDecision struct {
 - 验证授权类型、受众与范围约束。核对刷新降权后的内省、UserInfo 和交换，旧批准不得跨客户端版本继续使用。按引擎能力验证登录恢复、浏览器绑定、CSRF、重复提交和待确认期间撤权。
 - 用 [storetest](../storetest/suite.go) 检查事务一致性。首次尝试回滚后重新读取状态，验证没有残留结果。双引擎分别模拟重试成功和实际提交后回执丢失，核对 HTTP 响应、持久化结果、授权通知和事件数量。
 - 切换演练分别验证仍有效、已退出和待退出三类宿主会话。证明旧凭据不会因回退重新生效，原事件只产生一次业务效果。
+
+### 演练结果与复跑
+
+在仓库执行 `python3 scripts/check_consumer.py --migration`。脚本按实际 Go 模块选择验证两代依赖，分别构建维护版宿主和候选宿主，再用当前根模块做修复对照。结果、依赖条件和边界见[验收记录 §5.5](../docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)。演练仅操作临时测试数据。生产环境必须单独确认数据清单、密钥、检查点和切流授权。
 
 ### 模块发布顺序
 
