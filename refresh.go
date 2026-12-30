@@ -85,11 +85,8 @@ func (rf refreshFamily) active(c context.Context, get func(context.Context, stri
 	if ok, err := load(c, get, "g/"+rf.Code, &g); err != nil || g.Revoked {
 		return false, err
 	} else if !ok {
-		for _, suffix := range []string{"/grant-revoked", "/reuse"} {
-			var revoked bool
-			if _, err := load(c, get, "e/"+rf.Code+suffix, &revoked); err != nil || revoked {
-				return false, err
-			}
+		if revoked, err := grantRevocation(c, get, rf.Code); err != nil || revoked {
+			return false, err
 		}
 	}
 	if rf.Offline && rf.OfflineSurvivesLogout {
@@ -169,51 +166,52 @@ func (l Ledger) PublishWithRefresh(c context.Context, codeHash, ref, accessHash,
 	return issued && e == nil, e
 }
 
+func (rf refreshFamily) grant(id string) RefreshGrant {
+	return RefreshGrant{
+		FamilyID: id, SessionRef: rf.Ref, Payload: slices.Clone(rf.Payload),
+		Offline: rf.Offline, OfflineSurvivesLogout: rf.Offline && rf.OfflineSurvivesLogout,
+	}
+}
+
+// Both lookups apply the same expiry and revocation checks before reporting
+// reuse. Cleanup timing must not decide whether a credential is actionable.
+func (l Ledger) lookupRefresh(c context.Context, hash string) (RefreshGrant, time.Time, bool, error) {
+	if hash == "" {
+		return RefreshGrant{}, time.Time{}, false, nil
+	}
+	var out RefreshGrant
+	var expiry time.Time
+	var reused bool
+	err := view(c, l.Store, func(get func(context.Context, string) ([]byte, error)) error {
+		now := l.now()
+		var rt refreshToken
+		if ok, err := load(c, get, "rt/"+hash, &rt); err != nil || !ok || !now.Before(rt.Expires) {
+			return err
+		}
+		var rf refreshFamily
+		if ok, err := load(c, get, "rf/"+rt.Family, &rf); err != nil || !ok {
+			return err
+		}
+		if valid, err := rf.active(c, get, now); !valid {
+			return err
+		}
+		out = rf.grant(rt.Family)
+		expiry = rt.Expires
+		reused = rt.Used || rf.Current != hash
+		return nil
+	})
+	if err != nil {
+		return RefreshGrant{}, time.Time{}, false, err
+	}
+	return out, expiry, reused, nil
+}
+
 // PeekRefresh performs a read-only lookup of a refresh token before rotation.
 // When reused is true, the caller must verify client ownership before invoking
 // RotateRefresh so an unowned client cannot trigger family revocation.
 func (l Ledger) PeekRefresh(c context.Context, refreshHash string) (RefreshGrant, bool, bool, error) {
-	if refreshHash == "" {
-		return RefreshGrant{}, false, false, nil
-	}
-	var out RefreshGrant
-	var reused, found bool
-	err := view(c, l.Store, func(get func(context.Context, string) ([]byte, error)) error {
-		now := l.now()
-		var rt refreshToken
-		ok, e := load(c, get, "rt/"+refreshHash, &rt)
-		if e != nil || !ok {
-			return e
-		}
-		var rf refreshFamily
-		ok, e = load(c, get, "rf/"+rt.Family, &rf)
-		if e != nil || !ok {
-			return e
-		}
-		found = true
-		out = RefreshGrant{
-			FamilyID:              rt.Family,
-			SessionRef:            rf.Ref,
-			Payload:               slices.Clone(rf.Payload),
-			Offline:               rf.Offline,
-			OfflineSurvivesLogout: rf.Offline && rf.OfflineSurvivesLogout,
-		}
-		if rt.Used || rf.Current != refreshHash {
-			reused = true
-			return nil
-		}
-		valid, err := rf.active(c, get, now)
-		if !valid || !now.Before(rt.Expires) {
-			found = false
-			out = RefreshGrant{}
-			return err
-		}
-		return nil
-	})
-	if err != nil {
-		return RefreshGrant{}, false, false, err
-	}
-	return out, reused, found, nil
+	out, _, reused, err := l.lookupRefresh(c, refreshHash)
+	return out, reused, out.FamilyID != "", err
 }
 
 // RotateRefresh atomically rotates a single-use refresh token and issues a new
@@ -241,7 +239,7 @@ func (l Ledger) RotateRefreshWithPayload(c context.Context, oldRefreshHash, newR
 		now := l.now()
 		var rt refreshToken
 		ok, e := load(c, t.Get, "rt/"+oldRefreshHash, &rt)
-		if e != nil || !ok {
+		if e != nil || !ok || !now.Before(rt.Expires) {
 			return e
 		}
 		var rf refreshFamily
@@ -249,12 +247,13 @@ func (l Ledger) RotateRefreshWithPayload(c context.Context, oldRefreshHash, newR
 		if e != nil || !ok || !owns(rf.Payload) {
 			return e
 		}
+		if valid, err := rf.active(c, t.Get, now); !valid {
+			return err
+		}
 		if rt.Used || rf.Current != oldRefreshHash {
-			if !rf.Revoked {
-				rf.Revoked = true
-				if e = put(c, t, "rf/"+rt.Family, rf); e != nil {
-					return e
-				}
+			rf.Revoked = true
+			if e = put(c, t, "rf/"+rt.Family, rf); e != nil {
+				return e
 			}
 			var g grant
 			gok, e := load(c, t.Get, "g/"+rf.Code, &g)
@@ -268,12 +267,6 @@ func (l Ledger) RotateRefreshWithPayload(c context.Context, oldRefreshHash, newR
 				}
 			}
 			return l.emit(c, t, EventRefreshReused, rt.Family, now)
-		}
-		if !now.Before(rt.Expires) {
-			return nil
-		}
-		if valid, err := rf.active(c, t.Get, now); !valid {
-			return err
 		}
 		rt.Used = true
 		if e = put(c, t, "rt/"+oldRefreshHash, rt); e != nil {
@@ -302,56 +295,24 @@ func (l Ledger) RotateRefreshWithPayload(c context.Context, oldRefreshHash, newR
 		if e = l.emit(c, t, EventRefreshRotated, rt.Family, now); e != nil {
 			return e
 		}
-		out = RefreshGrant{
-			FamilyID:              rt.Family,
-			SessionRef:            rf.Ref,
-			Payload:               slices.Clone(rf.Payload),
-			Offline:               rf.Offline,
-			OfflineSurvivesLogout: rf.Offline && rf.OfflineSurvivesLogout,
-		}
+		out = rf.grant(rt.Family)
 		rotated = true
 		return nil
 	})
-	return out, rotated && err == nil, err
+	if err != nil {
+		return RefreshGrant{}, false, err
+	}
+	return out, rotated, nil
 }
 
 // InspectRefreshToken reads one live refresh token binding.
 // The caller must still recheck policy (and session liveness unless offline survives logout).
 func (l Ledger) InspectRefreshToken(c context.Context, refreshHash string) (RefreshGrant, time.Time, error) {
-	if refreshHash == "" {
+	out, expiry, reused, err := l.lookupRefresh(c, refreshHash)
+	if reused {
 		return RefreshGrant{}, time.Time{}, nil
 	}
-	var out RefreshGrant
-	var expiry time.Time
-	err := view(c, l.Store, func(get func(context.Context, string) ([]byte, error)) error {
-		now := l.now()
-		var rt refreshToken
-		ok, e := load(c, get, "rt/"+refreshHash, &rt)
-		if e != nil || !ok || rt.Used || !now.Before(rt.Expires) {
-			return e
-		}
-		var rf refreshFamily
-		ok, e = load(c, get, "rf/"+rt.Family, &rf)
-		if e != nil || !ok || rf.Current != refreshHash {
-			return e
-		}
-		if valid, err := rf.active(c, get, now); !valid {
-			return err
-		}
-		out = RefreshGrant{
-			FamilyID:              rt.Family,
-			SessionRef:            rf.Ref,
-			Payload:               slices.Clone(rf.Payload),
-			Offline:               rf.Offline,
-			OfflineSurvivesLogout: rf.Offline && rf.OfflineSurvivesLogout,
-		}
-		expiry = rt.Expires
-		return nil
-	})
-	if err != nil {
-		return RefreshGrant{}, time.Time{}, err
-	}
-	return out, expiry, nil
+	return out, expiry, err
 }
 
 // RevokeRefreshToken conditionally revokes the entire refresh token family owned
@@ -365,12 +326,12 @@ func (l Ledger) RevokeRefreshToken(c context.Context, refreshHash string, owns f
 		now := l.now()
 		var rt refreshToken
 		ok, e := load(c, t.Get, "rt/"+refreshHash, &rt)
-		if e != nil || !ok {
+		if e != nil || !ok || !now.Before(rt.Expires) {
 			return e
 		}
 		var rf refreshFamily
 		ok, e = load(c, t.Get, "rf/"+rt.Family, &rf)
-		if e != nil || !ok || rf.Revoked || !owns(rf.Payload) {
+		if e != nil || !ok || rf.Revoked || !now.Before(rf.Expires) || !owns(rf.Payload) {
 			return e
 		}
 		rf.Revoked = true

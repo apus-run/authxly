@@ -196,6 +196,7 @@ func (l Ledger) BeginDevice(c context.Context, deviceHash, userCode, clientID, a
 		exp := now.Add(ttl)
 		rec := deviceRecord{
 			ClientID: clientID,
+			Binding:  binding{ClientRevision: v.Revision},
 			Audience: audience,
 			Scopes:   cloned,
 			UserCode: norm,
@@ -294,7 +295,7 @@ func (l Ledger) ApproveDevice(c context.Context, userCode, subject, sessionRef s
 		if e != nil {
 			return e
 		}
-		if foundView && !v.Enabled {
+		if (foundView && !v.Enabled) || v.Revision != rec.Binding.ClientRevision {
 			return ErrDenied
 		}
 		rec.Status = DeviceApproved
@@ -373,21 +374,10 @@ func (l Ledger) PollDevice(c context.Context, deviceHash, clientID, accessHash s
 // The callback runs outside the transaction. Only DeviceApproved has a session,
 // subject and payload. A failed check never consumes the approval.
 func (l Ledger) PollDeviceChecked(c context.Context, deviceHash, clientID, accessHash string, accessTTL time.Duration, check func(status DeviceStatus, sessionRef string, access Access, payload []byte) error) (DevicePollResult, error) {
-	if check == nil || deviceHash == "" || clientID == "" || accessHash == "" || accessTTL <= 0 {
+	if check == nil {
 		return DevicePollResult{}, ErrDenied
 	}
-	rec, data, err := readDevice(c, l.Store.Get, "dc/"+deviceHash, clientID)
-	if err != nil {
-		return DevicePollResult{}, err
-	}
-	if data == nil || !l.now().Before(rec.Expires) {
-		return DevicePollResult{Status: DeviceExpired}, nil
-	}
-	access := Access{Subject: rec.Subject, ClientID: clientID, Audience: rec.Audience, Scopes: rec.Scopes}
-	if err := check(rec.Status, rec.SessionRef, access, rec.Payload); err != nil {
-		return DevicePollResult{}, err
-	}
-	return l.pollDevice(c, deviceHash, clientID, accessHash, accessTTL, data)
+	return l.pollDevice(c, deviceHash, clientID, accessHash, accessTTL, check)
 }
 
 func readDevice(c context.Context, get func(context.Context, string) ([]byte, error), key, clientID string) (deviceRecord, []byte, error) {
@@ -405,11 +395,26 @@ func readDevice(c context.Context, get func(context.Context, string) ([]byte, er
 	return rec, data, nil
 }
 
-func (l Ledger) pollDevice(c context.Context, deviceHash, clientID, accessHash string, accessTTL time.Duration, checked []byte) (DevicePollResult, error) {
+func (l Ledger) pollDevice(c context.Context, deviceHash, clientID, accessHash string, accessTTL time.Duration, check func(DeviceStatus, string, Access, []byte) error) (DevicePollResult, error) {
 	if deviceHash == "" || clientID == "" || accessHash == "" || accessTTL <= 0 {
 		return DevicePollResult{}, ErrDenied
 	}
 	key := "dc/" + deviceHash
+	var checked []byte
+	if check != nil {
+		rec, data, err := readDevice(c, l.Store.Get, key, clientID)
+		if err != nil {
+			return DevicePollResult{}, err
+		}
+		if data == nil || !l.now().Before(rec.Expires) {
+			return DevicePollResult{Status: DeviceExpired}, nil
+		}
+		access := Access{Subject: rec.Subject, ClientID: clientID, Audience: rec.Audience, Scopes: rec.Scopes}
+		if err := check(rec.Status, rec.SessionRef, access, rec.Payload); err != nil {
+			return DevicePollResult{}, err
+		}
+		checked = data
+	}
 	var out DevicePollResult
 	err := Update(c, l.Store, func(t Tx) error {
 		now := l.now()
@@ -425,7 +430,7 @@ func (l Ledger) pollDevice(c context.Context, deviceHash, clientID, accessHash s
 			if e = t.Delete(c, key); e != nil {
 				return e
 			}
-			if rec.UserCode != "" {
+			if rec.Status == DevicePending && rec.UserCode != "" {
 				if e = t.Delete(c, "du/"+rec.UserCode); e != nil {
 					return e
 				}

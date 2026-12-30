@@ -488,7 +488,7 @@ func (l Ledger) RevokeToken(c context.Context, k string, owns func([]byte) bool)
 		if a.Family != "" {
 			var rf refreshFamily
 			ok, e = load(c, t.Get, "rf/"+a.Family, &rf)
-			if !ok || rf.Revoked || !owns(a.payload(rf)) {
+			if !ok || rf.Code != a.Code || rf.Revoked || !owns(a.payload(rf)) {
 				return e
 			}
 		} else {
@@ -535,6 +535,16 @@ func revokeGrant(c context.Context, t Tx, ref string, g *grant) error {
 	return put(c, t, "rf/"+family, rf)
 }
 
+func grantRevocation(c context.Context, get getter, ref string) (bool, error) {
+	for _, suffix := range []string{"/grant-revoked", "/reuse"} {
+		var revoked bool
+		if _, err := load(c, get, "e/"+ref+suffix, &revoked); err != nil || revoked {
+			return revoked, err
+		}
+	}
+	return false, nil
+}
+
 func (l Ledger) RevokeGrant(c context.Context, ref string) error {
 	if ref == "" {
 		return ErrDenied
@@ -549,11 +559,11 @@ func (l Ledger) RevokeGrant(c context.Context, ref string) error {
 			e = revokeGrant(c, t, ref, &g)
 		} else {
 			// Older families have only issuance and revocation receipts.
-			var issued, revoked bool
+			var issued bool
 			if _, err := load(c, t.Get, "e/"+ref+"/issued", &issued); err != nil || !issued {
 				return err
 			}
-			if _, err := load(c, t.Get, "e/"+ref+"/grant-revoked", &revoked); err != nil || revoked {
+			if revoked, err := grantRevocation(c, t.Get, ref); err != nil || revoked {
 				return err
 			}
 			e = revokeGrant(c, t, ref, nil)
@@ -723,11 +733,15 @@ func (l Ledger) Cleanup(c context.Context, limit int) (int, error) {
 					if kind == "p" || kind == "l" || kind == "lc" {
 						until = v.At.Add(interactionTTL)
 					}
-					if kind == "g" && v.Used {
-						until = until.Add(600 * time.Second)
-					}
 					if now.Before(until) {
 						return nil
+					}
+					// A backfilled code may have been consumed since enqueue.
+					// Direct device/exchange grants already expire with their token.
+					if kind == "g" && v.Used && now.Before(until.Add(10*time.Minute)) {
+						if _, err := t.Get(c, "e/"+d.Key+"/issued"); !errors.Is(err, ErrNotFound) {
+							return err
+						}
 					}
 					if e = t.Delete(c, key); e != nil {
 						return e
@@ -737,20 +751,14 @@ func (l Ledger) Cleanup(c context.Context, limit int) (int, error) {
 							return e
 						}
 					}
-					if kind == "p" {
-						if e = t.Delete(c, "confirmed/"+d.Key); e != nil {
-							return e
-						}
-					}
 					removed = true
-				} else if errors.Is(e, ErrNotFound) {
-					if kind == "p" {
-						if e = t.Delete(c, "confirmed/"+d.Key); e != nil {
-							return e
-						}
-					}
-				} else {
+				} else if !errors.Is(e, ErrNotFound) {
 					return e
+				}
+				if kind == "p" {
+					if e = t.Delete(c, "confirmed/"+d.Key); e != nil {
+						return e
+					}
 				}
 				if e = t.Delete(c, k); e != nil {
 					return e

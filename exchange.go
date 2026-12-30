@@ -86,10 +86,12 @@ func (h Dependencies) AuthorizeExchange(ctx context.Context, req TokenExchangeRe
 	if (req.ActorSubject != "" || req.ActorClientID != "") && !h.Exchange.AllowDelegation {
 		return TokenExchangeDecision{}, ErrDenied
 	}
+	seen := make(map[string]bool, len(req.RequestedScopes))
 	for _, sc := range req.RequestedScopes {
-		if !validScope(sc) {
+		if !validScope(sc) || seen[sc] {
 			return TokenExchangeDecision{}, ErrDenied
 		}
+		seen[sc] = true
 	}
 	in := req
 	in.SourceScopes = slices.Clone(req.SourceScopes)
@@ -99,17 +101,16 @@ func (h Dependencies) AuthorizeExchange(ctx context.Context, req TokenExchangeRe
 	if err != nil {
 		return TokenExchangeDecision{}, err
 	}
-	if !ok || dec.Audience == "" || len(dec.Scopes) == 0 {
+	if !ok || dec.Audience != req.TargetAudience || len(dec.Scopes) == 0 {
 		return TokenExchangeDecision{}, ErrDenied
 	}
-	sourceHasOpenID := slices.Contains(req.SourceScopes, "openid")
-	seen := make(map[string]bool, len(dec.Scopes))
+	clear(seen)
 	outScopes := make([]string, 0, len(dec.Scopes))
 	for _, sc := range dec.Scopes {
 		if !validScope(sc) || seen[sc] {
 			return TokenExchangeDecision{}, ErrDenied
 		}
-		if sc == "openid" && !sourceHasOpenID {
+		if !slices.Contains(req.SourceScopes, sc) {
 			return TokenExchangeDecision{}, ErrDenied
 		}
 		if len(req.RequestedScopes) > 0 && !slices.Contains(req.RequestedScopes, sc) {

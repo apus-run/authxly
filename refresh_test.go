@@ -69,8 +69,10 @@ func TestRefreshRotationAndReuseRevokesFamily(t *testing.T) {
 	if _, reused, found, err := l.PeekRefresh(ctx, "rt1"); err != nil || !found || !reused {
 		t.Fatalf("PeekRefresh(rt1) expected reused=true found=true, got reused=%v found=%v err=%v", reused, found, err)
 	}
-	if _, rotated, err := l.RotateRefresh(ctx, "rt1", "rt3", "at3", 24*time.Hour, ownsA); err != nil || rotated {
-		t.Fatalf("replay must fail rotation: rotated=%v err=%v", rotated, err)
+	for range 2 {
+		if _, rotated, err := l.RotateRefresh(ctx, "rt1", "rt3", "at3", 24*time.Hour, ownsA); err != nil || rotated {
+			t.Fatalf("replay must fail rotation: rotated=%v err=%v", rotated, err)
+		}
 	}
 
 	// Both current rt2 and derived access tokens at1/at2 must now be inactive.
@@ -82,22 +84,15 @@ func TestRefreshRotationAndReuseRevokesFamily(t *testing.T) {
 	}
 
 	// Verify EventRefreshReused was emitted in outbox.
-	var kinds []string
+	var reused int
 	_, err = l.DeliverEvents(ctx, 20, func(_ context.Context, evt ax.Event) error {
-		kinds = append(kinds, evt.Kind)
+		if evt.Kind == ax.EventRefreshReused {
+			reused++
+		}
 		return nil
 	})
-	if err != nil {
-		t.Fatalf("DeliverEvents: %v", err)
-	}
-	foundReused := false
-	for _, k := range kinds {
-		if k == ax.EventRefreshReused {
-			foundReused = true
-		}
-	}
-	if !foundReused {
-		t.Fatalf("expected %s in outbox events %v", ax.EventRefreshReused, kinds)
+	if err != nil || reused != 1 {
+		t.Fatalf("reuse events=%d, err=%v", reused, err)
 	}
 }
 
@@ -348,5 +343,58 @@ func TestRefreshGrantLifetime(t *testing.T) {
 				t.Fatal("family link not collected")
 			}
 		})
+	}
+}
+
+func TestExpiredRefreshHasNoEffectBeforeCleanup(t *testing.T) {
+	ctx := t.Context()
+	now := time.Unix(1700000000, 0)
+	l := ax.Ledger{Store: memory.New(), Issuer: "https://op.example", Now: func() time.Time { return now }}
+	seedGrant(t, ctx, l, "pending", "code", "sid", "alice", "web", now)
+	if ok, err := l.PublishWithRefresh(ctx, "code", "sid", "access", "family", "first", false, false, time.Hour); err != nil || !ok {
+		t.Fatal("publish", err)
+	}
+	owns := func([]byte) bool { return true }
+	rotate := func(old, next string, ttl time.Duration) {
+		t.Helper()
+		if _, ok, err := l.RotateRefresh(ctx, old, next, "at-"+next, ttl, owns); err != nil || !ok {
+			t.Fatal("rotate", err)
+		}
+	}
+	rotate("first", "short", time.Minute)
+	rotate("short", "current", time.Hour)
+	now = now.Add(time.Minute)
+	if _, _, found, err := l.PeekRefresh(ctx, "short"); err != nil || found {
+		t.Error("expired credential returned by PeekRefresh", err)
+	}
+	if err := l.RevokeRefreshToken(ctx, "short", owns); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := l.RotateRefresh(ctx, "short", "unused", "unused", time.Hour, owns); err != nil || ok {
+		t.Fatal("expired rotation", err)
+	}
+	if rg, _, err := l.InspectRefreshToken(ctx, "current"); err != nil || rg.FamilyID != "family" {
+		t.Fatal("expired credential affected live successor", err)
+	}
+}
+
+func TestRefreshUnknownCommit(t *testing.T) {
+	ctx := t.Context()
+	l := ax.Ledger{Store: memory.New()}
+	seedGrant(t, ctx, l, "pending", "code", "sid", "alice", "app", time.Now())
+	if ok, err := l.PublishWithRefresh(ctx, "code", "sid", "access", "family", "old", false, false, time.Hour); err != nil || !ok {
+		t.Fatal("publish", err)
+	}
+	driver := l
+	driver.Store = &commitFailStore{Store: l.Store, commitOK: true, commitErr: ax.ErrDenied}
+	grant, ok, err := driver.RotateRefresh(ctx, "old", "next", "fresh", time.Hour, func([]byte) bool { return true })
+	if ok || !errors.Is(err, ax.ErrCommitUnknown) || grant.FamilyID != "" || grant.Payload != nil {
+		t.Fatal("unknown rotation exposed a grant", err)
+	}
+	if err := driver.RevokeGrant(ctx, "code"); !errors.Is(err, ax.ErrCommitUnknown) {
+		t.Fatal("unknown revocation", err)
+	}
+	if _, data, err := l.Token(ctx, "fresh"); err != nil || data != nil {
+		t.Fatal("committed revocation not visible", err)
 	}
 }

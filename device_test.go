@@ -187,3 +187,46 @@ func TestCheckedDeviceRedemption(t *testing.T) {
 		t.Fatalf("logout: %v %v", out.Status, err)
 	}
 }
+
+func TestDeviceClientRevision(t *testing.T) {
+	ctx := t.Context()
+	l := ax.Ledger{Store: memory.New()}
+	client, err := l.SaveClient(ctx, ax.ClientView{ID: "tv", Enabled: true, Audiences: []string{"api"}, Scopes: []string{"read"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const code = "BCDF-GHJK"
+	if err := l.BeginDevice(ctx, "device", code, "tv", "api", []string{"read"}, time.Minute, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.SaveClient(ctx, client); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := l.ApproveDevice(ctx, code, "alice", "sid", []byte("record")); ok || err != ax.ErrDenied {
+		t.Fatalf("stale approval: %v %v", ok, err)
+	}
+}
+
+func TestExpiredDevicePreservesReassignedUserCode(t *testing.T) {
+	ctx := t.Context()
+	now := time.Unix(1700000000, 0)
+	l := ax.Ledger{Store: memory.New(), Now: func() time.Time { return now }}
+	const userCode = "BCDF-GHJK"
+	begin := func(id string) {
+		if err := l.BeginDevice(ctx, id, userCode, "tv", "api", []string{"read"}, time.Minute, time.Second); err != nil {
+			t.Fatal(err)
+		}
+	}
+	begin("old")
+	if ok, err := l.DenyDevice(ctx, userCode); err != nil || !ok {
+		t.Fatal("denial", err)
+	}
+	now = now.Add(time.Minute)
+	begin("new")
+	if res, err := l.PollDevice(ctx, "old", "tv", "at", time.Minute); err != nil || res.Status != ax.DeviceExpired {
+		t.Fatal("expired poll", err)
+	}
+	if _, found, err := l.LookupDeviceByUserCode(ctx, userCode); err != nil || !found {
+		t.Fatal("new user code lost", err)
+	}
+}

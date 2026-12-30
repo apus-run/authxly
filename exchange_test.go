@@ -35,7 +35,7 @@ func TestTokenExchangePolicyAndScopeGuard(t *testing.T) {
 	_, err := deps.AuthorizeExchange(ctx, ax.TokenExchangeRequest{
 		ClientID:        "svc-a",
 		Subject:         "u1",
-		SourceScopes:    []string{"read"},
+		SourceScopes:    []string{"read", "admin"},
 		TargetAudience:  "api-b",
 		RequestedScopes: []string{"read"},
 	})
@@ -185,5 +185,44 @@ func TestLedgerPublishExchangeAndRevocation(t *testing.T) {
 	ok, err = l.PublishExchange(ctx, "xg-3", "xt-3", "sess-2", "svc-a", "u1", "api-b", []byte(`{"sub":"u1"}`), 5*time.Minute)
 	if err != nil || ok {
 		t.Fatalf("expected exchange rejected on revoked session, ok=%v err=%v", ok, err)
+	}
+}
+
+func TestExchangeDecisionBounds(t *testing.T) {
+	for _, tc := range []struct {
+		name, audience, scope string
+		requested             []string
+	}{
+		{"target", "other", "read", nil},
+		{"source", "reports", "write", nil},
+		{"duplicate", "reports", "read", []string{"read", "read"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := ax.Dependencies{Exchange: &ax.ExchangeConfig{Allow: func(context.Context, ax.TokenExchangeRequest) (ax.TokenExchangeDecision, bool, error) {
+				return ax.TokenExchangeDecision{Audience: tc.audience, Scopes: []string{tc.scope}}, true, nil
+			}}}
+			_, err := h.AuthorizeExchange(t.Context(), ax.TokenExchangeRequest{ClientID: "app", Subject: "alice", TargetAudience: "reports", SourceScopes: []string{"read"}, RequestedScopes: tc.requested})
+			if !errors.Is(err, ax.ErrDenied) {
+				t.Fatalf("expected denial, got %v", err)
+			}
+		})
+	}
+}
+
+func TestExchangeCleanupAtScheduledTime(t *testing.T) {
+	ctx := t.Context()
+	now := time.Unix(1700000000, 0)
+	l := ax.Ledger{Store: memory.New(), Now: func() time.Time { return now }}
+	if ok, err := l.PublishExchange(ctx, "exchange", "at", "sid", "app", "alice", "api", []byte("record"), time.Minute); err != nil || !ok {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Minute + time.Second)
+	if _, err := l.Cleanup(ctx, 10); err != nil {
+		t.Fatal(err)
+	}
+	for kind, key := range map[string]string{"grant": "exchange", "token": "at"} {
+		if found, err := l.Committed(ctx, kind, key); found || err != nil {
+			t.Errorf("%s not collected: %v", kind, err)
+		}
 	}
 }
