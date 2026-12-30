@@ -157,7 +157,7 @@ func TestLedgerLogoutIsolationAndRetry(t *testing.T) {
 
 	// Simulate EndSession timeout -> barrier & pending remain; user logs in again as S3 (A18).
 	issue("s3", "p3", "c3", "t3")
-	if err := l.RetryEndSession(ctx, "s1", func(context.Context, string) error {
+	if err := l.RetryLogout(ctx, "s1", func(context.Context, string) error {
 		return context.DeadlineExceeded
 	}); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("retry timeout err = %v, want DeadlineExceeded", err)
@@ -168,7 +168,7 @@ func TestLedgerLogoutIsolationAndRetry(t *testing.T) {
 
 	// Retry succeeds for exact S1 only; S2 and S3 remain active.
 	var ended []string
-	if err := l.RetryEndSession(ctx, "s1", func(_ context.Context, ref string) error {
+	if err := l.RetryLogout(ctx, "s1", func(_ context.Context, ref string) error {
 		ended = append(ended, ref)
 		return nil
 	}); err != nil {
@@ -226,7 +226,7 @@ func TestConsentAfterLogin(t *testing.T) {
 				t.Errorf("resuming login extended the consent window: %q, %v", q, err)
 			}
 			var started []string
-			_, err := l.DrainEvents(ctx, "https://op.example", 10, func(_ context.Context, e ax.Event) error {
+			_, err := l.DeliverEvents(ctx, 10, func(_ context.Context, e ax.Event) error {
 				if e.Kind == ax.EventInteractionStarted {
 					started = append(started, e.Reference)
 				}

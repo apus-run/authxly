@@ -266,10 +266,10 @@ func (l Ledger) LogoutPending(c context.Context, ref string) (bool, error) {
 	return pending && err == nil, err
 }
 
-// RetryEndSession retries terminating the exact pending sessionRef without
+// RetryLogout retries terminating the exact pending sessionRef without
 // affecting any newly created session. If End fails again, the revocation
 // barrier and pending marker remain intact.
-func (l Ledger) RetryEndSession(c context.Context, ref string, end func(context.Context, string) error) error {
+func (l Ledger) RetryLogout(c context.Context, ref string, end EndSession) error {
 	if ref == "" || end == nil {
 		return ErrDenied
 	}

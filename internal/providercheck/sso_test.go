@@ -505,7 +505,7 @@ func runSSOM14(t *testing.T, engine string) {
 	tokD3, _ := approveAndExchange(b3, cfgD3, sD3, nD3, vD3, lpD3, cD3)
 
 	// Retry EndSession for ref2 -> clears pending and must NOT touch ref3.
-	check(t, admin.RetryEndSession(t.Context(), ref2, endSession))
+	check(t, admin.RetryLogout(t.Context(), ref2, endSession))
 	pending, err = admin.LogoutPending(t.Context(), ref2)
 	check(t, err)
 	if pending {

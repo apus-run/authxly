@@ -41,19 +41,20 @@ func TestLogoutFairness(t *testing.T) {
 	}
 }
 
-func TestDrainEventsLeaseAndIssuer(t *testing.T) {
+func TestDeliverEventsLeaseAndIssuer(t *testing.T) {
 	c := t.Context()
 	l := ax.Ledger{Store: memory.New()}
 	if err := l.RevokeSession(c, "sess-1"); err != nil {
 		t.Fatal(err)
 	}
 	var got []ax.Event
-	n, err := l.DrainEvents(c, "https://id.example.org", 10, func(_ context.Context, e ax.Event) error {
+	l.Issuer = "https://id.example.org"
+	n, err := l.DeliverEvents(c, 10, func(_ context.Context, e ax.Event) error {
 		got = append(got, e)
 		return nil
 	})
 	if err != nil || n != 1 || len(got) != 1 {
-		t.Fatalf("DrainEvents = (%d, %v), got=%d", n, err, len(got))
+		t.Fatalf("DeliverEvents = (%d, %v), got=%d", n, err, len(got))
 	}
 	if got[0].Issuer != "https://id.example.org" || got[0].Kind != ax.EventSessionLogoutPending {
 		t.Fatalf("unexpected event: %+v", got[0])
@@ -526,7 +527,7 @@ func TestLegacyLogoutMarker(t *testing.T) {
 	}
 	calls := 0
 	for range 2 {
-		if err := l.RetryEndSession(ctx, "legacy", func(context.Context, string) error { calls++; return nil }); err != nil {
+		if err := l.RetryLogout(ctx, "legacy", func(context.Context, string) error { calls++; return nil }); err != nil {
 			t.Fatal(err)
 		}
 	}

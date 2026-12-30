@@ -258,7 +258,7 @@ func TestLogoutServiceEndToEnd(t *testing.T) {
 
 	// 7. Retry EndSession succeeds for exact s1.
 	failEnd.Store(false)
-	if err := ledger.RetryEndSession(ctx, "s1", deps.EndSession); err != nil {
+	if err := ledger.RetryLogout(ctx, "s1", deps.EndSession); err != nil {
 		t.Fatalf("retry end: %v", err)
 	}
 	if got, _ := endedRef.Load().(string); got != "s1" {

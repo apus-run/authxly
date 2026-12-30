@@ -47,21 +47,8 @@ func (l Ledger) emit(c context.Context, t Tx, kind, ref string, at time.Time) er
 	return pushWork(c, t, workEvents, workItem{Event: evt})
 }
 
-// DrainEvents delivers persisted outbox events in FIFO order per namespace
-// using a lease-protected queue. Supply the issuer bound to this store.
-// Delivery is at least once; consumers must deduplicate by Event.ID.
-func (l Ledger) DrainEvents(c context.Context, issuer string, limit int, deliver Deliver) (int, error) {
-	if issuer == "" || deliver == nil {
-		return 0, ErrDenied
-	}
-	return l.drainWork(c, workEvents, limit, func(ctx context.Context, w workItem) error {
-		w.Event.Issuer = issuer
-		return deliver(ctx, w.Event)
-	})
-}
-
 // DeliverEvents drains up to limit persisted outbox events in FIFO order using
-// l.Issuer. Prefer DrainEvents when passing the issuer explicitly.
+// l.Issuer for legacy events without an issuer. Never relabel another issuer's event.
 func (l Ledger) DeliverEvents(c context.Context, limit int, deliver Deliver) (int, error) {
 	if limit < 1 || limit > 1000 {
 		return 0, errors.New("deliver limit must be 1..1000")
@@ -72,6 +59,8 @@ func (l Ledger) DeliverEvents(c context.Context, limit int, deliver Deliver) (in
 	return l.drainWork(c, workEvents, limit, func(ctx context.Context, w workItem) error {
 		if w.Event.Issuer == "" {
 			w.Event.Issuer = l.Issuer
+		} else if l.Issuer != "" && w.Event.Issuer != l.Issuer {
+			return ErrConflict
 		}
 		return deliver(ctx, w.Event)
 	})
@@ -139,12 +128,6 @@ func (l Ledger) Committed(c context.Context, kind, ref string) (bool, error) {
 	return true, nil
 }
 
-// RetryLogout completes one pending host session termination for ref, preserving
-// the revocation barrier f/<ref>. It is a no-op if the session is no longer pending.
-func (l Ledger) RetryLogout(c context.Context, ref string, end EndSession) error {
-	return l.RetryEndSession(c, ref, end)
-}
-
 // RetryLogouts discovers and retries pending session ends after a restart.
 // Failed items are moved to the tail so one failing session does not block others.
 func (l Ledger) RetryLogouts(c context.Context, limit int, end EndSession) (int, error) {
@@ -164,6 +147,9 @@ func (l Ledger) drainWork(c context.Context, prefix string, limit int, run func(
 		return 0, ErrDenied
 	}
 	for n := 0; n < limit; n++ {
+		if err := context.Cause(c); err != nil {
+			return n, err
+		}
 		var w workItem
 		var head uint64
 		var key string
