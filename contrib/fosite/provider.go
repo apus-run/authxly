@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/endpoints"
 	"github.com/apus-run/authxly/internal/ssohttp"
 	jose "github.com/go-jose/go-jose/v4"
 )
@@ -37,15 +38,6 @@ const (
 	userInfoPath  = "/userinfo"
 )
 
-type methods = ax.Provider
-type Provider struct {
-	methods
-	routes *http.ServeMux
-	cfg    Config
-	db     ax.Ledger
-	keySet ax.KeySet
-}
-
 func jwksFromPublicKeys(pubs []ax.PublicKey) jose.JSONWebKeySet {
 	set := jose.JSONWebKeySet{Keys: make([]jose.JSONWebKey, 0, len(pubs))}
 	for _, pk := range pubs {
@@ -59,21 +51,9 @@ func jwksFromPublicKeys(pubs []ax.PublicKey) jose.JSONWebKeySet {
 	return set
 }
 
-var _ ax.Provider = (*Provider)(nil)
-
-func endpointRoutes() ax.Routes {
-	return ax.Routes{Authorize: authorizePath, Token: tokenPath, UserInfo: userInfoPath}
-}
-
-var _ http.Handler = (*Provider)(nil)
-
-func (p *Provider) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	p.routes.ServeHTTP(w, r)
-}
-
 // New builds a single-issuer OAuth2 and OpenID Connect provider.
 // Use NewService for machine-to-machine access without browser endpoints.
-func New(c Config, h Dependencies) (*Provider, error) {
+func New(c Config, h Dependencies, layers ...ax.EndpointMiddleware) (http.Handler, error) {
 	switch {
 	case len(c.Secret) < 32:
 		return nil, fmt.Errorf("fosite: secret must contain at least 32 bytes")
@@ -93,41 +73,13 @@ func New(c Config, h Dependencies) (*Provider, error) {
 		return nil, err
 	}
 	db := ax.Ledger{Store: h.Store, Issuer: c.Issuer, Registry: h.ClientRegistry}
-	c.Key = slices.Clone(c.Key)
-	keys := jose.JSONWebKeySet{}
-	if h.KeySet != nil {
-		sk, err := ax.ResolveSigningKey(context.Background(), h.KeySet)
-		if err != nil {
-			return nil, fmt.Errorf("fosite: invalid KeySet: %w", err)
-		}
-		if _, ok := sk.Signer.(*rsa.PrivateKey); !ok {
-			return nil, fmt.Errorf("fosite: KeySet active signing key must be *rsa.PrivateKey for ory/fosite")
-		}
-	} else {
-		key, err := x509.ParsePKCS1PrivateKey(c.Key)
-		if err != nil {
-			return nil, err
-		}
-		if key.N.BitLen() < 2048 {
-			return nil, fmt.Errorf("RSA key too short")
-		}
-		c.priv = key
-		active := x509.MarshalPKCS1PublicKey(&key.PublicKey)
-		c.kid = digest(string(active))
-		ids := map[string]bool{}
-		for _, der := range append([][]byte{active}, c.VerificationKeys...) {
-			pub, err := x509.ParsePKCS1PublicKey(der)
-			kid := digest(string(der))
-			if err != nil || pub.N.BitLen() < 2048 || ids[kid] {
-				return nil, fmt.Errorf("invalid or duplicate verification key")
-			}
-			ids[kid] = true
-			keys.Keys = append(keys.Keys, jose.JSONWebKey{Key: pub, KeyID: kid, Use: "sig", Algorithm: "RS256"})
-		}
+	keys, err := c.signingKeys(h.KeySet)
+	if err != nil {
+		return nil, err
 	}
-	mux := http.NewServeMux()
+	mux := new(endpoints.Router)
 	metadata := c.mountOAuth(mux, db, h)
-	mux.HandleFunc("GET /.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc(ax.EndpointDiscovery, "GET /.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
 		signingAlgs := []string{"RS256"}
 		if h.KeySet != nil {
 			pubs, err := ax.ResolvePublicKeys(r.Context(), h.KeySet)
@@ -173,7 +125,7 @@ func New(c Config, h Dependencies) (*Provider, error) {
 		}
 		jsonout(w, m)
 	})
-	mux.HandleFunc("GET /jwks", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc(ax.EndpointJWKS, "GET /jwks", func(w http.ResponseWriter, r *http.Request) {
 		if h.KeySet != nil {
 			pubs, err := ax.ResolvePublicKeys(r.Context(), h.KeySet)
 			if err != nil {
@@ -203,19 +155,19 @@ func New(c Config, h Dependencies) (*Provider, error) {
 				return verifyIDTokenHint(raw, c.Issuer, keys)
 			},
 		}
-		mux.Handle("/logout", logoutSvc.Handler())
+		mux.Handle(ax.EndpointLogout, "/logout", logoutSvc.Handler())
 	}
 	if h.Extensions.Device != nil {
-		mux.HandleFunc("POST /device/authorize", func(w http.ResponseWriter, r *http.Request) {
+		mux.HandleFunc(ax.EndpointDevice, "POST /device/authorize", func(w http.ResponseWriter, r *http.Request) {
 			c.beginDeviceAuth(w, r, db, h)
 		})
 	}
 	if h.Extensions.PAR != nil {
-		mux.HandleFunc("POST /par", func(w http.ResponseWriter, r *http.Request) {
+		mux.HandleFunc(ax.EndpointPAR, "POST /par", func(w http.ResponseWriter, r *http.Request) {
 			c.pushAuthRequest(w, r, db, h)
 		})
 	}
-	mux.HandleFunc("GET "+userInfoPath, func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc(ax.EndpointUserInfo, "GET "+userInfoPath, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if !ok || token == "" {
@@ -250,19 +202,44 @@ func New(c Config, h Dependencies) (*Provider, error) {
 		return nil, err
 	}
 
-	p := &Provider{routes: mux, cfg: c, db: db, keySet: h.KeySet}
-	ops, err := endpointRoutes().Bind(p)
-	if err != nil {
-		return nil, err
-	}
-	p.methods = ops
-	return p, nil
+	return mux.Handler(nil, layers...)
 }
 
 func digest(s string) string { return ssohttp.Digest(s) }
 func random() string         { return ssohttp.RandomToken() }
 
-// Decorate keeps the original provider usable and returns an independent chain.
-func (p *Provider) Decorate(ds ...ax.Decorator) (http.Handler, error) {
-	return endpointRoutes().Decorate(p, ds...)
+func (c *Config) signingKeys(keySet ax.KeySet) (jose.JSONWebKeySet, error) {
+	c.Key = slices.Clone(c.Key)
+	keys := jose.JSONWebKeySet{}
+	if keySet != nil {
+		sk, err := ax.ResolveSigningKey(context.Background(), keySet)
+		if err != nil {
+			return jose.JSONWebKeySet{}, fmt.Errorf("fosite: invalid KeySet: %w", err)
+		}
+		if _, ok := sk.Signer.(*rsa.PrivateKey); !ok {
+			return jose.JSONWebKeySet{}, fmt.Errorf("fosite: KeySet active signing key must be *rsa.PrivateKey for ory/fosite")
+		}
+	} else {
+		key, err := x509.ParsePKCS1PrivateKey(c.Key)
+		if err != nil {
+			return jose.JSONWebKeySet{}, err
+		}
+		if key.N.BitLen() < 2048 {
+			return jose.JSONWebKeySet{}, fmt.Errorf("RSA key too short")
+		}
+		c.priv = key
+		active := x509.MarshalPKCS1PublicKey(&key.PublicKey)
+		c.kid = digest(string(active))
+		ids := map[string]bool{}
+		for _, der := range append([][]byte{active}, c.VerificationKeys...) {
+			pub, err := x509.ParsePKCS1PublicKey(der)
+			kid := digest(string(der))
+			if err != nil || pub.N.BitLen() < 2048 || ids[kid] {
+				return jose.JSONWebKeySet{}, fmt.Errorf("invalid or duplicate verification key")
+			}
+			ids[kid] = true
+			keys.Keys = append(keys.Keys, jose.JSONWebKey{Key: pub, KeyID: kid, Use: "sig", Algorithm: "RS256"})
+		}
+	}
+	return keys, nil
 }

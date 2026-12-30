@@ -9,7 +9,6 @@ import (
 	"go/token"
 	"go/types"
 	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"reflect"
@@ -22,20 +21,6 @@ import (
 const rootModule = "github.com/apus-run/authxly"
 
 // Test both directions: consumers and third-party implementations must still compile.
-type oauthContract interface {
-	Authorize(http.ResponseWriter, *http.Request)
-	Token(http.ResponseWriter, *http.Request)
-}
-type oidcContract interface {
-	Discovery(http.ResponseWriter, *http.Request)
-	JWKS(http.ResponseWriter, *http.Request)
-	UserInfo(http.ResponseWriter, *http.Request)
-}
-type fullContract interface {
-	oauthContract
-	oidcContract
-}
-
 type registryContract interface {
 	Client(context.Context, ax.ClientID) (ax.Client, error)
 	VerifySecret(context.Context, ax.ClientID, string) error
@@ -60,11 +45,8 @@ type storeContract interface {
 	Update(context.Context, func(ax.Tx) error) error
 }
 
-func TestFrozenProviderContracts(t *testing.T) {
+func TestStoreContracts(t *testing.T) {
 	for _, pair := range [][2]reflect.Type{
-		{reflect.TypeFor[ax.OAuth2Provider](), reflect.TypeFor[oauthContract]()},
-		{reflect.TypeFor[ax.OIDCProvider](), reflect.TypeFor[oidcContract]()},
-		{reflect.TypeFor[ax.Provider](), reflect.TypeFor[fullContract]()},
 		{reflect.TypeFor[ax.Reader](), reflect.TypeFor[readerContract]()},
 		{reflect.TypeFor[ax.Store](), reflect.TypeFor[storeContract]()},
 		{reflect.TypeFor[ax.Tx](), reflect.TypeFor[txContract]()},

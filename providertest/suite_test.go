@@ -40,7 +40,7 @@ func shaHex(s string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func newTestProvider(t *testing.T) (http.Handler, ax.Provider, ax.Routes) {
+func newTestProvider(t *testing.T) http.Handler {
 	t.Helper()
 	store := memory.New()
 	ledger := ax.Ledger{Store: store, Issuer: testIssuer}
@@ -240,18 +240,11 @@ func newTestProvider(t *testing.T) (http.Handler, ax.Provider, ax.Routes) {
 		w.WriteHeader(http.StatusOK)
 	})
 
-	routes := ax.Routes{Authorize: "/authorize", Token: "/token", UserInfo: "/userinfo"}
-	prov, err := routes.Bind(mux)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return mux, prov, routes
+	return mux
 }
 
 func TestProviderTestSuiteSelfCheck(t *testing.T) {
-	handler, prov, routes := newTestProvider(t)
-
-	RunProviderContract(t, prov, routes)
+	handler := newTestProvider(t)
 	Run(t, Harness{
 		Issuer:  testIssuer,
 		Handler: handler,

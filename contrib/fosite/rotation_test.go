@@ -29,7 +29,7 @@ func verifyOverlap(t *testing.T, c Config, h Dependencies, raw string) {
 		p, e := New(c, h)
 		must(e)
 		w := httptest.NewRecorder()
-		p.JWKS(w, httptest.NewRequest("GET", "/jwks", nil))
+		p.ServeHTTP(w, httptest.NewRequest("GET", "/jwks", nil))
 		var set jose.JSONWebKeySet
 		must(json.Unmarshal(w.Body.Bytes(), &set))
 		return set

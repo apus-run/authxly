@@ -12,13 +12,14 @@ import (
 
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/internal/check"
+	"github.com/apus-run/authxly/internal/endpoints"
 )
 
 // NewService serves client_credentials only. Supply an issuer, audience,
 // confidential clients, Store and AllowService. Dynamic clients also require
 // ClientRegistry. ResourceAuth enables introspection and revocation.
 // No browser routes, redirects, host sessions or signing keys are required.
-func NewService(c Config, h Dependencies) (http.Handler, error) {
+func NewService(c Config, h Dependencies, layers ...ax.EndpointMiddleware) (http.Handler, error) {
 	switch {
 	case check.Nil(h.Store):
 		return nil, fmt.Errorf("fosite: missing Store")
@@ -33,13 +34,13 @@ func NewService(c Config, h Dependencies) (http.Handler, error) {
 	if err := c.prepareClients(&h); err != nil {
 		return nil, err
 	}
-	mux := http.NewServeMux()
+	mux := new(endpoints.Router)
 	metadata := c.mountOAuth(mux, ax.Ledger{Store: h.Store, Issuer: c.Issuer, Registry: h.ClientRegistry}, h)
 	metadata["response_types_supported"] = []string{}
-	mux.HandleFunc("GET /.well-known/oauth-authorization-server", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc(ax.EndpointDiscovery, "GET /.well-known/oauth-authorization-server", func(w http.ResponseWriter, r *http.Request) {
 		jsonout(w, metadata)
 	})
-	return mux, nil
+	return mux.Handler(nil, layers...)
 }
 
 func (c Config) issueServiceToken(w http.ResponseWriter, r *http.Request, db ax.Ledger, h Dependencies, v url.Values) {

@@ -64,7 +64,7 @@ func registerSecret(t *testing.T, admin ax.Ledger, id, secret string) {
 	check(t, err)
 	check(t, admin.SaveClientSecrets(t.Context(), id, []ax.ClientSecret{{ID: "current", Hash: hash}}))
 }
-func build(t *testing.T, name, issuer, secret string, deps ax.Dependencies, ds ...ax.Decorator) http.Handler {
+func build(t *testing.T, name, issuer, secret string, deps ax.Dependencies, ds ...ax.EndpointMiddleware) http.Handler {
 	if deps.ClientRegistry == nil {
 		deps.ClientRegistry = testClients(t, secret)
 	}
@@ -77,16 +77,11 @@ func build(t *testing.T, name, issuer, secret string, deps ax.Dependencies, ds .
 		check(t, err)
 		cfg.Key = x509.MarshalPKCS1PrivateKey(key)
 	}
-	h, e := f.New(cfg, deps)
+	h, e := f.New(cfg, deps, ds...)
 	check(t, e)
-	if len(ds) > 0 {
-		wrapped, e := h.Decorate(ds...)
-		check(t, e)
-		return wrapped
-	}
 	return h
 }
-func buildZitadel(t *testing.T, issuer string, base op.Storage, deps ax.Dependencies, ds ...ax.Decorator) http.Handler {
+func buildZitadel(t *testing.T, issuer string, base op.Storage, deps ax.Dependencies, ds ...ax.EndpointMiddleware) http.Handler {
 	store, e := z.NewStorage(base, deps, "api")
 	check(t, e)
 	cfg := &op.Config{CodeMethodS256: true, CryptoKeyId: "test"}
@@ -101,7 +96,7 @@ func buildZitadel(t *testing.T, issuer string, base op.Storage, deps ax.Dependen
 	}
 	p, e := op.NewProvider(cfg, store, op.StaticIssuer(issuer), opts...)
 	check(t, e)
-	h, err := z.NewDecorated(p, nil, ds...)
+	h, err := z.New(p, nil, ds...)
 	check(t, err)
 	return h
 }
@@ -234,17 +229,19 @@ func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue,
 	srv := httptest.NewUnstartedServer(nil)
 	issuer := "https://" + srv.Listener.Addr().String()
 	secret := oauth2.GenerateVerifier()
+	management, err := ax.NewAdmin(issuer, admin.Store)
+	check(t, err)
 	if mode == "manage" || mode == "revision" {
 		registerSecret(t, admin, "web", secret)
-		deps.ClientRegistry = admin
+		deps.ClientRegistry = management.Clients()
 	}
 	var calls atomic.Int64
 	var tr trace
-	var ds []ax.Decorator
+	var ds []ax.EndpointMiddleware
 	if mode == "layers" {
 		ds = tr.layers()
 	} else if mode == "compose" {
-		ds = []ax.Decorator{tr.compose}
+		ds = []ax.EndpointMiddleware{tr.compose}
 	}
 	h := ax.Wrap(build(t, name, issuer, secret, deps, ds...), func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1); next.ServeHTTP(w, r) })
@@ -356,7 +353,7 @@ func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue,
 		if mode == "revision" && i == 0 {
 			// A09: change only the revision after rendering. All client
 			// permissions and the browser session remain valid.
-			updated, err := admin.SaveClient(ctx, view)
+			updated, err := management.SaveClient(ctx, view)
 			check(t, err)
 			if updated.Revision == view.Revision {
 				t.Fatal("revision did not advance")
@@ -533,18 +530,18 @@ func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue,
 			switch i {
 			case 0:
 				for range 2 {
-					check(t, admin.RevokeGrant(ctx, ref))
+					check(t, management.RevokeGrant(ctx, ax.GrantID(ref)))
 				}
 			case 1:
 				for _, on := range []bool{false, true} {
 					view.Enabled = on
-					view, e = admin.SaveClient(ctx, view)
+					view, e = management.SaveClient(ctx, view)
 					check(t, e)
 					assertActive(tok, false)
 				}
 			case 2:
 				for _, on := range []bool{false, true} {
-					check(t, admin.SetSubjectEnabled(ctx, id.Subject, on))
+					check(t, management.SetSubjectEnabled(ctx, ax.SubjectID(id.Subject), on))
 					assertActive(tok, false)
 				}
 			}

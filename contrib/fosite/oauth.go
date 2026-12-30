@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/endpoints"
 	"github.com/apus-run/authxly/internal/tokenhttp"
 )
 
@@ -14,9 +15,9 @@ func jsonout(w http.ResponseWriter, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-func (c Config) mountOAuth(mux *http.ServeMux, db ax.Ledger, h Dependencies) map[string]any {
+func (c Config) mountOAuth(mux *endpoints.Router, db ax.Ledger, h Dependencies) map[string]any {
 	grantTypes, token := c.tokenHandler(db, h)
-	mux.HandleFunc("POST "+tokenPath, token)
+	mux.HandleFunc(ax.EndpointToken, "POST "+tokenPath, token)
 	methods := []string{"client_secret_basic"}
 	static, known := h.ClientRegistry.(*ax.StaticClients)
 	if !c.serviceOnly && (!known || static.HasPublicClients()) {
@@ -33,8 +34,8 @@ func (c Config) mountOAuth(mux *http.ServeMux, db ax.Ledger, h Dependencies) map
 		metadata["revocation_endpoint"] = c.Issuer + "/revoke"
 		metadata["introspection_endpoint_auth_methods_supported"] = []string{"client_secret_basic"}
 		metadata["revocation_endpoint_auth_methods_supported"] = methods
-		mux.HandleFunc("/introspect", c.resourceHandler(h, false))
-		mux.HandleFunc("/revoke", c.resourceHandler(h, true))
+		mux.HandleFunc(ax.EndpointIntrospect, "/introspect", c.resourceHandler(h, false))
+		mux.HandleFunc(ax.EndpointRevoke, "/revoke", c.resourceHandler(h, true))
 	}
 	return metadata
 }

@@ -97,7 +97,7 @@ func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 	deviceSecret := oauth2.GenerateVerifier()
 
 	var denyDevice atomic.Bool
-	op, err := f.New(f.Config{
+	config := f.Config{
 		Issuer:   issuer,
 		Audience: "api",
 		Key:      x509.MarshalPKCS1PrivateKey(opKey),
@@ -116,7 +116,8 @@ func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 				Scopes: []string{"read"},
 			}},
 		},
-	}, ax.Dependencies{
+	}
+	deps := ax.Dependencies{
 		Store: scopedStore,
 		Browser: ax.Browser{
 			Login:  sessions,
@@ -176,7 +177,10 @@ func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 				},
 			},
 		},
-	})
+	}
+	op, err := f.New(config, deps)
+	check(t, err)
+	devices, err := f.NewDevices(config, deps)
 	check(t, err)
 	srv.Config.Handler = op
 	srv.StartTLS()
@@ -584,7 +588,7 @@ func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 		}
 
 		// The provider builds the device record from the stored request.
-		approved, err := op.ApproveDevice(t.Context(), devResp.UserCode, "alice", sessionRef)
+		approved, err := devices.Approve(t.Context(), f.DeviceApproval{UserCode: devResp.UserCode, Subject: "alice", Session: ax.SessionRef(sessionRef)})
 		check(t, err)
 		if !approved {
 			t.Fatal("ApproveDevice returned approved=false")

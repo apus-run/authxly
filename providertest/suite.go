@@ -1,5 +1,5 @@
 // Package providertest provides a reusable, zero-dependency protocol contract
-// and security regression suite for any authxly.Provider or OAuth 2.0 / OIDC
+// and security regression suite for any OAuth 2.0 / OIDC
 // http.Handler implementation.
 package providertest
 
@@ -15,10 +15,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
-
-	ax "github.com/apus-run/authxly"
 )
 
 // ClientConfig describes a registered OAuth 2.0 / OIDC client or resource
@@ -679,41 +676,5 @@ func assertNoStore(t *testing.T, resp *http.Response) {
 	t.Helper()
 	if !strings.Contains(strings.ToLower(resp.Header.Get("Cache-Control")), "no-store") {
 		t.Errorf("Cache-Control = %q, want no-store", resp.Header.Get("Cache-Control"))
-	}
-}
-
-type countDecorator struct {
-	ax.Provider
-	hits *atomic.Int64
-}
-
-func (d countDecorator) Token(w http.ResponseWriter, r *http.Request) {
-	d.hits.Add(1)
-	d.Provider.Token(w, r)
-}
-
-// RunProviderContract verifies that a custom authxly.Provider works cleanly
-// with Routes.Handler and Decorator composition without bypassing outer layers.
-func RunProviderContract(t *testing.T, p ax.Provider, routes ax.Routes) {
-	t.Helper()
-	var hits atomic.Int64
-	h, err := routes.Handler(p, nil, func(next ax.Provider) ax.Provider {
-		return countDecorator{Provider: next, hits: &hits}
-	})
-	if err != nil {
-		t.Fatalf("routes.Handler: %v", err)
-	}
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, routes.Token, nil)
-	h.ServeHTTP(rec, req)
-	if hits.Load() != 1 {
-		t.Errorf("Token decorator hits = %d, want 1", hits.Load())
-	}
-
-	// Unmatched path with nil fallback must return 404.
-	rec404 := httptest.NewRecorder()
-	h.ServeHTTP(rec404, httptest.NewRequest(http.MethodGet, "/__providertest_not_found__", nil))
-	if rec404.Code != http.StatusNotFound {
-		t.Errorf("unmatched path status = %d, want 404", rec404.Code)
 	}
 }

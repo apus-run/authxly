@@ -15,64 +15,45 @@ import (
 	"github.com/zitadel/oidc/v3/pkg/op"
 
 	"github.com/apus-run/authxly/internal/check"
+	"github.com/apus-run/authxly/internal/endpoints"
 	"github.com/apus-run/authxly/internal/ssohttp"
 	"github.com/apus-run/authxly/internal/tokenhttp"
 )
 
-type methods = ax.Provider
-type Provider struct {
-	methods
-	mux    *http.ServeMux
-	routes ax.Routes
-}
-
-var _ ax.Provider = (*Provider)(nil)
-var _ http.Handler = (*Provider)(nil)
-
 // New uses Dependencies.Browser.UI with the ledger adapter. Pass nil for login in that
 // case. A native OP with other storage requires its own /login/ handler.
-func New(p op.OpenIDProvider, login http.Handler) (*Provider, error) {
+func New(p op.OpenIDProvider, login http.Handler, layers ...ax.EndpointMiddleware) (http.Handler, error) {
 	if check.Nil(p) {
 		return nil, errors.New("zitadel: provider required")
 	}
-	routes := ax.Routes{Authorize: p.AuthorizationEndpoint().Relative(), Token: p.TokenEndpoint().Relative(), UserInfo: p.UserinfoEndpoint().Relative(), Discovery: oidc.DiscoveryEndpoint, JWKS: p.KeysEndpoint().Relative()}
-	loginPath := func(path string) bool { return path == "/login" || strings.HasPrefix(path, "/login/") }
-	for _, v := range []string{routes.Authorize, routes.Token, routes.UserInfo, routes.JWKS} {
-		if v == "" || loginPath(v) {
-			return nil, errors.New("zitadel: missing endpoint or login route conflict")
+	authorize, token := p.AuthorizationEndpoint().Relative(), p.TokenEndpoint().Relative()
+	userinfo, keys := p.UserinfoEndpoint().Relative(), p.KeysEndpoint().Relative()
+	callback := authorize + "/callback"
+	ip, rp, ep := p.IntrospectionEndpoint().Relative(), p.RevocationEndpoint().Relative(), p.EndSessionEndpoint().Relative()
+	for _, v := range []string{authorize, token, userinfo, keys, ip, rp, ep} {
+		if v == "/login" || strings.HasPrefix(v, "/login/") {
+			return nil, errors.New("zitadel: login route conflict")
 		}
 	}
-	mux := http.NewServeMux()
-	ops, e := routes.Bind(mux)
-	if e != nil {
-		return nil, e
-	}
+	mux := new(endpoints.Router)
+	mux.Handle(ax.EndpointJWKS, keys, p)
 	if st, ok := p.Storage().(*Storage); ok {
 		if login != nil {
 			return nil, errors.New("zitadel: use Dependencies.Browser.UI with ledger storage")
 		}
 		flow := &ssohttp.Flow{Host: st.deps, Audience: st.audience, Issuer: op.IssuerFromContext, Callback: op.AuthCallbackURL(p)}
-		mux.Handle(routes.Authorize, browser(flow, p))
+		mux.Handle(ax.EndpointAuthorize, authorize, browser(flow, p))
 
-		ip, rp, ep := p.IntrospectionEndpoint().Relative(), p.RevocationEndpoint().Relative(), p.EndSessionEndpoint().Relative()
-		callback := routes.Authorize + "/callback"
-		seen := map[string]bool{routes.Authorize: true, routes.Token: true, routes.Discovery: true, routes.JWKS: true, routes.UserInfo: true}
-		for _, v := range []string{callback, ip, rp, ep} {
-			if v == "" || v == "/" || seen[v] || loginPath(v) || strings.ContainsAny(v, "{} ?#%") || strings.HasSuffix(v, "/") {
-				return nil, errors.New("zitadel: invalid optional service route")
-			}
-			seen[v] = true
-		}
 		// The native OP otherwise reports storage outages as 400 or 403
 		// and can expose the underlying error on the callback.
 		checked := withDependencyErrors(p)
-		mux.Handle(callback, browser(flow, checked))
-		mux.Handle(routes.Token, checked)
-		mux.Handle(routes.UserInfo, checked)
+		mux.Handle(ax.EndpointCallback, callback, browser(flow, checked))
+		mux.Handle(ax.EndpointToken, token, checked)
+		mux.Handle(ax.EndpointUserInfo, userinfo, checked)
 		intercept := op.NewIssuerInterceptor(p.IssuerFromRequest)
 		enabled := st.deps.Tokens.ResourceAuth != nil
 		logoutEnabled := st.deps.Browser.EndSession != nil
-		mux.Handle("GET "+oidc.DiscoveryEndpoint, intercept.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mux.Handle(ax.EndpointDiscovery, "GET "+oidc.DiscoveryEndpoint, intercept.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			m := op.CreateDiscoveryConfig(r.Context(), p, st)
 			// The native defaults include flows the ledger adapter cannot serve.
 			m.GrantTypesSupported = []oidc.GrantType{oidc.GrantTypeCode}
@@ -105,7 +86,7 @@ func New(p op.OpenIDProvider, login http.Handler) (*Provider, error) {
 			op.Discover(w, m)
 		}))
 		if !logoutEnabled {
-			mux.Handle(ep, http.NotFoundHandler())
+			mux.Block(ep)
 		} else {
 			logoutSvc := ssohttp.LogoutService{
 				Host:   st.deps,
@@ -114,11 +95,11 @@ func New(p op.OpenIDProvider, login http.Handler) (*Provider, error) {
 					return verifyIDTokenHint(ctx, raw, op.IssuerFromContext(ctx), st)
 				},
 			}
-			mux.Handle(ep, intercept.Handler(logoutSvc.Handler()))
+			mux.Handle(ax.EndpointLogout, ep, intercept.Handler(logoutSvc.Handler()))
 		}
 		if !enabled {
-			mux.Handle(ip, http.NotFoundHandler())
-			mux.Handle(rp, http.NotFoundHandler())
+			mux.Block(ip)
+			mux.Block(rp)
 		} else {
 			svc := tokenhttp.Service{Host: st.deps, Issuer: p.IssuerFromRequest,
 				Client: func(c context.Context, id, secret string) error {
@@ -139,8 +120,8 @@ func New(p op.OpenIDProvider, login http.Handler) (*Provider, error) {
 					return hash(id), sub
 				},
 			}
-			mux.Handle(ip, intercept.Handler(svc.Handler(false)))
-			mux.Handle(rp, intercept.Handler(svc.Handler(true)))
+			mux.Handle(ax.EndpointIntrospect, ip, intercept.Handler(svc.Handler(false)))
+			mux.Handle(ax.EndpointRevoke, rp, intercept.Handler(svc.Handler(true)))
 		}
 		if err := flow.Mount(mux, intercept.Handler); err != nil {
 			return nil, err
@@ -149,21 +130,20 @@ func New(p op.OpenIDProvider, login http.Handler) (*Provider, error) {
 		if check.Nil(login) {
 			return nil, errors.New("zitadel: native login required")
 		}
-		mux.Handle("/login/", login)
+		mux.Handle(ax.EndpointDiscovery, oidc.DiscoveryEndpoint, p)
+		mux.Handle(ax.EndpointAuthorize, authorize, p)
+		mux.Handle(ax.EndpointCallback, callback, p)
+		mux.Handle(ax.EndpointToken, token, p)
+		mux.Handle(ax.EndpointUserInfo, userinfo, p)
+		mux.Handle(ax.EndpointIntrospect, ip, p)
+		mux.Handle(ax.EndpointRevoke, rp, p)
+		mux.Handle(ax.EndpointLogout, ep, p)
+		native := http.NewServeMux()
+		native.Handle("/login/", login)
+		native.Handle("/", p)
+		return mux.Handler(native, layers...)
 	}
-	mux.Handle("/", p)
-	return &Provider{ops, mux, routes}, nil
-}
-func (p *Provider) ServeHTTP(w http.ResponseWriter, r *http.Request) { p.mux.ServeHTTP(w, r) }
-func (p *Provider) Decorate(ds ...ax.Decorator) (http.Handler, error) {
-	return p.routes.Decorate(p, ds...)
-}
-func NewDecorated(p op.OpenIDProvider, login http.Handler, ds ...ax.Decorator) (http.Handler, error) {
-	base, e := New(p, login)
-	if e != nil {
-		return nil, e
-	}
-	return base.Decorate(ds...)
+	return mux.Handler(p, layers...)
 }
 
 type dependencyKey struct{}

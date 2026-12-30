@@ -65,9 +65,6 @@ type Event struct {
 // Deliver consumes one outbox event. Consumers must deduplicate by Event.ID.
 type Deliver func(context.Context, Event) error
 
-// Decorator wraps one provider at assembly time. Its result must be concurrency safe.
-type Decorator func(Provider) Provider
-
 // Middleware wraps an http.Handler.
 type Middleware func(http.Handler) http.Handler
 

@@ -156,7 +156,10 @@ func TestP1M2FositeEndToEnd(t *testing.T) {
 	registerSecret(t, directory, "svc", svcSecret)
 	registry := &hostRegistry{ClientRegistry: directory}
 	deps.ClientRegistry = registry
-	fp, err := f.New(f.Config{Issuer: issuer, Audience: "api", Key: x509.MarshalPKCS1PrivateKey(privKey), Secret: oauth2.GenerateVerifier(), BackChannelLogout: true}, deps)
+	cfg := f.Config{Issuer: issuer, Audience: "api", Key: x509.MarshalPKCS1PrivateKey(privKey), Secret: oauth2.GenerateVerifier(), BackChannelLogout: true}
+	fp, err := f.New(cfg, deps)
+	check(t, err)
+	notify, err := f.NewLogoutNotifier(cfg, deps, rpBCL.Client())
 	check(t, err)
 
 	srv.Config.Handler = fp
@@ -411,7 +414,7 @@ func TestP1M2FositeEndToEnd(t *testing.T) {
 		t.Fatalf("M2.2 expected 400 after family revocation, got %d", afterReuseRes.StatusCode)
 	}
 
-	// Step 4 (M2.5): Confirm central logout -> DeliverLogoutJobs via fp.NotifyLogout -> verify RS256 logout+jwt.
+	// Step 4 (M2.5): Confirm central logout -> deliver via the tenant worker -> verify RS256 logout+jwt.
 	getL, err := browser.Get(meta.EndSessionEndpoint + "?" + url.Values{"id_token_hint": {rawID1}, "post_logout_redirect_uri": {logoutURI}}.Encode())
 	check(t, err)
 	var lc ax.LogoutConfirmation
@@ -432,14 +435,18 @@ func TestP1M2FositeEndToEnd(t *testing.T) {
 	}
 
 	registry.down.Store(true)
-	failed, err := admin.DeliverLogoutJobs(t.Context(), 10, fp.NotifyLogout(rpBCL.Client()))
+	tenant, err := ax.NewAdmin(issuer, store)
+	check(t, err)
+	worker, err := tenant.Worker(ax.WorkerConfig{BatchSize: 10, NotifyLogout: notify})
+	check(t, err)
+	failed, err := admin.DeliverLogoutJobs(t.Context(), 10, notify)
 	check(t, err)
 	if failed.Failed != 2 || failed.Delivered != 0 || failed.Skipped != 0 {
 		t.Fatalf("registry outage lost jobs: %+v", failed)
 	}
 	registry.down.Store(false)
 	registry.invalid.Store(true)
-	failed, err = admin.DeliverLogoutJobs(t.Context(), 10, fp.NotifyLogout(rpBCL.Client()))
+	failed, err = admin.DeliverLogoutJobs(t.Context(), 10, notify)
 	check(t, err)
 	if failed.Failed != 2 || failed.Delivered != 0 || failed.Skipped != 0 {
 		t.Fatalf("invalid directory response lost jobs: %+v", failed)
@@ -450,7 +457,8 @@ func TestP1M2FositeEndToEnd(t *testing.T) {
 	web.BackChannelLogoutURI = rpBCL.URL + "/current-logout"
 	_, err = directory.SaveClient(t.Context(), web)
 	check(t, err)
-	rep, err := admin.DeliverLogoutJobs(t.Context(), 10, fp.NotifyLogout(rpBCL.Client()))
+	report, err := worker.RunOnce(t.Context())
+	rep := report.Notifications
 	check(t, err)
 	if rep.Delivered != 1 || rep.Skipped != 1 || rep.Failed != 0 {
 		t.Fatalf("M2.5 DeliverLogoutJobs report=%+v", rep)

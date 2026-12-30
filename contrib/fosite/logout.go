@@ -56,19 +56,26 @@ func verifyIDTokenHint(raw, issuer string, keys jose.JSONWebKeySet) (string, str
 	return "", "", false
 }
 
-// NotifyLogout returns an authxly.NotifyLogout callback that signs an OIDC
+// NewLogoutNotifier returns an authxly.NotifyLogout callback that signs an OIDC
 // Back-Channel Logout 1.0 RS256 logout+jwt token and delivers it via HTTPS POST
 // to the client's registered BackChannelLogoutURI. Clients without a configured
 // BackChannelLogoutURI are skipped cleanly.
-func (p *Provider) NotifyLogout(httpClient *http.Client) ax.NotifyLogout {
+func NewLogoutNotifier(c Config, h Dependencies, httpClient *http.Client) (ax.NotifyLogout, error) {
+	if !c.BackChannelLogout || !ax.ValidRedirectURI(c.Issuer, false) {
+		return nil, ax.ErrInvalid
+	}
+	if err := c.prepareClients(&h); err != nil {
+		return nil, err
+	}
+	if _, err := c.signingKeys(h.KeySet); err != nil {
+		return nil, err
+	}
+	keySet := h.KeySet
 	return func(ctx context.Context, job ax.LogoutJob) error {
 		if job.ClientID == "" || job.EventID == "" || (job.Subject == "" && job.SID == "") {
 			return ax.ErrDenied
 		}
-		if !p.cfg.BackChannelLogout {
-			return ax.ErrNoLogoutTarget
-		}
-		client, found, err := p.cfg.resolveClient(ctx, job.ClientID)
+		client, found, err := c.resolveClient(ctx, job.ClientID)
 		if err != nil {
 			return err
 		}
@@ -77,15 +84,12 @@ func (p *Provider) NotifyLogout(httpClient *http.Client) ax.NotifyLogout {
 		}
 		targetURI := client.BackChannelLogoutURI
 		now := time.Now()
-		if p.db.Now != nil {
-			now = p.db.Now()
-		}
 		sid := job.SID
 		if sid == "" && job.SessionRef != "" {
-			sid = ax.SessionID(p.cfg.Issuer, job.ClientID, job.SessionRef)
+			sid = ax.SessionID(c.Issuer, job.ClientID, job.SessionRef)
 		}
 		claims := ax.BackChannelLogoutClaims{
-			Issuer:   p.cfg.Issuer,
+			Issuer:   c.Issuer,
 			Subject:  job.Subject,
 			Audience: job.ClientID,
 			IssuedAt: now.Unix(),
@@ -99,10 +103,10 @@ func (p *Provider) NotifyLogout(httpClient *http.Client) ax.NotifyLogout {
 			return err
 		}
 		alg := jose.RS256
-		var signKey any = p.cfg.priv
-		kid := p.cfg.kid
-		if p.keySet != nil {
-			sk, err := ax.ResolveSigningKey(ctx, p.keySet)
+		var signKey any = c.priv
+		kid := c.kid
+		if keySet != nil {
+			sk, err := ax.ResolveSigningKey(ctx, keySet)
 			if err != nil {
 				return err
 			}
@@ -126,5 +130,5 @@ func (p *Provider) NotifyLogout(httpClient *http.Client) ax.NotifyLogout {
 			return err
 		}
 		return ax.DeliverBackChannelHTTP(ctx, httpClient, targetURI, logoutToken)
-	}
+	}, nil
 }

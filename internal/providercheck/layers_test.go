@@ -25,27 +25,16 @@ func (t *trace) want(tb *testing.T, expected string) {
 	}
 }
 
-type gate struct {
-	authxly.Provider
-	trace *trace
-}
-
-func (g gate) Pause() { g.trace.reject.Store(true) }
-func (g gate) Token(w http.ResponseWriter, r *http.Request) {
-	if g.trace.reject.Swap(false) {
-		g.trace.add("!")
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Cache-Control", "no-store")
-		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = w.Write([]byte(`{"error":"temporarily_unavailable"}`))
-		return
-	}
-	g.Provider.Token(w, r)
-}
-
-func (t *trace) layers() []authxly.Decorator {
-	token := func(label string) authxly.Middleware {
-		return func(next http.Handler) http.Handler {
+func (t *trace) layers() []authxly.EndpointMiddleware {
+	t.reject.Store(true)
+	token := func(label string) authxly.EndpointMiddleware {
+		return func(e authxly.Endpoint, next http.Handler) http.Handler {
+			if e == authxly.EndpointUserInfo && label == "A" {
+				return t.compose(e, next)
+			}
+			if e != authxly.EndpointToken {
+				return next
+			}
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				t.add(label)
 				defer t.add("/" + label)
@@ -53,58 +42,32 @@ func (t *trace) layers() []authxly.Decorator {
 			})
 		}
 	}
-	outer := authxly.EndpointMiddleware{
-		Token: token("A"),
-		UserInfo: func(next http.Handler) http.Handler {
-			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				t.add("U")
-				next.ServeHTTP(w, r)
-			})
-		},
+	gate := func(e authxly.Endpoint, next http.Handler) http.Handler {
+		if e != authxly.EndpointToken {
+			return next
+		}
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if t.reject.Swap(false) {
+				t.add("!")
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Cache-Control", "no-store")
+				w.WriteHeader(503)
+				_, _ = w.Write([]byte(`{"error":"temporarily_unavailable"}`))
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
 	}
-	inner := authxly.EndpointMiddleware{Token: token("B")}
-	return []authxly.Decorator{
-		outer.Decorate,
-		func(n authxly.Provider) authxly.Provider { g := gate{n, t}; g.Pause(); return g },
-		inner.Decorate,
+	return []authxly.EndpointMiddleware{token("A"), gate, token("B")}
+}
+
+func (t *trace) compose(e authxly.Endpoint, next http.Handler) http.Handler {
+	label := map[authxly.Endpoint]string{
+		authxly.EndpointAuthorize: "A", authxly.EndpointToken: "T", authxly.EndpointUserInfo: "U",
+		authxly.EndpointDiscovery: "D", authxly.EndpointJWKS: "K",
+	}[e]
+	if label == "" {
+		return next
 	}
-}
-
-// Deliberately narrow each half before composing the two wrappers.
-type oauthPart struct {
-	authxly.OAuth2Provider
-	t *trace
-}
-
-func (p oauthPart) Authorize(w http.ResponseWriter, r *http.Request) {
-	p.t.add("A")
-	p.OAuth2Provider.Authorize(w, r)
-}
-func (p oauthPart) Token(w http.ResponseWriter, r *http.Request) {
-	p.t.add("T")
-	p.OAuth2Provider.Token(w, r)
-}
-
-type oidcPart struct {
-	authxly.OIDCProvider
-	t *trace
-}
-
-func (p oidcPart) Discovery(w http.ResponseWriter, r *http.Request) {
-	p.t.add("D")
-	p.OIDCProvider.Discovery(w, r)
-}
-func (p oidcPart) JWKS(w http.ResponseWriter, r *http.Request) {
-	p.t.add("K")
-	p.OIDCProvider.JWKS(w, r)
-}
-func (p oidcPart) UserInfo(w http.ResponseWriter, r *http.Request) {
-	p.t.add("U")
-	p.OIDCProvider.UserInfo(w, r)
-}
-func (t *trace) compose(p authxly.Provider) authxly.Provider {
-	return struct {
-		authxly.OAuth2Provider
-		authxly.OIDCProvider
-	}{oauthPart{p, t}, oidcPart{p, t}}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { t.add(label); next.ServeHTTP(w, r) })
 }

@@ -1,7 +1,9 @@
 package providercheck_test
 
 import (
+	"context"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -57,3 +59,65 @@ func TestAssembly(t *testing.T) {
 }
 
 type structStatus struct{ ax.SessionStatus }
+
+func TestNamedEndpoints(t *testing.T) {
+	const issuer = "https://op.example"
+	host := makeHost()
+	for _, engine := range []string{"fosite", "zitadel"} {
+		t.Run(engine, func(t *testing.T) {
+			deps := ax.Dependencies{
+				Store:          memory.New(),
+				ClientRegistry: testClients(t, strings.Repeat("s", 32)),
+				Browser:        ax.Browser{Login: host.login, Status: host, Policy: host.policy, UI: testUI(nil), EndSession: func(context.Context, string) error { return nil }},
+				Tokens:         ax.Tokens{ResourceAuth: resource},
+			}
+			if engine == "fosite" {
+				deps.Extensions = ax.Extensions{Device: &ax.DeviceConfig{VerificationURI: issuer + "/verify"}, PAR: &ax.PARConfig{}}
+			}
+			mounted := map[ax.Endpoint]int{}
+			layer := func(name ax.Endpoint, _ http.Handler) http.Handler {
+				mounted[name]++
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Add("X-Endpoint", string(name))
+					w.WriteHeader(204)
+				})
+			}
+			h := build(t, engine, issuer, "", deps, layer)
+			routes := map[ax.Endpoint]string{
+				ax.EndpointDiscovery: "/.well-known/openid-configuration", ax.EndpointAuthorize: "/authorize",
+				ax.EndpointToken: "/token", ax.EndpointJWKS: "/jwks", ax.EndpointUserInfo: "/userinfo",
+				ax.EndpointInteraction: "/choose", ax.EndpointLogout: "/logout", ax.EndpointIntrospect: "/introspect", ax.EndpointRevoke: "/revoke",
+			}
+			if engine == "fosite" {
+				routes[ax.EndpointDevice] = "/device/authorize"
+				routes[ax.EndpointPAR] = "/par"
+			} else {
+				routes[ax.EndpointAuthorize] = "/login2"
+				routes[ax.EndpointCallback] = "/login2/callback"
+				routes[ax.EndpointToken] = "/tenant/exchange"
+				routes[ax.EndpointJWKS] = "/tenant/keys"
+				routes[ax.EndpointUserInfo] = op.DefaultEndpoints.Userinfo.Relative()
+				routes[ax.EndpointIntrospect] = op.DefaultEndpoints.Introspection.Relative()
+				routes[ax.EndpointRevoke] = op.DefaultEndpoints.Revocation.Relative()
+				routes[ax.EndpointLogout] = op.DefaultEndpoints.EndSession.Relative()
+			}
+			if len(mounted) != len(routes) {
+				t.Fatalf("mounted %v", mounted)
+			}
+			for name, p := range routes {
+				method := "GET"
+				switch name {
+				case ax.EndpointToken, ax.EndpointDevice, ax.EndpointPAR, ax.EndpointRevoke, ax.EndpointIntrospect:
+					method = "POST"
+				}
+				for range 2 {
+					w := httptest.NewRecorder()
+					h.ServeHTTP(w, httptest.NewRequest(method, issuer+p, nil))
+					if mounted[name] != 1 || w.Code != 204 || w.Header().Get("X-Endpoint") != string(name) {
+						t.Errorf("%s %s: mounted %d, response %d %s", name, p, mounted[name], w.Code, w.Header().Get("X-Endpoint"))
+					}
+				}
+			}
+		})
+	}
+}

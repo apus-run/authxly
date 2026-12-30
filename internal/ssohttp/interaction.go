@@ -7,7 +7,6 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"path"
 	"slices"
 	"strings"
 	"time"
@@ -15,6 +14,7 @@ import (
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/internal/browser"
 	"github.com/apus-run/authxly/internal/check"
+	"github.com/apus-run/authxly/internal/endpoints"
 )
 
 var (
@@ -44,24 +44,19 @@ type Approval struct {
 	LoginID, Browser string
 }
 
-func (f *Flow) Mount(mux *http.ServeMux, wrap func(http.Handler) http.Handler) error {
+func (f *Flow) Mount(mux *endpoints.Router, wrap func(http.Handler) http.Handler) error {
 	if f.Host.Browser.UI == nil {
 		return errors.New("authxly: missing UI")
 	}
 	p, h := f.Host.Browser.UI(f)
-	if check.Nil(h) || !strings.HasPrefix(p, "/") || p == "/" || path.Clean(p) != p || strings.ContainsAny(p, "{} ?#%*\\\t\r\n") {
+	f.path = p
+	if !strings.HasPrefix(p, "/") || check.Nil(h) {
 		return ax.ErrInvalid
 	}
-	for _, method := range []string{"GET", "POST"} {
-		if _, pattern := mux.Handler(&http.Request{Method: method, URL: &url.URL{Path: p}}); pattern != "" {
-			return ax.ErrInvalid
-		}
-	}
-	f.path = p
 	if wrap != nil {
 		h = wrap(h)
 	}
-	mux.HandleFunc(p, func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc(ax.EndpointInteraction, p, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		h.ServeHTTP(w, r)

@@ -10,19 +10,51 @@ import (
 	"time"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/check"
 )
 
-// ApproveDevice binds a server-side device request to the authenticated
-// user after the host has displayed and confirmed the requested access.
-func (p *Provider) ApproveDevice(ctx context.Context, userCode, subject, sessionRef string) (bool, error) {
-	d, found, err := p.db.LookupDeviceByUserCode(ctx, userCode)
-	if err != nil || !found {
+// Devices serves the host verification page independently of the HTTP handler.
+type Devices struct {
+	db       ax.Ledger
+	audience string
+}
+
+func NewDevices(c Config, h Dependencies) (*Devices, error) {
+	if h.Extensions.Device == nil || !ax.ValidRedirectURI(h.Extensions.Device.VerificationURI, false) || check.Nil(h.Store) {
+		return nil, ax.ErrInvalid
+	}
+	if err := c.prepareClients(&h); err != nil {
+		return nil, err
+	}
+	return &Devices{db: ax.Ledger{Store: h.Store, Issuer: c.Issuer, Registry: h.ClientRegistry}, audience: c.Audience}, nil
+}
+
+type DeviceApproval struct {
+	UserCode string
+	Subject  ax.SubjectID
+	Session  ax.SessionRef
+}
+
+func (d *Devices) Lookup(ctx context.Context, userCode string) (ax.DeviceState, bool, error) {
+	state, ok, err := d.db.LookupDeviceByUserCode(ctx, userCode)
+	if ok && state.Audience != d.audience {
+		return ax.DeviceState{}, false, ax.ErrDenied
+	}
+	return state, ok, err
+}
+
+func (d *Devices) Approve(ctx context.Context, in DeviceApproval) (bool, error) {
+	if _, ok, err := d.Lookup(ctx, in.UserCode); err != nil || !ok {
 		return false, err
 	}
-	if d.Audience != p.cfg.Audience {
-		return false, ax.ErrDenied
+	return d.db.ApproveDevice(ctx, in.UserCode, string(in.Subject), string(in.Session))
+}
+
+func (d *Devices) Deny(ctx context.Context, userCode string) (bool, error) {
+	if _, ok, err := d.Lookup(ctx, userCode); err != nil || !ok {
+		return false, err
 	}
-	return p.db.ApproveDevice(ctx, userCode, subject, sessionRef)
+	return d.db.DenyDevice(ctx, userCode)
 }
 
 func (c Config) beginDeviceAuth(w http.ResponseWriter, r *http.Request, db ax.Ledger, h Dependencies) {

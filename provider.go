@@ -2,36 +2,12 @@ package authxly
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"net/http"
-	"path"
 	"slices"
-	"strings"
 	"time"
-	"unicode"
 
 	"github.com/apus-run/authxly/internal/check"
 )
-
-// OAuth2Provider handles authorization and token exchange.
-type OAuth2Provider interface {
-	Authorize(http.ResponseWriter, *http.Request)
-	Token(http.ResponseWriter, *http.Request)
-}
-
-// OIDCProvider exposes issuer metadata, public keys and UserInfo.
-type OIDCProvider interface {
-	Discovery(http.ResponseWriter, *http.Request)
-	JWKS(http.ResponseWriter, *http.Request)
-	UserInfo(http.ResponseWriter, *http.Request)
-}
-
-// Provider combines protocol operations. Routing remains an http.Handler concern.
-type Provider interface {
-	OAuth2Provider
-	OIDCProvider
-}
 
 // Dependencies groups host services shared by the protocol adapters.
 // Zero optional fields disable the corresponding capability.
@@ -106,116 +82,6 @@ func Wrap(h http.Handler, outerToInner ...Middleware) http.Handler {
 		h = outerToInner[i](h)
 	}
 	return h
-}
-
-// Routes names exact endpoint paths relative to the mounted handler.
-// Discovery and JWKS default to the standard discovery path and /jwks.
-type Routes struct{ Authorize, Token, UserInfo, Discovery, JWKS string }
-
-func (r Routes) checked() (Routes, error) {
-	if r.Discovery == "" {
-		r.Discovery = "/.well-known/openid-configuration"
-	}
-	if r.JWKS == "" {
-		r.JWKS = "/jwks"
-	}
-	seen := make(map[string]string, 5)
-	for _, item := range []struct{ name, path string }{
-		{"Authorize", r.Authorize},
-		{"Token", r.Token},
-		{"UserInfo", r.UserInfo},
-		{"Discovery", r.Discovery},
-		{"JWKS", r.JWKS},
-	} {
-		p := item.path
-		if !strings.HasPrefix(p, "/") || p == "/" || path.Clean(p) != p || strings.ContainsAny(p, "?#%{}*\\") || strings.IndexFunc(p, unicode.IsControl) >= 0 || strings.IndexFunc(p, unicode.IsSpace) >= 0 {
-			return Routes{}, fmt.Errorf("authxly: invalid %s path", item.name)
-		}
-		if other := seen[p]; other != "" {
-			return Routes{}, fmt.Errorf("authxly: %s path conflicts with %s", item.name, other)
-		}
-		seen[p] = item.name
-	}
-	return r, nil
-}
-
-// Bind adapts a native HTTP router. Methods require their configured request path.
-func (r Routes) Bind(h http.Handler) (Provider, error) {
-	if check.Nil(h) {
-		return nil, errors.New("authxly: missing handler")
-	}
-	r, e := r.checked()
-	if e != nil {
-		return nil, e
-	}
-	return r.bind(h), nil
-}
-
-// Decorate preserves the original HTTP router for all non-protocol routes.
-func (r Routes) Decorate(h http.Handler, ds ...Decorator) (http.Handler, error) {
-	if check.Nil(h) {
-		return nil, errors.New("authxly: missing handler")
-	}
-	r, e := r.checked()
-	if e != nil {
-		return nil, e
-	}
-	p, ok := h.(Provider)
-	if !ok {
-		if len(ds) == 0 {
-			return h, nil
-		}
-		p = r.bind(h)
-	}
-	return r.dispatch(p, h, ds)
-}
-
-// Handler dispatches to the outermost methods, including for a custom composition.
-// A nil fallback returns 404. Engines use their original login and callback router.
-func (r Routes) Handler(p Provider, fallback http.Handler, ds ...Decorator) (http.Handler, error) {
-	if check.Nil(p) {
-		return nil, errors.New("authxly: missing provider")
-	}
-	r, e := r.checked()
-	if e != nil {
-		return nil, e
-	}
-	if fallback == nil {
-		fallback = http.NotFoundHandler()
-	} else if check.Nil(fallback) {
-		return nil, errors.New("authxly: typed nil fallback")
-	}
-	return r.dispatch(p, fallback, ds)
-}
-
-func (r Routes) dispatch(p Provider, fallback http.Handler, ds []Decorator) (http.Handler, error) {
-	for i, d := range ds {
-		if d == nil {
-			return nil, fmt.Errorf("authxly: decorator[%d] is nil", i)
-		}
-	}
-	for i := len(ds) - 1; i >= 0; i-- {
-		p = ds[i](p)
-		if check.Nil(p) {
-			return nil, fmt.Errorf("authxly: decorator[%d] returned nil", i)
-		}
-	}
-	return http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
-		switch q.URL.Path {
-		case r.Authorize:
-			p.Authorize(w, q)
-		case r.Token:
-			p.Token(w, q)
-		case r.UserInfo:
-			p.UserInfo(w, q)
-		case r.Discovery:
-			p.Discovery(w, q)
-		case r.JWKS:
-			p.JWKS(w, q)
-		default:
-			fallback.ServeHTTP(w, q)
-		}
-	}), nil
 }
 
 func validScope(scope string) bool {
