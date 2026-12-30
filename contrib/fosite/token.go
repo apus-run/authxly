@@ -6,6 +6,8 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"slices"
+	"strings"
 
 	ax "github.com/apus-run/authxly"
 )
@@ -62,24 +64,38 @@ func (c Config) tokenHandler(db ax.Ledger, h Dependencies) ([]string, http.Handl
 
 // Record a proof only after the grant handler has authenticated the client.
 // Header cardinality and required-proof checks are shared by tokenHandler.
-func (c Config) consumeProof(w http.ResponseWriter, r *http.Request, db ax.Ledger, h Dependencies) bool {
+func (c Config) consumeProof(r *http.Request, db ax.Ledger, h Dependencies) error {
 	if h.DPoP == nil || len(r.Header.Values("DPoP")) == 0 {
-		return true
+		return nil
 	}
 	_, err := db.ConsumeDPoP(r.Context(), ax.DPoPVerifyInput{
 		Proof: r.Header.Get("DPoP"), Method: r.Method, URI: c.Issuer + tokenPath,
 		MaxAge: h.DPoP.ProofMaxAge(), ClockSkew: h.DPoP.Skew(),
 	})
-	if err == nil {
-		return true
-	}
+	return err
+}
+
+// A failed commit can wrap ErrDenied even when the write took effect.
+func rejectGrant(w http.ResponseWriter, err error, denial string) {
 	reject := oauthErrorWriter(w)
-	if errors.Is(err, ax.ErrDenied) {
-		reject(400, "invalid_dpop_proof")
-	} else {
+	if errors.Is(err, ax.ErrCommitUnknown) || !errors.Is(err, ax.ErrDenied) {
 		reject(503, "temporarily_unavailable")
+		return
 	}
-	return false
+	reject(400, denial)
+}
+
+// An explicit scope must be a non-empty, duplicate-free subset.
+func requestedScopes(raw string, allowed []string) []string {
+	scopes := strings.Split(raw, " ")
+	seen := make(map[string]bool, len(scopes))
+	for _, sc := range scopes {
+		if sc == "" || seen[sc] || !slices.Contains(allowed, sc) {
+			return nil
+		}
+		seen[sc] = true
+	}
+	return scopes
 }
 
 // Read only the bounded request body. Never merge query parameters or

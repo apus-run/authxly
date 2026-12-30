@@ -3,7 +3,6 @@ package fosite
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/url"
 	"slices"
@@ -52,19 +51,10 @@ func (c Config) beginDeviceAuth(w http.ResponseWriter, r *http.Request, db ax.Le
 			return
 		}
 	}
-	rawScope := v.Get("scope")
-	if rawScope == "" {
+	scopes := requestedScopes(v.Get("scope"), entry.Scopes)
+	if scopes == nil {
 		reject(400, "invalid_scope")
 		return
-	}
-	scopes := strings.Split(rawScope, " ")
-	seen := make(map[string]bool, len(scopes))
-	for _, sc := range scopes {
-		if sc == "" || seen[sc] || !slices.Contains(entry.Scopes, sc) {
-			reject(400, "invalid_scope")
-			return
-		}
-		seen[sc] = true
 	}
 	deviceCode := random()
 	userCode, err := ax.GenerateUserCode()
@@ -73,11 +63,7 @@ func (c Config) beginDeviceAuth(w http.ResponseWriter, r *http.Request, db ax.Le
 		return
 	}
 	if err := db.BeginDevice(r.Context(), digest(deviceCode), userCode, entry.ID, c.Audience, scopes, h.Device.Lifetime(), h.Device.PollInterval()); err != nil {
-		if errors.Is(err, ax.ErrDenied) {
-			reject(400, "invalid_request")
-			return
-		}
-		reject(503, "temporarily_unavailable")
+		rejectGrant(w, err, "invalid_request")
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -111,13 +97,13 @@ func (c Config) pollDevice(w http.ResponseWriter, r *http.Request, db ax.Ledger,
 	}
 	accessTok := random()
 	var scopes []string
-	var proofRejected bool
+	denial := string(ax.DeviceAccessDenied)
 	check := func(status ax.DeviceStatus, ref string, access ax.Access, payload []byte) error {
 		// A public client must also present a live device code before
 		// the replay store is touched.
-		if !c.consumeProof(w, r, db, h) {
-			proofRejected = true
-			return ax.ErrDenied
+		if err := c.consumeProof(r, db, h); err != nil {
+			denial = "invalid_dpop_proof"
+			return err
 		}
 		if status != ax.DeviceApproved {
 			return nil
@@ -132,15 +118,8 @@ func (c Config) pollDevice(w http.ResponseWriter, r *http.Request, db ax.Ledger,
 		return h.Bound(r.Context(), ref, access)
 	}
 	res, err := db.PollDeviceChecked(r.Context(), digest(rawCode), entry.ID, digest(accessTok), h.Device.TokenTTL(), check)
-	if proofRejected {
-		return
-	}
 	if err != nil {
-		if errors.Is(err, ax.ErrDenied) && !errors.Is(err, ax.ErrCommitUnknown) {
-			reject(400, string(ax.DeviceAccessDenied))
-		} else {
-			reject(503, "temporarily_unavailable")
-		}
+		rejectGrant(w, err, denial)
 		return
 	}
 	switch res.Status {

@@ -2,7 +2,6 @@ package fosite
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -55,7 +54,31 @@ func (c Config) exchangeToken(w http.ResponseWriter, r *http.Request, db ax.Ledg
 		return
 	}
 
-	if !c.consumeProof(w, r, db, h) {
+	targetAud := c.Audience
+	if v.Has("audience") {
+		targetAud = v.Get("audience")
+	}
+	if v.Has("resource") {
+		if v.Has("audience") && v.Get("resource") != targetAud {
+			reject(400, "invalid_request")
+			return
+		}
+		targetAud = v.Get("resource")
+	}
+	if strings.TrimSpace(targetAud) == "" {
+		reject(400, "invalid_request")
+		return
+	}
+	var reqScopes []string
+	if v.Has("scope") {
+		reqScopes = requestedScopes(v.Get("scope"), entry.Scopes)
+		if reqScopes == nil {
+			reject(400, "invalid_scope")
+			return
+		}
+	}
+	if err := c.consumeProof(r, db, h); err != nil {
+		rejectGrant(w, err, "invalid_dpop_proof")
 		return
 	}
 	ref, source, err := c.checkBinding(r.Context(), db, h, digest(subTok), false)
@@ -64,25 +87,10 @@ func (c Config) exchangeToken(w http.ResponseWriter, r *http.Request, db ax.Ledg
 		_, actor, err = c.checkBinding(r.Context(), db, h, digest(actorTok), false)
 	}
 	if err != nil {
-		if errors.Is(err, ax.ErrDenied) {
-			reject(400, "invalid_grant")
-		} else {
-			reject(503, "temporarily_unavailable")
-		}
+		rejectGrant(w, err, "invalid_grant")
 		return
 	}
 
-	targetAud := v.Get("audience")
-	if targetAud == "" {
-		targetAud = v.Get("resource")
-	}
-	if targetAud == "" {
-		targetAud = c.Audience
-	}
-	var reqScopes []string
-	if rawScope := v.Get("scope"); rawScope != "" {
-		reqScopes = strings.Split(rawScope, " ")
-	}
 	dec, err := h.AuthorizeExchange(r.Context(), ax.TokenExchangeRequest{
 		ClientID:           entry.ID,
 		Subject:            source.Subject,
@@ -96,11 +104,7 @@ func (c Config) exchangeToken(w http.ResponseWriter, r *http.Request, db ax.Ledg
 		RequestedTokenType: ax.TokenTypeAccessToken,
 	})
 	if err != nil {
-		if errors.Is(err, ax.ErrDenied) {
-			reject(400, "access_denied")
-			return
-		}
-		reject(503, "temporarily_unavailable")
+		rejectGrant(w, err, "access_denied")
 		return
 	}
 	if !entry.allowsScopes(dec.Scopes) || !entry.allowsExchange(dec.Audience) {
@@ -117,11 +121,7 @@ func (c Config) exchangeToken(w http.ResponseWriter, r *http.Request, db ax.Ledg
 	newTok := random()
 	issued, err := db.PublishExchange(r.Context(), digest(random()), digest(newTok), ref, entry.ID, source.Subject, dec.Audience, exBody, dec.TTL)
 	if err != nil {
-		if errors.Is(err, ax.ErrDenied) {
-			reject(400, "invalid_grant")
-			return
-		}
-		reject(503, "temporarily_unavailable")
+		rejectGrant(w, err, "invalid_grant")
 		return
 	}
 	if !issued {

@@ -3,7 +3,6 @@ package fosite
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/url"
 	"slices"
@@ -54,7 +53,8 @@ func (c Config) rotateRefresh(w http.ResponseWriter, r *http.Request, db ax.Ledg
 		reject(400, "invalid_grant")
 		return
 	}
-	if !c.consumeProof(w, r, db, h) {
+	if err := c.consumeProof(r, db, h); err != nil {
+		rejectGrant(w, err, "invalid_dpop_proof")
 		return
 	}
 	owns := func(b []byte) bool { return bytes.Equal(b, rg.Payload) }
@@ -67,30 +67,20 @@ func (c Config) rotateRefresh(w http.ResponseWriter, r *http.Request, db ax.Ledg
 		reject(400, "invalid_grant")
 		return
 	}
-	scopes := rec.Code.Scopes
-	if rawScope := v.Get("scope"); v.Has("scope") {
-		reqScopes := strings.Split(rawScope, " ")
-		seen := make(map[string]bool, len(reqScopes))
-		for _, sc := range reqScopes {
-			if sc == "" || seen[sc] || !slices.Contains(rec.Code.Scopes, sc) {
-				reject(400, "invalid_scope")
-				return
-			}
-			seen[sc] = true
-		}
-		scopes = reqScopes
-	}
-	access := ax.Access{Subject: rec.Code.Subject, ClientID: rec.ClientID, Audience: c.Audience, Scopes: scopes}
-	if err := h.BoundRefresh(r.Context(), rg.SessionRef, access, rg.Offline); err != nil {
-		if errors.Is(err, ax.ErrDenied) {
-			reject(400, "invalid_grant")
+	access := rec.access()
+	if v.Has("scope") {
+		access.Scopes = requestedScopes(v.Get("scope"), rec.Code.Scopes)
+		if access.Scopes == nil {
+			reject(400, "invalid_scope")
 			return
 		}
-		reject(503, "temporarily_unavailable")
+	}
+	if err := h.BoundRefresh(r.Context(), rg.SessionRef, access, rg.Offline); err != nil {
+		rejectGrant(w, err, "invalid_grant")
 		return
 	}
 	var payload []byte
-	if !slices.Equal(scopes, rec.Code.Scopes) {
+	if !slices.Equal(access.Scopes, rec.Code.Scopes) {
 		payload, err = c.marshalAccess(rec.GrantType, access, rec.Code.Form.Get("redirect_uri"))
 		if err != nil {
 			reject(503, "temporarily_unavailable")
@@ -113,7 +103,7 @@ func (c Config) rotateRefresh(w http.ResponseWriter, r *http.Request, db ax.Ledg
 		"access_token":  newAccess,
 		"token_type":    "Bearer",
 		"expires_in":    599,
-		"scope":         strings.Join(scopes, " "),
+		"scope":         strings.Join(access.Scopes, " "),
 		"refresh_token": newRefresh,
 	})
 }

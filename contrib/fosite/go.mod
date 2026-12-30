@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/apus-run/authnly v0.2.1
-	github.com/apus-run/authxly v0.1.3-0.20261230020438-e17d4ed5ccb7
+	github.com/apus-run/authxly v0.1.3-0.20261230025536-419b109b3071
 	github.com/apus-run/authxly/storage/db v0.1.0
 	github.com/apus-run/authzly v1.0.0
 	github.com/apus-run/gala/components/authn v0.21.3

@@ -41,10 +41,12 @@
 
 | 场景 | 验收证据 |
 |---|---|
-| 刷新族撤销 | [TestRefreshGrantLifetime](../refresh_test.go) 将时钟推进到授权记录清理后，验证正常刷新族仍可用，清理前后主动撤销、两条换码路径的授权码重用、旧记录撤销均持续生效 |
+| 刷新族撤销 | [TestRefreshGrantLifetime](../refresh_test.go) 将时钟推进到授权记录清理后，验证正常刷新族仍可用，清理前后主动撤销、两条换码路径的授权码重用、旧记录撤销均持续生效。[TestExpiredRefreshHasNoEffectBeforeCleanup](../refresh_test.go) 验证过期凭据不能撤销后继令牌 |
 | 刷新范围 | [TestP1M2FositeEndToEnd](../internal/providercheck/p1_m2_test.go) 验证移除 `profile` 后 UserInfo 不再返回姓名。[扩展端到端测试](../internal/providercheck/rfc_extensions_test.go) 验证移除 `openid` 后返回 401，原访问令牌和刷新族范围不变 |
-| 设备与交换 | [TestCheckedDeviceRedemption](../device_test.go) 验证策略拒绝及提交前退出。[TestGrantRegistration](../contrib/fosite/provider_test.go) 核对授权类型、回调、登记范围与动态受众。[TestP2RFCExtensionsFositeEndToEnd](../internal/providercheck/rfc_extensions_test.go) 验证无效设备记录不签发，以及设备和跨受众交换令牌的内省、受众隔离、撤销归属和清理后失效 |
+| 设备与交换 | [TestCheckedDeviceRedemption](../device_test.go) 验证策略拒绝及提交前退出。[TestDeviceClientRevision](../device_test.go) 验证客户端登记变化使旧申请失效。[TestGrantRegistration](../contrib/fosite/provider_test.go) 核对授权类型、回调、登记范围与动态受众。[TestP2RFCExtensionsFositeEndToEnd](../internal/providercheck/rfc_extensions_test.go) 验证无效设备记录不签发、收窄令牌用于交换时的范围、受众隔离与撤销归属。清理后复查已撤销令牌，并以一枚未撤销的令牌作对照 |
 | DPoP 记录时机 | 同一扩展测试覆盖授权码、刷新、设备、交换和机器授权。客户端认证失败后同一证明仍可用于合法请求，成功消费后再次使用被拒绝 |
+| 交换边界与清理 | [TestExchangeDecisionBounds](../exchange_test.go) 核对策略结果的受众和范围。[TestExchangeCleanupAtScheduledTime](../exchange_test.go) 检查交换授权与令牌按期删除 |
+| 提交结果未知 | [TestRefreshUnknownCommit](../refresh_test.go) 检查轮换失败不交付授权、已提交的撤销仍生效。扩展端到端测试在设备申请、交换签发和 DPoP 写入提交后模拟回执丢失，要求 503 且无凭据 |
 
 ## 2. 提供方能力矩阵
 

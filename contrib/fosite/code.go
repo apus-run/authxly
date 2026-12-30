@@ -224,15 +224,12 @@ func (c Config) redeem(w http.ResponseWriter, r *http.Request, db ax.Ledger, h D
 		reject(400, "invalid_grant")
 		return
 	}
-	if !c.consumeProof(w, r, db, h) {
+	if err := c.consumeProof(r, db, h); err != nil {
+		rejectGrant(w, err, "invalid_dpop_proof")
 		return
 	}
 	if err := h.Bound(ctx, ref, rec.access()); err != nil {
-		if errors.Is(err, ax.ErrDenied) {
-			reject(400, "invalid_grant")
-			return
-		}
-		reject(503, "temporarily_unavailable")
+		rejectGrant(w, err, "invalid_grant")
 		return
 	}
 	res, e := p.NewAccessResponse(ctx, ar)

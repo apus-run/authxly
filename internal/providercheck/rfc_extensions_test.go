@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -69,6 +70,35 @@ func makeES256DPoPProof(t *testing.T, priv *ecdsa.PrivateKey, method, uri, jti s
 	return signES256JWT(t, priv, header, claims)
 }
 
+// Simulate a lost commit acknowledgement after the in-memory write.
+type ackStore struct {
+	*memory.Store
+	failAt atomic.Int32
+}
+
+func (s *ackStore) BeginTx(ctx context.Context) (ax.Tx, error) {
+	tx, err := s.Store.BeginTx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return ackTx{tx, s}, nil
+}
+
+type ackTx struct {
+	ax.Tx
+	store *ackStore
+}
+
+func (tx ackTx) Commit() error {
+	if err := tx.Tx.Commit(); err != nil {
+		return err
+	}
+	if tx.store.failAt.Load() > 0 && tx.store.failAt.Add(-1) == 0 {
+		return ax.ErrDenied
+	}
+	return nil
+}
+
 // TestP2RFCExtensionsFositeEndToEnd exercises OAuth 2.0 protocol
 // extensions wired into contrib/fosite over real HTTPS:
 //   - RFC 8628 Device Authorization Grant (/device/authorize + /token polling)
@@ -77,7 +107,7 @@ func makeES256DPoPProof(t *testing.T, priv *ecdsa.PrivateKey, method, uri, jti s
 //   - RFC 9449 proof checking only (Bearer issuance, RequireDPoP and replay guard)
 //   - RFC 9101 JAR (signed request object on /par + RequireJAR)
 func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
-	store := memory.New()
+	store := &ackStore{Store: memory.New()}
 	sessions := newTestSessionBox("rfc_op")
 
 	srv := httptest.NewUnstartedServer(nil)
@@ -145,10 +175,8 @@ func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 				if req.TargetAudience != "downstream-api" {
 					return ax.TokenExchangeDecision{}, false, nil
 				}
-				for _, sc := range req.RequestedScopes {
-					if !slices.Contains(req.SourceScopes, sc) {
-						return ax.TokenExchangeDecision{}, false, nil
-					}
+				if !slices.Equal(req.SourceScopes, []string{"read"}) || req.SourceAudience != "api" {
+					t.Error("exchange did not receive the narrowed access grant")
 				}
 				return ax.TokenExchangeDecision{
 					Audience: req.TargetAudience,
@@ -209,6 +237,12 @@ func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 		return res.StatusCode, body
 	}
 
+	unknownCommit := func(status int, body []byte) {
+		t.Helper()
+		if store.failAt.Load() != 0 || status != 503 || strings.TrimSpace(string(body)) != `{"error":"temporarily_unavailable"}` {
+			t.Errorf("lost acknowledgement: HTTP %d, want 503 without credentials", status)
+		}
+	}
 	// Each grant must authenticate before consuming a proof. The same
 	// proof must still work on the first authenticated request.
 	authenticatedPost := func(id, secret, proof string, form url.Values) (int, []byte) {
@@ -283,7 +317,7 @@ func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 	}
 
 	// --- 2. RFC 9126 PAR + RFC 9101 JAR + token endpoint proof checks ---
-	var userAccessToken string
+	var userAccessToken, limitedToken string
 	{
 		state := oauth2.GenerateVerifier()
 		nonce := oauth2.GenerateVerifier()
@@ -464,20 +498,24 @@ func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 		if resp.StatusCode != 401 {
 			t.Fatalf("UserInfo after dropping openid: %d", resp.StatusCode)
 		}
-		verifyLifecycle(narrowed.Access, "api", "fapi", "tv", "downstream-api")
+		limitedToken = narrowed.Access
 	}
 
 	// --- 3. RFC 8693 Token Exchange (with fresh DPoP proofs) ---
 	{
-		// 3a. Narrowed scope + allowed target audience succeeds.
-		dpopEx1 := makeES256DPoPProof(t, dpopKey, http.MethodPost, issuer+"/token", "jti-ex-1")
-		status, body := authenticatedPost("fapi", fapiSecret, dpopEx1, url.Values{
+		form := url.Values{
 			"grant_type":         {ax.GrantTypeTokenExchange},
-			"subject_token":      {userAccessToken},
+			"subject_token":      {limitedToken},
 			"subject_token_type": {ax.TokenTypeAccessToken},
 			"audience":           {"downstream-api"},
 			"scope":              {"read"},
-		})
+		}
+		// Commit #1 stores the proof; commit #2 publishes the exchange.
+		store.failAt.Store(2)
+		proof := makeES256DPoPProof(t, dpopKey, http.MethodPost, issuer+"/token", "lost-exchange")
+		unknownCommit(postForm("/token", "fapi", fapiSecret, proof, form))
+		proof = makeES256DPoPProof(t, dpopKey, http.MethodPost, issuer+"/token", "jti-ex-1")
+		status, body := authenticatedPost("fapi", fapiSecret, proof, form)
 		if status != http.StatusOK {
 			t.Fatalf("RFC 8693 token exchange failed: status=%d body=%s", status, body)
 		}
@@ -492,35 +530,28 @@ func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 		}
 
 		verifyLifecycle(exOut.AccessToken, "downstream-api", "fapi", "tv", "api")
-		// 3b. Scope escalation (requesting "admin" not in source scopes) must fail.
-		dpopEx2 := makeES256DPoPProof(t, dpopKey, http.MethodPost, issuer+"/token", "jti-ex-2")
-		status, _ = postForm("/token", "fapi", fapiSecret, dpopEx2, url.Values{
-			"grant_type":         {ax.GrantTypeTokenExchange},
-			"subject_token":      {userAccessToken},
-			"subject_token_type": {ax.TokenTypeAccessToken},
-			"audience":           {"downstream-api"},
-			"scope":              {"read admin"},
-		})
-		if status != http.StatusBadRequest {
-			t.Fatalf("RFC 8693 scope escalation status=%d, want 400", status)
+		for _, tc := range []struct{ key, value, want string }{
+			{"scope", "openid", "access_denied"},
+			{"scope", "", "invalid_scope"},
+			{"scope", "read read", "invalid_scope"},
+			{"audience", "forbidden-api", "access_denied"},
+			{"resource", "other-api", "invalid_request"},
+		} {
+			values := maps.Clone(form)
+			values.Set(tc.key, tc.value)
+			proof = makeES256DPoPProof(t, dpopKey, http.MethodPost, issuer+"/token", rand.Text())
+			status, body = postForm("/token", "fapi", fapiSecret, proof, values)
+			if status != 400 || !strings.Contains(string(body), `"`+tc.want+`"`) {
+				t.Errorf("exchange %s=%q: status %d, want %s", tc.key, tc.value, status, tc.want)
+			}
 		}
-
-		// 3c. Unpermitted target audience must fail.
-		dpopEx3 := makeES256DPoPProof(t, dpopKey, http.MethodPost, issuer+"/token", "jti-ex-3")
-		status, _ = postForm("/token", "fapi", fapiSecret, dpopEx3, url.Values{
-			"grant_type":         {ax.GrantTypeTokenExchange},
-			"subject_token":      {userAccessToken},
-			"subject_token_type": {ax.TokenTypeAccessToken},
-			"audience":           {"forbidden-api"},
-			"scope":              {"read"},
-		})
-		if status != http.StatusBadRequest {
-			t.Fatalf("RFC 8693 unpermitted audience status=%d, want 400", status)
-		}
+		verifyLifecycle(limitedToken, "api", "fapi", "tv", "downstream-api")
 	}
 
 	// --- 4. RFC 8628 Device Authorization Grant ---
 	{
+		store.failAt.Store(1)
+		unknownCommit(postForm("/device/authorize", "tv", deviceSecret, "", url.Values{"scope": {"read"}}))
 		status, body := postForm("/device/authorize", "tv", deviceSecret, "", url.Values{"scope": {"read"}})
 		if status != http.StatusOK {
 			t.Fatalf("POST /device/authorize failed: status=%d body=%s", status, body)
@@ -616,6 +647,8 @@ func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 	// The machine grant has no user credentials. Only authenticated clients
 	// can record a proof, and an accepted proof remains single-use.
 	machine := url.Values{"grant_type": {"client_credentials"}, "scope": {"read"}}
+	store.failAt.Store(1)
+	unknownCommit(postForm("/token", "fapi", fapiSecret, makeES256DPoPProof(t, dpopKey, http.MethodPost, issuer+"/token", "lost-proof"), machine))
 	proof := makeES256DPoPProof(t, dpopKey, http.MethodPost, issuer+"/token", "jti-machine")
 	if status, _ := postForm("/token", "", "", proof, machine); status != 401 {
 		t.Fatalf("machine auth: %d", status)
@@ -627,11 +660,15 @@ func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 		t.Fatal("machine proof reuse")
 	}
 
+	// Keep one unrevoked sibling as a control: only Cleanup sees the
+	// advanced clock. The HTTP handler still uses the real clock.
+	inspect(userAccessToken, "api", "fapi", "openid read")
 	ledger.Now = func() time.Time { return time.Now().Add(2 * time.Hour) }
 	removed, err := ledger.Cleanup(t.Context(), 100)
 	if err != nil || removed == 0 {
 		t.Fatalf("cleanup: %d, %v", removed, err)
 	}
+	inspect(userAccessToken, "api", "", "")
 	for token, audience := range revoked {
 		inspect(token, audience, "", "")
 	}

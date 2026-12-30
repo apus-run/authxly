@@ -2,11 +2,9 @@ package fosite
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 	"time"
 
@@ -65,35 +63,25 @@ func (c Config) issueServiceToken(w http.ResponseWriter, r *http.Request, db ax.
 			return
 		}
 	}
-	rawScope := v.Get("scope")
-	if rawScope == "" {
+	scopes := requestedScopes(v.Get("scope"), entry.Scopes)
+	if scopes == nil {
 		reject(400, "invalid_scope")
 		return
 	}
-	scopes := strings.Split(rawScope, " ")
-	seen := make(map[string]bool, len(scopes))
 	for _, sc := range scopes {
-		if sc == "" || seen[sc] || !slices.Contains(entry.Scopes, sc) {
-			reject(400, "invalid_scope")
-			return
-		}
 		switch sc {
 		case "openid", "profile", "email":
 			reject(400, "invalid_scope")
 			return
 		}
-		seen[sc] = true
 	}
-	if !c.consumeProof(w, r, db, h) {
+	if err := c.consumeProof(r, db, h); err != nil {
+		rejectGrant(w, err, "invalid_dpop_proof")
 		return
 	}
 	svc := ax.ServiceIdentity{ClientID: entry.ID, Audience: c.Audience, Scopes: scopes}
 	if err := h.AllowMachine(r.Context(), svc); err != nil {
-		if errors.Is(err, ax.ErrDenied) {
-			reject(400, "access_denied")
-			return
-		}
-		reject(503, "temporarily_unavailable")
+		rejectGrant(w, err, "access_denied")
 		return
 	}
 	rec := serviceRecord{
@@ -112,11 +100,7 @@ func (c Config) issueServiceToken(w http.ResponseWriter, r *http.Request, db ax.
 	tok := random()
 	issued, err := db.PublishService(r.Context(), digest(tok), entry.ID, c.Audience, body, ttl)
 	if err != nil {
-		if !errors.Is(err, ax.ErrCommitUnknown) && errors.Is(err, ax.ErrDenied) {
-			reject(400, "invalid_grant")
-			return
-		}
-		reject(503, "temporarily_unavailable")
+		rejectGrant(w, err, "invalid_grant")
 		return
 	}
 	if !issued {
