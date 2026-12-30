@@ -77,7 +77,7 @@ func New(c Config, h Dependencies, layers ...ax.EndpointMiddleware) (http.Handle
 	}
 	mux := new(endpoints.Router)
 	metadata := c.mountOAuth(mux, db, h)
-	mux.HandleFunc(ax.EndpointDiscovery, "GET /.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc(ax.EndpointDiscovery, "GET "+endpoints.OIDCMetadata, func(w http.ResponseWriter, r *http.Request) {
 		signingAlgs := []string{"RS256"}
 		if h.KeySet != nil {
 			pubs, err := ax.ResolvePublicKeys(r.Context(), h.KeySet)
@@ -200,7 +200,11 @@ func New(c Config, h Dependencies, layers ...ax.EndpointMiddleware) (http.Handle
 		return nil, err
 	}
 
-	return mux.Handler(nil, layers...)
+	handler, err := mux.Handler(nil, layers...)
+	if err != nil {
+		return nil, err
+	}
+	return endpoints.Mount(handler, func(*http.Request) string { return c.Issuer }, c.serviceOnly), nil
 }
 
 func digest(s string) string { return ssohttp.Digest(s) }

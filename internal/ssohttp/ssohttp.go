@@ -149,7 +149,7 @@ type LogoutService struct {
 }
 
 var defaultLogoutPage = template.Must(template.New("logout").Parse(
-	`<!doctype html><meta charset="utf-8"><form method="post" action="">` +
+	`<!doctype html><meta charset="utf-8"><form method="post" action="{{.Action}}">` +
 		`<input type="hidden" name="id" value="{{.ID}}">` +
 		`<input type="hidden" name="csrf" value="{{.CSRF}}">` +
 		`<button type="submit" name="decision" value="confirm">Sign out</button>` +
@@ -288,6 +288,7 @@ func (s LogoutService) renderConfirm(w http.ResponseWriter, r *http.Request, db 
 	}
 
 	conf := ax.LogoutConfirmation{
+		Action:                action(issuer, r.URL.Path),
 		ID:                    handle,
 		CSRF:                  csrf,
 		ClientID:              clientID,
@@ -318,7 +319,7 @@ func (s LogoutService) logoutRedirect(ctx context.Context, clientID, target stri
 }
 
 func (s LogoutService) executeConfirm(w http.ResponseWriter, r *http.Request, db ax.Ledger, issuer string, form url.Values) {
-	if r.URL.RawQuery != "" || r.Header.Get("Origin") != issuer {
+	if r.URL.RawQuery != "" || !sameOrigin(r, issuer) {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
@@ -405,4 +406,16 @@ func (s LogoutService) executeConfirm(w http.ResponseWriter, r *http.Request, db
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.WriteString(w, "signed out")
+}
+
+func sameOrigin(r *http.Request, issuer string) bool {
+	u, err := ax.ParseIssuer(issuer)
+	return err == nil && len(r.Header.Values("Origin")) == 1 && r.Header.Get("Origin") == "https://"+strings.TrimSuffix(strings.ToLower(u.Host), ":443")
+}
+func action(issuer, path string) string {
+	u, err := ax.ParseIssuer(issuer)
+	if err != nil {
+		return ""
+	}
+	return u.Path + path
 }

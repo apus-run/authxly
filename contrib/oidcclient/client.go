@@ -66,7 +66,7 @@ func (e *UpstreamError) Error() string {
 type Config struct {
 	// Name is a short identifier for this upstream IdP (e.g. "corp-oidc").
 	Name string
-	// Issuer is the fixed HTTPS origin of the upstream OIDC provider.
+	// Issuer is the fixed HTTPS issuer URL of the upstream OIDC provider.
 	Issuer string
 	// ClientID is the RP client identifier registered at the upstream IdP.
 	ClientID string
@@ -289,7 +289,7 @@ func validateConfig(cfg *Config) error {
 	return nil
 }
 
-func validateHTTPSURL(raw string, originOnly bool) error {
+func validateHTTPSURL(raw string, isIssuer bool) error {
 	if raw == "" || strings.ContainsAny(raw, "\r\n\t ") {
 		return errors.New("must be a non-empty HTTPS URL")
 	}
@@ -297,8 +297,9 @@ func validateHTTPSURL(raw string, originOnly bool) error {
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Fragment != "" {
 		return errors.New("must be a valid HTTPS URL without userinfo or fragment")
 	}
-	if originOnly && (u.RawQuery != "" || (u.Path != "" && u.Path != "/")) {
-		return errors.New("issuer must be a fixed HTTPS origin without path or query")
+	if isIssuer {
+		_, err := ax.ParseIssuer(raw)
+		return err
 	}
 	return nil
 }

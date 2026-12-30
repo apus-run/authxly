@@ -301,3 +301,36 @@ func (r testRegistry) Client(c context.Context, id ax.ClientID) (ax.Client, erro
 func (r testRegistry) VerifySecret(c context.Context, id ax.ClientID, secret string) error {
 	return r.verify(c, string(id), secret)
 }
+
+func TestServiceIssuerPath(t *testing.T) {
+	const issuer = "https://op.example/t/acme"
+	h, err := fosite.NewService(fosite.ServiceConfig{
+		Issuer: issuer, Audience: "api", Store: memory.New(),
+		Clients: []fosite.Client{{Secret: strings.Repeat("s", 32), Client: ax.Client{ID: "m", Revision: "1", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeClientCredentials}, Audiences: []string{"api"}, Scopes: []string{"read"}}}},
+		Allow:   func(context.Context, ax.ServiceIdentity) (bool, error) { return true, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"/token", "/t/acme2/token", "/t/acme/.well-known/oauth-authorization-server", "/.well-known/oauth-authorization-server", "/t%2Facme/token", "/t/acme/../other/token"} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", target, nil))
+		if w.Code != 404 {
+			t.Fatal(target, w.Code)
+		}
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/.well-known/oauth-authorization-server/t/acme", nil))
+	var m map[string]any
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &m) != nil || m["issuer"] != issuer || m["token_endpoint"] != issuer+"/token" {
+		t.Fatal(w.Code, m)
+	}
+	req := httptest.NewRequest("POST", issuer+"/token", strings.NewReader("grant_type=client_credentials&scope=read"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.SetBasicAuth("m", strings.Repeat("s", 32))
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != 200 {
+		t.Fatal(w.Code)
+	}
+}

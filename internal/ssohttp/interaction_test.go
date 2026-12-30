@@ -2,9 +2,11 @@ package ssohttp
 
 import (
 	"context"
+	"net/http/httptest"
+	"testing"
+
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/storage/memory"
-	"testing"
 )
 
 type unavailableConsent struct {
@@ -56,5 +58,17 @@ func TestIssuerBoundary(t *testing.T) {
 	issuer = "https://two.example"
 	if proof("alice") == a {
 		t.Fatal("issuer mismatch accepted")
+	}
+}
+
+func TestIssuerOrigin(t *testing.T) {
+	r := httptest.NewRequest("POST", "https://op.example/t/consent", nil)
+	r.Header.Set("Origin", "https://op.example")
+	if !sameOrigin(r, "https://OP.example:443/t") || sameOrigin(r, "https://op.example:8443/t") {
+		t.Fatal("browser origin mismatch")
+	}
+	r.Header.Set("Origin", "https://op.example/t")
+	if sameOrigin(r, "https://op.example/t") {
+		t.Fatal("accepted issuer as origin")
 	}
 }

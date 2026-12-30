@@ -45,10 +45,14 @@ func NewService(cfg ServiceConfig, layers ...ax.EndpointMiddleware) (http.Handle
 	mux := new(endpoints.Router)
 	metadata := c.mountOAuth(mux, ax.Ledger{Store: h.Store, Issuer: c.Issuer, Registry: h.ClientRegistry}, h)
 	metadata["response_types_supported"] = []string{}
-	mux.HandleFunc(ax.EndpointDiscovery, "GET /.well-known/oauth-authorization-server", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc(ax.EndpointDiscovery, "GET "+endpoints.OAuthMetadata, func(w http.ResponseWriter, r *http.Request) {
 		jsonout(w, metadata)
 	})
-	return mux.Handler(nil, layers...)
+	handler, err := mux.Handler(nil, layers...)
+	if err != nil {
+		return nil, err
+	}
+	return endpoints.Mount(handler, func(*http.Request) string { return c.Issuer }, c.serviceOnly), nil
 }
 
 func (c Config) issueServiceToken(w http.ResponseWriter, r *http.Request, db ax.Ledger, h Dependencies, v url.Values) {

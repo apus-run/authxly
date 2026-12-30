@@ -92,7 +92,7 @@ func (f *Flow) bound(b ax.Binding, method string) (boundRequest, error) {
 	}
 	ctx := r.Context()
 	proof := f.proof(ctx, cookie)
-	if method == "POST" && (r.Header.Get("Origin") != f.Issuer(ctx) || subtle.ConstantTimeCompare([]byte(token), []byte(csrf(id, proof))) != 1) {
+	if method == "POST" && (!sameOrigin(r, f.Issuer(ctx)) || subtle.ConstantTimeCompare([]byte(token), []byte(csrf(id, proof))) != 1) {
 		return boundRequest{}, ax.ErrDenied
 	}
 	return boundRequest{r, id, proof}, ctx.Err()
@@ -137,7 +137,7 @@ func (f *Flow) Start(w http.ResponseWriter, r *http.Request, cl ax.Client, q url
 		if err := f.Ledger(ctx).BeginLogin(ctx, Digest(id), proof, cl, q.Encode(), force, age, at); err != nil {
 			return "", "", err
 		}
-		return id, f.path + "?id=" + id, nil
+		return id, action(f.Issuer(ctx), f.path) + "?id=" + id, nil
 	}
 	return f.offer(ctx, cl, q, at, i, "", proof)
 }
@@ -193,7 +193,7 @@ func (f *Flow) offer(ctx context.Context, cl ax.Client, q url.Values, at time.Ti
 		dest, err := f.issue(ctx, approval)
 		return id, dest, err
 	}
-	return id, f.path + "?id=" + id, nil
+	return id, action(f.Issuer(ctx), f.path) + "?id=" + id, nil
 }
 
 func (f *Flow) Get(b ax.Binding) (ax.Prompt, error) {
@@ -206,7 +206,7 @@ func (f *Flow) Get(b ax.Binding) (ax.Prompt, error) {
 	if err != nil {
 		return ax.Prompt{}, err
 	}
-	p := ax.Prompt{ID: r.id, CSRF: csrf(r.id, r.proof)}
+	p := ax.Prompt{Action: action(f.Issuer(ctx), f.path), ID: r.id, CSRF: csrf(r.id, r.proof)}
 	if found {
 		p.Kind = ax.PromptLogin
 		if st.Force || st.MaxAge != nil {

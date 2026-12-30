@@ -3,49 +3,59 @@ package consumer
 import (
 	"fmt"
 	"net/http"
-	"net/url"
+	"path"
 	"strings"
 
 	ax "github.com/apus-run/authxly"
 )
 
-// IssuerRouter dispatches requests across multiple isolated issuers hosted in
-// the same Go process. Routing uses only the configured HTTPS issuer host (never
-// unverified query parameters or forwarded headers) and pairs each issuer with
-// its own authxly.Namespace(sharedStore, issuer) storage partition.
+// IssuerRouter dispatches on configured HTTPS hosts and complete path
+// segments. A handler receives the original path, including its issuer prefix.
 type IssuerRouter struct {
-	byHost map[string]http.Handler
+	byHost map[string]map[string]http.Handler
 }
 
-// NewIssuerRouter registers one handler per fixed HTTPS issuer origin.
-// Duplicate hosts or non-origin issuers are rejected at assembly time.
 func NewIssuerRouter(issuers map[string]http.Handler) (*IssuerRouter, error) {
 	if len(issuers) == 0 {
-		return nil, fmt.Errorf("consumer: at least one issuer is required")
+		return nil, fmt.Errorf("consumer: missing issuers")
 	}
-	byHost := make(map[string]http.Handler, len(issuers))
-	for issuer, h := range issuers {
-		if h == nil {
-			return nil, fmt.Errorf("consumer: nil handler for issuer %q", issuer)
-		}
-		u, err := url.Parse(issuer)
-		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || issuer != "https://"+u.Host {
-			return nil, fmt.Errorf("consumer: issuer %q must be a fixed HTTPS origin", issuer)
+	byHost := make(map[string]map[string]http.Handler)
+	for raw, h := range issuers {
+		u, err := ax.ParseIssuer(raw)
+		if err != nil || h == nil {
+			return nil, fmt.Errorf("consumer: invalid issuer or handler")
 		}
 		host := strings.ToLower(u.Host)
-		if _, dup := byHost[host]; dup {
-			return nil, fmt.Errorf("consumer: duplicate issuer host %q", host)
+		if byHost[host] == nil {
+			byHost[host] = make(map[string]http.Handler)
 		}
-		byHost[host] = h
+		if byHost[host][u.Path] != nil {
+			return nil, fmt.Errorf("consumer: duplicate issuer")
+		}
+		byHost[host][u.Path] = h
 	}
-	return &IssuerRouter{byHost: byHost}, nil
+	return &IssuerRouter{byHost}, nil
 }
 
-// ServeHTTP routes strictly by the request's Host header against the static
-// issuer map; unknown hosts fail closed with 404.
 func (ir *IssuerRouter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	h, ok := ir.byHost[strings.ToLower(r.Host)]
-	if !ok {
+	routes := ir.byHost[strings.ToLower(r.Host)]
+	p := r.URL.Path
+	if routes == nil || r.URL.RawPath != "" || path.Clean(p) != p || strings.Contains(p, "\\") {
+		http.NotFound(w, r)
+		return
+	}
+	var h http.Handler
+	if base, ok := strings.CutPrefix(p, "/.well-known/oauth-authorization-server"); ok {
+		h = routes[base]
+	} else {
+		// A more specific tenant takes priority over a shared host root.
+		for i := strings.LastIndexByte(p, '/'); i >= 0; i = strings.LastIndexByte(p[:i], '/') {
+			if h = routes[p[:i]]; h != nil {
+				break
+			}
+		}
+	}
+	if h == nil {
 		http.NotFound(w, r)
 		return
 	}

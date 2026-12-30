@@ -73,3 +73,20 @@ func TestMultiIssuerRouterIsolation(t *testing.T) {
 
 	var _ ax.Store = storeA
 }
+
+func TestPathIssuerRouting(t *testing.T) {
+	mark := func(v string) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Header().Set("Tenant", v) })
+	}
+	h, err := NewIssuerRouter(map[string]http.Handler{"https://op.example/t/a": mark("a"), "https://op.example/t/b": mark("b")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{"/t/a/token": "a", "/t/b/.well-known/openid-configuration": "b", "/.well-known/oauth-authorization-server/t/a": "a", "/t/ab/token": "", "/t/a/../b/token": "", "/t%2Fa/token": "", "/token": ""} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", "https://op.example"+path, nil))
+		if got := w.Header().Get("Tenant"); got != want || want == "" && w.Code != 404 {
+			t.Fatal(path, got, w.Code)
+		}
+	}
+}

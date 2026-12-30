@@ -181,6 +181,7 @@ type ReadProfile func(ctx context.Context, subject, clientID string, grantedScop
 
 // LogoutConfirmation contains display fields and one-use form values for POST /logout.
 type LogoutConfirmation struct {
+	Action                      string // issuer-prefixed form target without query parameters
 	ID, CSRF, ClientID, Subject string
 	PostLogoutRedirectURI       string
 	State                       string

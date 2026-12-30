@@ -57,6 +57,12 @@ func New(p op.OpenIDProvider, login http.Handler, layers ...ax.EndpointMiddlewar
 		logoutEnabled := st.deps.Browser.EndSession != nil
 		mux.Handle(ax.EndpointDiscovery, "GET "+oidc.DiscoveryEndpoint, intercept.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			m := op.CreateDiscoveryConfig(r.Context(), p, st)
+			// The native discovery helper represents a key lookup failure as an empty list.
+			if st.deps.KeySet != nil && len(m.IDTokenSigningAlgValuesSupported) == 0 {
+				w.Header().Set("Cache-Control", "no-store")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
 			// The native defaults include flows the ledger adapter cannot serve.
 			m.GrantTypesSupported = []oidc.GrantType{oidc.GrantTypeCode}
 			m.ResponseTypesSupported = []string{string(oidc.ResponseTypeCode)}
@@ -148,7 +154,11 @@ func New(p op.OpenIDProvider, login http.Handler, layers ...ax.EndpointMiddlewar
 		native.Handle("/", p)
 		return mux.Handler(native, layers...)
 	}
-	return mux.Handler(p, layers...)
+	handler, err := mux.Handler(p, layers...)
+	if err != nil {
+		return nil, err
+	}
+	return endpoints.Mount(handler, p.IssuerFromRequest, false), nil
 }
 
 type dependencyKey struct{}

@@ -2,9 +2,10 @@ package fosite
 
 import (
 	"context"
+	"crypto/sha512"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
-	jose "github.com/go-jose/go-jose/v3"
 	"net/http"
 	"net/url"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	ax "github.com/apus-run/authxly"
+	jose "github.com/go-jose/go-jose/v3"
 	f "github.com/ory/fosite"
 	"github.com/ory/fosite/compose"
 	"github.com/ory/fosite/handler/openid"
@@ -105,7 +107,11 @@ func (c Config) protocol(cl ax.Client, redirectURI string, active *ax.SigningKey
 		return c.priv, nil
 	}
 	st := &compose.CommonStrategy{CoreStrategy: compose.NewOAuth2HMACStrategy(cfg), OpenIDConnectTokenStrategy: compose.NewOpenIDConnectStrategy(getter, cfg), Signer: &jwt.DefaultSigner{GetPrivateKey: getter}}
-	return compose.Compose(cfg, m, st, compose.OAuth2AuthorizeExplicitFactory, compose.OpenIDConnectExplicitFactory, compose.OAuth2PKCEFactory), m
+	var strategy any = st
+	if active != nil && active.Algorithm == ax.AlgEdDSA {
+		strategy = &edStrategy{CommonStrategy: st}
+	}
+	return compose.Compose(cfg, m, strategy, compose.OAuth2AuthorizeExplicitFactory, compose.OpenIDConnectExplicitFactory, compose.OAuth2PKCEFactory), m
 }
 
 func (c Config) redeem(w http.ResponseWriter, r *http.Request, db ax.Ledger, h Dependencies, v url.Values) {
@@ -261,4 +267,29 @@ func (s idSigner) SignPayload(input []byte, alg jose.SignatureAlgorithm) ([]byte
 		return nil, ax.ErrInvalid
 	}
 	return s.key.Sign(s.ctx, input)
+}
+
+// Fosite infers the at_hash algorithm from numeric JWS suffixes. EdDSA
+// needs SHA-512 for Ed25519. This strategy belongs to a single redemption.
+type edStrategy struct {
+	*compose.CommonStrategy
+	accessHash string
+}
+
+func (s *edStrategy) GenerateAccessToken(ctx context.Context, r f.Requester) (string, string, error) {
+	token, sig, err := s.CoreStrategy.GenerateAccessToken(ctx, r)
+	if err == nil {
+		digest := sha512.Sum512([]byte(token))
+		s.accessHash = base64.RawURLEncoding.EncodeToString(digest[:len(digest)/2])
+	}
+	return token, sig, err
+}
+
+func (s *edStrategy) GenerateIDToken(ctx context.Context, ttl time.Duration, r f.Requester) (string, error) {
+	session, ok := r.GetSession().(openid.Session)
+	if !ok || s.accessHash == "" {
+		return "", ax.ErrInvalid
+	}
+	session.IDTokenClaims().AccessTokenHash = s.accessHash
+	return s.OpenIDConnectTokenStrategy.GenerateIDToken(ctx, ttl, r)
 }

@@ -214,7 +214,7 @@ func TestConfigValidation(t *testing.T) {
 		mutate func(*Config)
 	}{
 		{"http issuer", func(c *Config) { c.Issuer = "http:" + "//a.example.com" }},
-		{"issuer with path", func(c *Config) { c.Issuer = baseIssuer + "/tenant" }},
+		{"unclean issuer path", func(c *Config) { c.Issuer = baseIssuer + "/tenant/../other" }},
 		{"http redirect", func(c *Config) { c.RedirectURI = "http:" + "//rp.example.org/callback" }},
 		{"redirect fragment", func(c *Config) { c.RedirectURI = baseRedirect + "#frag" }},
 		{"missing client_id", func(c *Config) { c.ClientID = "" }},

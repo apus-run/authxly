@@ -3,7 +3,6 @@ package authxly
 import (
 	"context"
 	"fmt"
-	"net/url"
 
 	"github.com/apus-run/authxly/internal/check"
 )
@@ -15,9 +14,9 @@ type Admin struct{ ledger Ledger }
 // NewAdmin binds management and background work to the same issuer and store.
 // For an external client directory, manage registrations in that directory.
 func NewAdmin(issuer string, store Store) (*Admin, error) {
-	u, err := url.Parse(issuer)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || check.Nil(store) {
-		return nil, fmt.Errorf("authxly: HTTPS issuer and store required: %w", ErrInvalid)
+	_, err := ParseIssuer(issuer)
+	if err != nil || check.Nil(store) {
+		return nil, fmt.Errorf("authxly: canonical HTTPS issuer and store required: %w", ErrInvalid)
 	}
 	return &Admin{ledger: Ledger{Issuer: issuer, Store: store}}, nil
 }

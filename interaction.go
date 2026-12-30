@@ -32,6 +32,7 @@ const (
 
 // Prompt contains only display data and one-use form values.
 type Prompt struct {
+	Action                      string // issuer-prefixed form target without query parameters
 	Kind                        PromptKind
 	ID, CSRF, ClientID, Subject string
 	Scopes                      []string

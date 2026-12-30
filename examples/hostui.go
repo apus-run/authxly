@@ -17,7 +17,7 @@ var (
 <h1>授权确认</h1>
 <p>当前账号：{{.Subject}}</p>
 <p>应用标识：{{.ClientID}}</p>
-<form method="post" action="/interaction">
+<form method="post" action="{{.Action}}">
 {{range .Scopes}}
 {{if eq . "openid"}}<input type="hidden" name="scope" value="openid">openid（必需）
 {{else if eq . "offline_access"}}<label><input type="checkbox" name="offline" value="yes">允许离线访问</label>
@@ -38,7 +38,7 @@ var (
 <input type="hidden" name="id" value="{{.ID}}">
 <button type="submit">前往登录</button>
 </form>
-<form method="post" action="/interaction">
+<form method="post" action="{{.Action}}">
 <input type="hidden" name="id" value="{{.ID}}">
 <input type="hidden" name="csrf" value="{{.CSRF}}">
 <button name="decision" value="resume">登录完成，继续授权</button>
@@ -50,7 +50,7 @@ var (
 <h1>退出当前登录会话</h1>
 <p>当前账号：{{.Subject}}{{if .ClientID}} · 发起应用：{{.ClientID}}{{end}}</p>
 <p>退出将撤销当前会话关联的授权，不保证清除其他应用本地会话。</p>
-<form method="post" action="/logout">
+<form method="post" action="{{.Action}}">
 <input type="hidden" name="id" value="{{.ID}}">
 <input type="hidden" name="csrf" value="{{.CSRF}}">
 <button type="submit" name="decision" value="confirm">确认退出</button>

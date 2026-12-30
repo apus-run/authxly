@@ -42,9 +42,9 @@ func (c Config) verifyClientSecret(ctx context.Context, cl ax.Client, secret str
 }
 
 func (c *Config) prepareClients(h *Dependencies) error {
-	issuer, err := url.Parse(c.Issuer)
-	if err != nil || issuer.Scheme != "https" || issuer.Host == "" || issuer.User != nil || c.Issuer != "https://"+issuer.Host {
-		return fmt.Errorf("fosite: issuer must be an HTTPS origin")
+	_, err := ax.ParseIssuer(c.Issuer)
+	if err != nil {
+		return fmt.Errorf("fosite: invalid HTTPS issuer: %w", err)
 	}
 	if c.Audience == "" {
 		return fmt.Errorf("fosite: missing audience")

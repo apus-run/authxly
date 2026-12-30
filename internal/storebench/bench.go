@@ -4,6 +4,7 @@ package storebench
 import (
 	"encoding/binary"
 	"fmt"
+	"math/rand/v2"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -28,8 +29,8 @@ func Run(b *testing.B, s ax.Store) {
 				}
 				var counter atomic.Uint64
 				// Fixed-size stratified sample even when Go auto-calibrates b.N.
-				stride := (b.N + 65535) / 65536
-				samples := make([]int64, (b.N+stride-1)/stride)
+				stride, indices := sampleIndices(b.N)
+				samples := make([]int64, len(indices))
 				b.ReportAllocs()
 				b.ResetTimer()
 				b.RunParallel(func(pb *testing.PB) {
@@ -57,7 +58,7 @@ func Run(b *testing.B, s ax.Store) {
 								err = ax.ErrInvalid
 							}
 						}
-						if i%stride == 0 {
+						if i == indices[i/stride] {
 							samples[i/stride] = time.Since(start).Nanoseconds()
 						}
 						if err != nil {
@@ -86,4 +87,17 @@ func Run(b *testing.B, s ax.Store) {
 			})
 		}
 	}
+}
+
+// Randomize the sampled position within each stratum so the sample does not
+// synchronize with the ten-operation read/write cycle.
+func sampleIndices(n int) (int, []int) {
+	stride := (n + 65535) / 65536
+	indices := make([]int, (n+stride-1)/stride)
+	rng := rand.New(rand.NewPCG(1, 2))
+	for j := range indices {
+		start := j * stride
+		indices[j] = start + rng.IntN(min(stride, n-start))
+	}
+	return stride, indices
 }
