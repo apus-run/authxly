@@ -2,6 +2,19 @@
 
 [v0.5.0](#53-正式版本安装验收) 增加[事件退避、可观测性、远程签名与路径型 issuer](#v050-功能验收)。[迁移回退演练](#55-旧宿主迁移与回退演练)覆盖 v0.1.x 至 v0.4.0。上一版结果见 [v0.4.0 验收报告](https://github.com/apus-run/authxly/blob/32b1e0132c324e8d34f08799a494cf81ca08b834/docs/RELEASE_CANDIDATE.md)。
 
+## v0.6.0 开发预览
+
+当前分支采用[领域存储](SPEC.md#6-事务与存储)。根模块以 Go 1.25.8 单独验收，工作区使用 Go 1.27.5。最新发布版仍为 v0.5.0，本地预览版本为 `v0.6.0-dev.1`。预览复用了隔离缓存中预先复制的第三方依赖，Authxly 模块来自工作树打包的文件代理。
+
+| 范围 | 验收方法 |
+|---|---|
+| 领域模型 | [生命周期契约](../storetest/domain.go) 检查消费、激活、刷新链唯一性、撤销、保留期、回滚和重复调度。[管理端](../admin_grants_test.go) 验证交集筛选、游标与批量撤销 |
+| 后端 | 内存、加密和命名空间组合、SQLite WAL、miniredis 与 PostgreSQL 同步主备直接运行工厂形式的 storetest。第三方实现可用 `ax.AppendEvent` 对接 Worker |
+| 协议 | `AUTHXLY_PG=1 ./verify.sh --workspace` 覆盖静态检查、竞态测试、双引擎与 PostgreSQL 事务回滚。另跑 Fosite standalone。短刷新族验证兑换与轮换响应时长 |
+| 独立安装 | `python3 scripts/check_consumer.py --preview` 使用本地文件代理和隔离模块缓存，关闭 go.work，不使用 replace。覆盖 8 个模块和双引擎宿主。尚未对正式远端标签验收 |
+| 升级与回退 | 基线为维护线 v0.1.x 以及 v0.2.0、v0.3.0、v0.4.0 和 v0.5.0。每条路径 16 组混装解析、6 个切换阶段、延期与死信两次拒绝回退检查。共 80 组版本组合、30 个切换阶段和 10 次回退保护检查。参见[切换要求](../tasks/spec-authxly-api-migration.md#v060-接入与回退) |
+| 性能 | [内存签发与 48 组存储负载](STORAGE_BENCHMARKS.md) 分开计量。未使用真实 Redis、MySQL 或生产数据 |
+
 ## v0.5.0 功能验收
 
 下表列出本版本的重点行为和验证边界。开发时用 `go.work` 组合本地源码，正式模块通过独立宿主复验。
@@ -49,7 +62,7 @@
 | A23 | 事件和错误脱敏 | [TestOutboxDeliveryAndRedaction](../recovery_test.go) 检查事件内容，[错误响应测试](../internal/providercheck/hardening_review_test.go) 检查依赖错误未透传。宿主日志另行审查 |
 | A24 | 消费失败与重启恢复 | [TestOutboxRestart](../storage/db/outbox_test.go) 用 SQLite 文件跨进程验证消费回调报错和写入后未确认即退出。前者可立即重试，后者在租约到期时恢复。重投保留原事件 ID 和队列顺序，`UpdateOnce` 保证同库业务写入只提交一次，后续事件可正常出队 |
 | A25 | 浏览器绑定、CSRF、Origin | [TestLogoutServiceEndToEnd](../internal/ssohttp/ssohttp_test.go) 检查缺少 Origin、错误 CSRF 和缺少 Cookie。[TestSSOM14](../internal/providercheck/sso_test.go) 检查跨浏览器批准、恢复 CSRF 与重放失败 |
-| A26 | 精确过期边界 | [TestClockBoundariesAndOrphanConfirmedCleanup](../recovery_test.go) 检查交互、授权码、令牌和登录到期时失效，[TestClientSecretHashAndOverlapRotation](../client_test.go) 检查凭据到期边界 |
+| A26 | 精确过期边界 | [TestClockBoundariesAndConfirmationCleanup](../recovery_test.go) 检查交互、授权码、令牌和登录到期时失效，[TestClientSecretHashAndOverlapRotation](../client_test.go) 检查凭据到期边界 |
 
 ### 1.1 刷新、设备授权、令牌交换与 DPoP 回归
 
@@ -78,12 +91,12 @@
 
 ### 1.3 第二阶段存储验收
 
-[storetest.Run(t, store)](../storetest/suite.go) 仅依赖公开接口，在临时命名空间写入测试数据。第三方应提供可丢弃的存储实例。内存、加密与命名空间组合、SQLite、miniredis 和临时 PostgreSQL 均运行同一套测试。
+[storetest.Run(t, fresh)](../storetest/suite.go) 仅依赖公开接口，在临时命名空间写入测试数据。第三方为每个子测试提供可丢弃的独立实例，直接验收其领域实现。内存、加密与命名空间组合、SQLite、miniredis 和临时 PostgreSQL 均运行同一套测试。
 
 | 行为 | 回归证据 |
 |---|---|
 | 存储契约 | [内存与包装](../storage/memory/memory_test.go)、[SQL](../storage/db/db_test.go)、[Redis](../storage/rdb/rdb_test.go) 和 [TestPostgresStore](../contrib/fosite/pg_test.go) 检查快照、切片隔离、写后读、删除、回滚、取消、panic 后释放锁、回调报错不重放、命名空间、缺失键并发创建和单次消费 |
-| 回滚与重试 | 测试用 `storetest.RetryOnce` 仅在确认完整回滚后再次尝试。[TestRetryOnceRequiresCleanRollback](../retry_test.go) 检查清理失败后不重试。[TestRetryDiscardsCandidate](../retry_test.go) 验证撤销、过期、清理计数、其他消费者领取及客户端版本变化。[TestDPoPProofVerificationAndReplayProtection](../dpop_test.go) 复核重试时证明期限。[上游登录测试](../contrib/oidcclient/client_test.go) 验证重试时重新检查登录状态有效期 |
+| 回滚与重试 | 测试用 `storetest.RetryOnce` 仅在确认完整回滚后再次尝试。[TestRetryOnceRequiresCleanRollback](../retry_test.go) 检查清理失败后不重试。[TestRetryDiscardsCandidate](../retry_test.go) 验证撤销、过期、其他消费者领取及客户端版本变化。[TestCleanupRetryCountsOnlyCommittedRemoval](../storage/memory/memory_test.go) 验证清理只统计已提交的删除。[TestDPoPProofVerificationAndReplayProtection](../dpop_test.go) 复核重试时证明期限。[上游登录测试](../contrib/oidcclient/client_test.go) 验证重试时重新检查登录状态有效期 |
 | 对外交付 | [TestCompare](../internal/providercheck/compare_test.go) 的 `retry` 在两个引擎完成换码与 UserInfo，断言授权通知一次、事件序列无重复。`lost-ack` 和 ZITADEL 的 `lost-ack-cleanup` 检查回执丢失后返回 503、无凭据、原授权码不能再用且换码事件仅一次。退出与消费回执见 [TestUnknownLogoutResult](../retry_test.go) 和 A24 |
 | 租约 | [TestLeaseLost](../storage/rdb/rdb_test.go) 检查失去租约时不提交且返回冲突。[TestViewLeaseAndCancellation](../storage/rdb/rdb_test.go) 检查争用取消、快照失效及新持有者的锁仍存在。[TestLostCommitReply](../storage/rdb/rdb_test.go) 在 miniredis 写入后丢弃连接回执，确认返回提交结果未知，数据仍存在 |
 
@@ -171,7 +184,7 @@ DPoP 校验成功后仍签发 Bearer。完整的发送方约束不在上述能�
 
 ### 5.1 自动化验收复跑
 
-从仓库根目录执行。普通 `go test ./...` 只遍历当前 Go 模块。[verify.sh](../verify.sh) 始终关闭工作区检查根模块零依赖。当前分支用 `--workspace` 联调子模块并逐模块运行只读 `go vet` 和竞态测试。使用 `./verify.sh` 关闭工作区复核模块清单。独立宿主验证见 §5.3。全量运行需备齐对应 Go 工具链和依赖，SQLite 测试需要 CGO 与 C 编译器。
+从仓库根目录执行。普通 `go test ./...` 只遍历当前 Go 模块。[verify.sh](../verify.sh) 始终关闭工作区检查根模块零依赖。当前分支用 `--workspace` 联调子模块并逐模块运行只读 `go vet` 和竞态测试。开发分支的子模块依赖仍固定在上一个正式版。用 `--preview` 验证整组未发布接口，正式版本的独立宿主验证见 §5.3。全量运行需备齐对应 Go 工具链和依赖，SQLite 测试需要 CGO 与 C 编译器。
 
 ```sh
 ./verify.sh --root-only
@@ -192,7 +205,7 @@ python3 scripts/check_consumer.py --preview
 ```sh
 {
   GOWORK=off go doc -all .
-  for pkg in ./resource ./providertest ./storetest ./storage/memory; do
+  for pkg in ./resource ./providertest ./storetest ./storage/kv ./storage/memory; do
     printf '\n=== %s ===\n' "$pkg"
     GOWORK=off go doc -all "$pkg"
   done

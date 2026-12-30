@@ -2,6 +2,21 @@
 
 > **正式版为 v0.5.0。** 从 v0.4.0 升级请先看[接入与回退](#v050-接入与回退)。从 v0.3.0 升级请看[第四阶段必改项](#第四阶段必改项)。从 v0.2.0 升级还需完成[交互改造](#第三阶段必改项)。从 v0.1.x 升级时先迁移[客户端和存储](#v020-必改项)。参见[正式版本安装](../docs/RELEASE_CANDIDATE.md#53-正式版本安装验收)和[迁移回退演练](../docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)。
 
+## v0.6.0 接入与回退
+
+当前为开发预览。先运行 `python3 scripts/check_consumer.py --preview` 验证独立宿主。同步升级根模块、存储和所用适配器。新旧版本使用不同数据分区。
+
+| 旧接口 | 改造方式 |
+|---|---|
+| `Reader.Get`、`Tx.Set/Delete` | 授权、凭据、交互使用 [Reader 和 Tx](../store.go) 的具名方法。回执等辅助数据改用 `r.State().Get`、`tx.StateTx().Set/Delete` |
+| 自定义后端 | 使用 [kv.Backend](../storage/kv/kv.go) 接入原始读写，或直接实现含 DeleteExpired 的领域 Store。后者需在同一事务中维护状态、归属索引和事件。用 `storetest.Run(t, fresh)` 提供独立实例工厂 |
+| `ax.Namespace`、`ax.ProtectStore` | 从根模块导入 `storage/kv`，使用 `kv.Namespace` 和 `kv.Protect`。先完成分区和加密，再用 Observer 包装。原生领域后端自行管理隔离和加密 |
+| `Ledger.Code`、`Ledger.Token`、`Ledger.InspectToken` | 分别使用 `CodeGrant` 和 `InspectAccessToken`。权限判断使用令牌实际范围，授权码快照只用于恢复协议数据 |
+
+1. 冻结旧写入和 Worker，按 §7 核对检查点、长期状态与待办。启用 DPoP 时先等待证明接受窗口结束并清理旧重放记录。演练脚本拒绝直接搬运含重放记录的分区。
+2. 只向空分区交接经核对的长期状态。旧授权、令牌、交互、刷新族和过期索引不搬运。新库的 `grant/`、`token/`、`interaction/`、`family/`、`current/`、`owner/` 和 `expiry/` 由 KV 适配器独占。旧库的 Backfill 不能转换这些记录。
+3. 试切未写入时可回到冻结旧分区。新分区承接写入后，先冻结并核对新增回执、撤权与待办，按 §7 反向导入新的恢复分区。演练脚本对所有旧版保守拒绝延期和死信，先处理完再回退。恢复后重新授权。
+
 ## v0.5.0 接入与回退
 
 1. 按[旧宿主升级顺序](#旧宿主升级顺序)将根模块和已使用的子模块一起升级到 v0.5.0。v0.4.0 的示例宿主可沿用分组配置。新能力见[版本验收](../docs/RELEASE_CANDIDATE.md#v050-功能验收)。
@@ -81,20 +96,13 @@ type ClientRegistry interface {
 
 ## 4. 存储改为闭包事务
 
+从 v0.6.0 起，闭包参数使用 [Reader 和 Tx](../store.go) 的领域操作。旧实现的字节读写可放在 [kv.Backend](../storage/kv/kv.go) 下，内置后端的物理表结构保持不变，记录布局需切换到新分区。
+
 ```go
-type Reader interface {
-	Get(context.Context, string) ([]byte, error)
-}
-
-type Tx interface {
-	Reader
-	Set(context.Context, string, []byte) error
-	Delete(context.Context, string) error
-}
-
 type Store interface {
-	View(context.Context, func(Reader) error) error
-	Update(context.Context, func(Tx) error) error
+    View(context.Context, func(Reader) error) error
+    Update(context.Context, func(Tx) error) error
+    DeleteExpired(context.Context, time.Time, int) (int, error)
 }
 ```
 
@@ -142,7 +150,7 @@ type Store interface {
 | `fosite.Client`、`ClientView`、`LookupClient`、`AuthenticateClient` | 按 §3 合并元数据和凭据验证。静态登记使用 `StaticClient{Client, Secret}`，登记版本和允许的授权类型必须显式指定 |
 | `Ledger` 的授权、设备及令牌操作 | 按 [SPEC §6.1](../docs/SPEC.md#61-授权事实与协议数据) 迁移到具名输入和类型化授权。旧协议快照不能替代实际范围 |
 | `Store.Get/Set/Delete/BeginTx`、包级 `Update`、`Tx.Commit/Rollback` | 单键读取可用 `authxly.Get`，多键读取改用一次 `Store.View`，写入改用 `Store.Update`。存储实现负责事务边界，按 §4 复查回调 |
-| `Namespace`、`ProtectStore`、`UpdateOnce` | 保留入口，底层存储和宿主自定义包装必须实现新契约。去重保护同库提交，回调不得产生外部副作用 |
+| `Namespace`、`ProtectStore`、`UpdateOnce` | v0.6 起按上表迁移 KV 包装，UpdateOnce 仍在根包。去重保护同库提交，回调不得产生外部副作用 |
 
 ### 旧宿主升级顺序
 

@@ -2,6 +2,12 @@
 
 All notable changes to `authxly` are documented in this file.
 
+## Unreleased — v0.6.0
+
+- Replace byte-oriented protocol transactions with Grant, Token and Interaction operations. Read the [migration guide](tasks/spec-authxly-api-migration.md#v060-接入与回退) before switching stores. Existing credentials require reauthorization.
+- Share the KV adapter, ownership indexes and bounded expiry heap across memory, SQL and Redis. Move namespacing and encryption to storage/kv. Direct store tests take a factory.
+- Add paginated Admin.Grants and Admin.RevokeGrants. Keep effective permissions separate from the approved ceiling. Cap access token lifetimes at the grant deadline.
+
 ## [0.5.0] - 2026-12-30
 
 - Upgrade the root and all imported Authxly modules to `v0.5.0` together. Before downgrading, resolve or separately archive deferred events and dead letters. See the [migration guide](tasks/spec-authxly-api-migration.md#v050-接入与回退).

@@ -2,7 +2,7 @@
 
 本文说明当前实现的输入、状态变化和失败语义。[README](../README.md)提供安装与示例，[轻量接入决策](../tasks/spec-authxly-kiss.md)记录取舍，[发布记录](RELEASE_CANDIDATE.md)维护版本、引擎差异和测试证据。公开签名以 [Go 源码](../provider.go) 和[根模块 API 快照](../PUBLIC-API.txt)为准。
 
-> **v0.5.0** 增加持久化事件退避、死信和观测接口，支持远程签名与路径型 issuer。由 [v0.4.0](https://github.com/apus-run/authxly/blob/v0.4.0/docs/SPEC.md) 升级时，按[迁移说明](../tasks/spec-authxly-api-migration.md#v050-接入与回退)同步所有模块并确认投递顺序。
+> **v0.6.0 开发预览**　[领域存储](#6-事务与存储) 使用新记录布局。由 [v0.5.0](https://github.com/apus-run/authxly/blob/v0.5.0/docs/SPEC.md) 升级时按[接入与回退](../tasks/spec-authxly-api-migration.md#v060-接入与回退)准备独立分区。
 
 ## 1. 角色与扩展
 
@@ -14,7 +14,7 @@
 | 包装特定端点 | [EndpointMiddleware](../endpoint.go) | 构造时按端点名调用一次，第一个中间件位于最外层。返回空处理器、重复路径或非法路径导致构造失败 |
 | 管理授权和会话 | [NewAdmin](../admin.go) | 传入固定 issuer 和已隔离的 Store。客户端、主体、授权、刷新族和会话使用各自的 ID 类型 |
 | 执行后台任务 | [Admin.Worker](../worker.go) | 调用 RunOnce 或 Run。未提供回调的队列保留原任务 |
-| 替换存储 | [Store、Reader 和 Tx](../store.go) | 见 §6，事务接口保持不变 |
+| 替换存储 | [Store、Reader 和 Tx](../store.go) | 见 §6，使用领域事务或 KV 适配器 |
 
 `fosite.New`、`fosite.NewService` 和 `zitadel.New` 在最后接收可变数量的端点中间件，返回 `(http.Handler, error)`。端点名与 URL 独立，支持 ZITADEL 自定义路径。登录与同意页共用 `EndpointInteraction`，由请求方法区分展示和提交。见[端点对照测试](../internal/providercheck/assembly_test.go)。
 
@@ -158,7 +158,7 @@
 |---|---|
 | 登录、待同意、退出确认 | 10 分钟。登录转同意不重置计时 |
 | 授权码 | 批准后 1 分钟 |
-| Ledger 授权码兑换与刷新后的访问令牌 | 存储有效期 599 秒。客户端以实际响应和在线验证为准 |
+| Ledger 授权码兑换与刷新后的访问令牌 | 最长 599 秒，不超过授权到期时间。客户端以实际响应和在线验证为准 |
 | 机器访问令牌 | 600 秒 |
 | 在线、离线刷新族 | 分别默认 24 小时、30 天 |
 | 记住的同意、上游 RP 状态 | 分别默认 30 天、10 分钟 |
@@ -168,25 +168,32 @@ Ledger 在到达有效期时即排除过期记录，物理清理由宿主另行�
 
 ## 6. 事务与存储
 
-[Store](../store.go) 只要求两个方法。后端负责开启事务、释放资源、提交和回滚。允许多个调用方并发使用同一实例。
+[Store](../store.go) 定义三项操作。后端负责开启事务、释放资源、提交和回滚，允许多个调用方并发使用同一实例。
 
 | 调用 | 契约 |
 |---|---|
-| `View(ctx, func(Reader) error)` | 回调最多执行一次。一次成功读取中的所有键属于同一逻辑快照。快照失效时返回错误，调用方丢弃读取结果。单键可用 `authxly.Get(ctx, store, key)` |
-| `Update(ctx, func(Tx) error)` | 一个尝试内写后可读，所有键原子提交。并发创建同一缺失键时只有一个成功者。回调返回错误、发生 panic 或提交前检测到取消时回滚。panic 清理后继续传播 |
-| `Reader.Get` | 返回独立字节切片，缺失返回 `ErrNotFound`。回调结束后不能继续使用该读取器 |
-| `Tx` | 包含 `Reader`，另有 `Set`、`Delete`。`Set` 返回后调用方可复用输入缓冲。`Delete` 幂等。事务对象只供当前回调使用，不跨协程共享 |
+| `View(ctx, fn)` | 成功开启快照后调用一次。所有读取属于同一逻辑快照。快照失效时返回错误，调用方丢弃读取结果 |
+| `Update(ctx, fn)` | 可串行化，写后可读。并发创建同一记录只有一个成功者。回调报错、发生 panic 或提交前检测到取消时回滚，panic 清理后继续传播 |
+| `DeleteExpired(ctx, before, limit)` | 全局单批预算 1 至 1000。截止时间含边界，返回实际删除的记录数。内置 KV 使用最小堆，每次最多处理 limit 个索引项。失效的旧索引也消耗预算，返回零不保证已经清空。应周期性调度 |
 
-**迁移旧调用**　将 `BeginTx` 到 `Commit` 的操作放入 `store.Update`，直接返回失败原因。删除手动提交、回滚及原包级 `Update` 调用。多键读取放入一次 `View`。接入第三方实现时，用 [storetest.Run](../storetest/suite.go) 在可丢弃的存储上验收。
+`Reader` 通过 Grant、GrantByFamily、Token、Interaction 和 Grants 返回独立的领域值。未命中返回 ErrNotFound，列表返回空页。`Tx` 继承读取能力。凭据创建、一次性消费、授权激活和撤销分别调用具名操作。回调退出后不得保留事务或读取器，不跨协程共享。
 
 ```go
-err := store.Update(ctx, func(tx authxly.Tx) error {
-    if err := tx.Set(ctx, key, value); err != nil {
+err := store.View(ctx, func(r ax.Reader) error {
+    grant, err := r.Grant(ctx, id)
+    if err != nil {
         return err
     }
-    return tx.Delete(ctx, oldKey)
+    page, err = r.Grants(ctx, ax.GrantQuery{Subject: grant.Subject, ClientID: grant.ClientID})
+    return err
 })
 ```
+
+客户端目录、会话阻断、回执、投递队列和扩展状态通过 `Reader.State()` 和 `Tx.StateTx()` 参与同一事务。Get 和 Set 复制字节，Delete 幂等。Expire 可重复指定期限，更新值保留期限，删除会清除期限。自定义后端的 `Tx.AppendEvent` 可直接调用 `ax.AppendEvent(ctx, tx, event)` 复用 Worker 的队列格式。
+
+授权标识和文本字段使用有效的 UTF-8，协议快照和辅助值可以是任意字节。内置 KV 只在单次写入尝试内复用最近的授权和凭据，读取时复制切片，提交、回滚或重试时丢弃副本。
+
+可直接实现领域存储，也可实现 [kv.Backend](../storage/kv/kv.go)，交给 `kv.New` 管理编码、授权归属索引、刷新族与过期索引。使用 `storetest.Run(t, func() ax.Store { return memory.New() })` 的形式为每个子测试提供全新的隔离实例。[契约套件](../storetest/suite.go) 直接调用待测后端。
 
 **重试边界**　只有后端能证明本轮因并发写入冲突而完整回滚，才允许有界重试。不能重试时返回 `ErrConflict`。回调返回的错误（包括版本冲突）、取消和提交结果未知均不重放。所有内置后端沿用原有写锁，每次调用最多执行一次写回调。参见 [§8](#8-错误与提交结果)。
 
@@ -198,24 +205,26 @@ err := store.Update(ctx, func(tx authxly.Tx) error {
 | [关系型](../storage/db/db.go) | 宿主管理连接池，启动前执行 `Migrate`。只读事务走主库。PostgreSQL 和 MySQL 使用可重复读，写入分别使用事务咨询锁和哨兵行锁。SQLite 使用原生读取事务，写入由单个存储实例协调 |
 | [Redis](../storage/rdb/README.md) | 同前缀的读写共用租约。正常读取结束时检查并释放租约，写入通过 Gala `script.NoRetry` 单次发送 Lua 提交脚本。明确失去租约返回 `ErrConflict`，提交回执丢失返回 `ErrCommitUnknown`。集群客户端须禁用自动重定向 |
 
-宿主按 issuer、租户、角色和引擎分配稳定的 `Namespace`，分区不能替代数据库权限控制。多实例须共享权威状态。可用 `ProtectStore` 加密记录值，密钥必须恰好 32 字节。若要把分区前缀也绑定到密文，先包装物理存储，再在外层应用命名空间。更改密钥、前缀或包装顺序前需迁移已有记录。
+宿主按 issuer、租户、角色和引擎为 KV 后端分配稳定的 `kv.Namespace`，分区不能替代数据库权限控制。多实例须共享权威状态。可用 `kv.Protect` 加密记录值，密钥必须恰好 32 字节。若要把分区前缀也绑定到密文，先包装物理存储，再在外层应用命名空间。更改密钥、前缀或包装顺序前需迁移已有记录。
 
 ### 6.1 授权事实与协议数据
 
 [Grant 和 AccessToken](../grant.go) 使用不同的 `GrantID`、`ClientID`、`SubjectID`、`SessionRef` 和 `FamilyID`。账本保存授权类型、issuer、受众、范围、已验证的回调、客户端和主体版本。刷新族保留批准上限，访问令牌保存本次实际范围、受众、到期时间和归属。机器令牌使用独立的 `ServiceIdentity`，不填充用户信息。
 
-| 操作 | 第一阶段调用约定 |
+[Interaction](../records.go) 在 Login、Consent 和 Logout 中只持有一种状态。确认随 Consent 消费或清理。批准时创建待兑换授权和授权码，RedeemBy 限定兑换窗口。首次兑换在同一事务中消费授权码、激活 Grant、写入凭据和事件。设备与交换直接创建已激活授权。ExpiresAt 在激活时固定，轮换不会延长。每个刷新族最多有一枚未消费的刷新凭据，已消费记录保留至授权到期。令牌验证依据 ExpiresAt，物理清理依据 RetainUntil。
+
+| 操作 | 领域调用约定 |
 |---|---|
 | 登录、PAR 与设备申请 | `BeginLogin`、`PushAuthRequest`、`ConsumeAuthRequest` 和 `BeginDevice` 接收已核对的 `Client`，原调用中的 ID 字符串改为目录查询结果。账本仅用其 ID 与版本比对，权限以目录为准。同库在写事务内复查，外部目录在开启事务前复查 |
 | 授权码 | `CodeGrant` 分开返回类型化授权与协议快照。Fosite 和 ZITADEL 只从快照恢复 PKCE、nonce、认证时间等协议字段。已批准的客户端、主体、范围和回调从账本恢复 |
 | 发布和轮换 | `PublishWithRefresh`、`PublishExchange`、`PublishService`、`RotateRefresh` 分别使用 `RefreshIssue`、`ExchangeIssue`、`ServiceIssue`、`Rotation`。设备批准和轮询不再接收私有 JSON |
-| 读取与撤销 | `InspectAccessToken` 返回 `AccessToken`，未命中时 ID 为空。`InspectRefreshToken` 返回带授权的刷新族，`InspectServiceToken` 返回机器身份。撤销使用类型化归属判断。旧 `Token`、`InspectToken` 的字节结果仅用于读取协议数据，不表示有效权限 |
+| 读取与撤销 | `InspectAccessToken` 返回 `AccessToken`，未命中时 ID 为空。`InspectRefreshToken` 返回带授权的刷新族，`InspectServiceToken` 返回机器身份。撤销使用类型化归属判断。`AccessToken.Grant.Scopes` 是批准上限，`AccessToken.Scopes` 和 `Access()` 仅包含该令牌的实际权限 |
 
 ### 6.2 第一阶段迁移边界
 
 先按[宿主升级顺序](../tasks/spec-authxly-api-migration.md#旧宿主升级顺序)对齐根模块和所用子模块。Go 会选取依赖图要求的较高版本；仅把宿主的根模块写回维护版不能降级整组依赖。跨版本编译结果与回退条件见[验收记录](RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)。
 
-从 v0.2.0 或 v0.3.0 升级时保留已审核的客户端版本与授权类型，重新发起待处理的登录和同意。仓库演练采用新分区和重新授权，未验证原库滚动升级。
+从 v0.2.0 至 v0.5.0 升级时保留已审核的客户端版本与授权类型，重新发起待处理的登录和同意。仓库演练采用新分区和重新授权，未验证原库滚动升级。
 
 从维护版升级时新建隔离命名空间并重新授权。旧记录没有完整的类型、范围、受众或版本信息时，禁止用协议快照补齐。移交长期登记、主体状态、撤销记录、账号绑定和待办的步骤见[迁移方案](../tasks/spec-authxly-api-migration.md#7-数据交接切流与回退)。本阶段不提供自动数据迁移、双写或兼容读取。
 
@@ -271,10 +280,14 @@ Fosite 在发布授权码兑换结果前构建响应，事务成功后才写给�
 
 ## 9. 撤权与退出
 
+`Admin.Grants` 和 `Admin.RevokeGrants` 按当前 issuer 限定查询。Subject、ClientID 和 SessionRef 取交集，三者都为空时不匹配。每页默认 50 条，上限 500。游标与筛选条件绑定，内置实现最多检查页大小四倍的候选，空页也可能带有 Next。分页之间不保持快照，清理使游标失效时返回 ErrConflict，需从头再查。
+
+列表包含未清理的撤销和过期记录。批量撤销每页独立提交，跳过已撤销和过期记录，首个撤销原因与事件一起提交。需要立即阻断该主体时使用 RevokeSubject。
+
 | 操作 | 影响范围 |
 |---|---|
-| `RevokeToken`、`RevokeServiceToken` | 依据归属删除单枚用户或机器访问令牌 |
-| `RevokeGrant`、`RevokeFamily` | `RevokeGrant` 与授权码重用处理在同一事务内撤销对应刷新族。短期授权记录清理后，仍可用原授权引用撤销刷新族。`RevokeFamily` 按族 ID 撤销 |
+| `RevokeToken`、`RevokeServiceToken` | 依据归属标记单枚令牌的 RevokedAt，保留至清理 |
+| `RevokeGrant`、`RevokeFamily` | `RevokeGrant` 与授权码重用处理在同一事务内撤销对应刷新族。授权码快照清理后，仍可用原授权引用撤销刷新族。`RevokeFamily` 按族 ID 撤销 |
 | `RevokeSubject`、`SetSubjectEnabled` | 更新主体版本，使旧绑定失效。重新启用不会恢复旧凭据 |
 | `RevokeSession` | 阻断指定会话并登记退出工作。宿主负责实际结束会话，离线刷新例外见 §5.2 |
 
@@ -301,13 +314,13 @@ Fosite 的[后通道退出](../contrib/fosite/logout.go)由宿主通过 `fosite.
 | [`DeliverEvents`](../recovery.go) | 使用实例 issuer 补充旧记录的空值。已记录的非空 issuer 与实例冲突时停止投递，返回 ErrConflict。事件至少一次投递，回调返回错误时释放租约，失败项保留在队首 |
 | `RetryLogouts` | 批量重试结束宿主会话。失败项移到队尾，本轮返回错误。它与事件队列使用 30 秒租约，回调上下文超时为 25 秒 |
 | [`DeliverLogoutJobs`](../backchannel.go) | 独立投递 RP 后通道通知。失败保留 `EventID` 并重新排队。检查报告中的失败数，允许重复投递 |
-| `Cleanup` | 每个过期队列按上限清理。记录到期即失效，物理删除可能滞后 |
+| `Cleanup` | 调用 Store.DeleteExpired，所有记录共用一个上限。记录到期即失效，物理删除可能滞后 |
 
 若消费者写入业务数据后、确认投递前退出，持久化队列会在租约到期后按原 `Event.ID` 重投，再处理后续事件。用 `UpdateOnce` 将去重记录和业务写入放进同一存储事务。回调可能重新执行，只有一次写入会提交。提交结果未知时只通过权威存储中的成功回执确认。外部服务调用仍需独立保证幂等。
 
 `ReadyHandler` 检查存储可读性和宿主追加的检查。需要防止旧备份回滚时，在停止写入后用 `Checkpoint` 推进检查点，在备份之外保存预期值，恢复时用 `Ready` 比对。不要在启动时自动重建检查点。保留撤销状态和仍需验证的公钥。
 
-**仅适用于 v0.1.x 维护版升级**　使用[维护版清单](RELEASE_CANDIDATE.md#54-维护版迁移基线)中的根模块和 Fosite 版本。维护线保留旧接口。升级到 `v0.5.0` 须按 [§6.2](#62-第一阶段迁移边界) 切换。部署前按下列顺序处理存量授权，避免新旧节点同时签发或刷新。
+**仅适用于 v0.1.x 维护版升级**　使用[维护版清单](RELEASE_CANDIDATE.md#54-维护版迁移基线)中的根模块和 Fosite 版本。维护线保留旧接口。升级到 `v0.6.0` 须按 [§6.2](#62-第一阶段迁移边界) 切换。部署前按下列顺序处理存量授权，避免新旧节点同时签发或刷新。
 
 1. 核对交换策略。返回的目标受众须与请求一致，范围不得超出源令牌和客户端登记。设备批准迁移到独立的 `fosite.Devices` 服务。
 2. 对旧版未记录实际收窄范围的访问令牌，切换前撤销受影响的令牌或刷新族。无法识别单枚令牌时，按可确认的授权范围撤销并重新授权。升级不会补写历史权限。

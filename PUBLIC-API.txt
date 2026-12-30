@@ -15,14 +15,16 @@ HTTP handler. Dependencies groups Browser, Tokens and Extensions.
 
 # State, reliability, and recovery
 
-Pass a distinct Namespace per tenant, issuer, and engine. Use [Store.View]
-to read a snapshot and [Store.Update] for transactional changes.
-On ErrCommitUnknown, never return a credential or replay issuance. UpdateOnce
-deduplicates local consumer work by immutable operation ID. Use Checkpoint
-and Ready to guard against stale snapshot rollbacks, Ledger.Backfill for
-legacy index migration, and Ledger.Reclaim for sharded exact-digest archival.
-NewAdmin binds management to an issuer and store. Use Admin.Worker for scheduled
-maintenance or call Worker.RunOnce from the host.
+Use a dedicated store per tenant, issuer, and engine. KV-backed stores
+can use storage/kv.Namespace. [Store.View] reads a snapshot of Grant,
+Token and Interaction. [Store.Update] commits transitions and events together.
+[Store.DeleteExpired] bounds cleanup across record types. On ErrCommitUnknown,
+never return a credential or replay issuance. UpdateOnce deduplicates local
+consumer work by immutable operation ID. Use Checkpoint and Ready to guard
+against stale snapshot rollbacks, Ledger.Backfill for legacy index migration,
+and Ledger.Reclaim for sharded exact-digest archival. NewAdmin binds management
+to an issuer and store. Use Admin.Worker for scheduled maintenance or call
+Worker.RunOnce from the host.
 
 CONSTANTS
 
@@ -88,6 +90,7 @@ const GrantTypeDeviceCode = "urn:ietf:params:oauth:grant-type:device_code"
     GrantTypeDeviceCode is the RFC 8628 OAuth 2.0 Device Authorization Grant
     type.
 
+const InteractionTTL = 10 * time.Minute
 const MinClientSecretBytes = 32
     MinClientSecretBytes is the minimum byte length required for confidential
     OAuth 2.0 client secrets.
@@ -117,6 +120,11 @@ var ErrNoLogoutTarget = errors.New("authxly: no logout target")
 
 
 FUNCTIONS
+
+func AppendEvent(c context.Context, t Tx, e Event) error
+    AppendEvent implements Tx.AppendEvent for stores using the built-in outbox.
+    It writes through the supplied transaction so workers see committed events
+    only.
 
 func Check(ctx context.Context, p Policy, a Access) error
     Check requires every scope, including at redemption and token use.
@@ -253,11 +261,21 @@ type Access struct {
 
 type AccessToken struct {
 	Grant
-	FamilyID              FamilyID
-	Expires               time.Time
-	OfflineSurvivesLogout bool
+	Scopes  []string
+	Expires time.Time
 }
-    AccessToken exposes the effective scopes of this token only.
+    AccessToken preserves the grant ceiling separately from effective scopes.
+
+func (a AccessToken) Access() Access
+    Access returns only the permissions issued to this credential.
+
+type Activation struct {
+	GrantID                        GrantID
+	At, ExpiresAt                  time.Time
+	FamilyID                       FamilyID
+	Offline, OfflineSurvivesLogout bool
+}
+    Activation fixes the grant lifetime once, when a code is first redeemed.
 
 type Admin struct {
 	// Has unexported fields.
@@ -279,6 +297,10 @@ func (a *Admin) Clients() ClientRegistry
 func (a *Admin) DeadLetter(ctx context.Context) (DeadLetter, error)
     DeadLetter returns the first quarantined event or ErrNotFound.
 
+func (a *Admin) Grants(ctx context.Context, q GrantQuery) (GrantPage, error)
+    Grants returns one issuer-scoped page. A grant record is an audit fact,
+    not an authorization decision. Include revoked records until cleanup.
+
 func (a *Admin) LogoutPending(ctx context.Context, ref SessionRef) (bool, error)
 
 func (a *Admin) Outbox(ctx context.Context) (OutboxStatus, error)
@@ -294,6 +316,10 @@ func (a *Admin) RevokeFamily(ctx context.Context, id FamilyID) error
 
 func (a *Admin) RevokeGrant(ctx context.Context, id GrantID) error
     RevokeGrant also revokes the associated refresh family.
+
+func (a *Admin) RevokeGrants(ctx context.Context, q GrantQuery, reason string) (RevocationPage, error)
+    RevokeGrants revokes one page and appends its events in the same commit.
+    Continue with Next until empty. Use RevokeSubject for an immediate barrier.
 
 func (a *Admin) RevokeSession(ctx context.Context, ref SessionRef) error
     RevokeSession atomically blocks the session and queues host termination.
@@ -433,12 +459,25 @@ type ClientSecret struct {
 type ClientView = Client
     ClientView is the previous name of Client.
 
+type Confirmation struct {
+	SessionRef SessionRef
+	Decision   GrantDecision
+}
+    Confirmation binds one native provider callback to the approved session.
+
 type ConsentKey struct {
 	External                                    bool
 	Subject, ClientID, ClientRevision, Audience string
 }
     ConsentKey identifies one remembered consent scope set bound to a specific
     subject, client, client revision, and audience.
+
+type ConsentState struct {
+	Grant        Grant
+	Proof, Query string
+	Confirmation *Confirmation `json:",omitempty"`
+}
+    ConsentState carries a proposed grant until the user selects scopes.
 
 type ConsentStore interface {
 	Find(context.Context, ConsentKey) (RememberedConsent, bool, error)
@@ -625,6 +664,10 @@ const (
 	DeviceExpired      DeviceStatus = "expired_token"
 	DeviceApproved     DeviceStatus = "approved"
 )
+type Digest string
+    Digest is a storage identifier supplied by the protocol adapter, never a
+    bearer credential. All credential kinds share the same identifier space.
+
 type EndSession func(ctx context.Context, sessionRef string) error
     EndSession terminates the exact host session identified by sessionRef.
     Implementations must be idempotent and never revoke other sessions.
@@ -706,11 +749,37 @@ type Grant struct {
 	Issuer, Audience, RedirectURI   string
 	Scopes                          []string
 	ClientRevision, SubjectRevision string
+	CreatedAt                       time.Time
+	// RedeemBy is the deadline of the approval, independent of the grant lifetime.
+	RedeemBy time.Time
+	// ExpiresAt is fixed at activation and never extended by refresh.
+	ActivatedAt, ExpiresAt, RevokedAt time.Time
+	RevokeReason                      string
+	FamilyID                          FamilyID
+	Offline, OfflineSurvivesLogout    bool
+	External, Standalone, Refresh     bool
 }
     Grant is the ledger's authoritative user authorization. Protocol snapshots
     are not a source of identity, audience or scopes.
 
 func (g Grant) Access() Access
+
+func (g *Grant) Activate(v Activation, code Token) error
+    Activate binds the consumed code to a single immutable grant deadline.
+
+func (g Grant) Active(now time.Time) bool
+    Active reports whether the authorization is in its usable lifetime. Session,
+    client and subject checks still apply.
+
+func (g Grant) Allows(audience string, scopes []string) bool
+    Allows checks an individual token against its approved grant.
+
+func (g Grant) Deadline() time.Time
+    Deadline returns the expiry of the current phase.
+
+func (g Grant) ValidateCreation() error
+    ValidateCreation checks the two valid starting states of a grant. A code
+    waits for redemption. Direct issues start active.
 
 type GrantDecision struct {
 	Scopes            []string
@@ -723,6 +792,30 @@ func (d GrantDecision) ValidFor(offered []string) bool
     offer.
 
 type GrantID string
+
+type GrantPage struct {
+	Grants []Grant
+	Next   string
+}
+
+type GrantQuery struct {
+	Issuer     string
+	Subject    SubjectID
+	ClientID   ClientID
+	SessionRef SessionRef
+	Cursor     string
+	Limit      int
+}
+    GrantQuery selects an intersection of owners. An empty selector matches
+    nothing. Cursor is opaque and bound to the filter. Limit defaults to 50.
+
+func (q GrantQuery) Match(g Grant) bool
+
+type GrantRevocation struct {
+	GrantID GrantID
+	At      time.Time
+	Reason  string
+}
 
 type GrantType string
 
@@ -739,6 +832,21 @@ func (i Identity) SatisfiesAuth(interactionID string, force bool, maxAge *time.D
     SatisfiesAuth reports whether the identity is authenticated and satisfies
     any force-reauthentication (prompt=login) or max_age constraint for
     interactionID.
+
+type Interaction struct {
+	ID                   InteractionID
+	CreatedAt, ExpiresAt time.Time
+	Login                *LoginState   `json:",omitempty"`
+	Consent              *ConsentState `json:",omitempty"`
+	Logout               *LogoutState  `json:",omitempty"`
+}
+    Interaction holds exactly one pending browser step. Its identifier and
+    deadline remain stable through a provider confirmation.
+
+func (i Interaction) Validate() error
+    Validate rejects ambiguous steps or conflicting time anchors.
+
+type InteractionID string
 
 type Interactions interface {
 	Get(Binding) (Prompt, error)
@@ -844,22 +952,20 @@ func (l Ledger) BeginLogoutConfirm(c context.Context, id, ref, sub, browser, pro
     session and CSRF proof.
 
 func (l Ledger) CancelLogout(c context.Context, id, ref, browser, proof string) error
-    CancelLogout consumes a logout confirmation without revoking any grants or
+    CancelLogout consumes a logout confirmation without revoking grants or
     sessions.
 
-func (l Ledger) Cleanup(c context.Context, limit int) (int, error)
-    Cleanup drains up to limit due entries per queue. Schedule from the host.
+func (l Ledger) Cleanup(ctx context.Context, limit int) (int, error)
+    Cleanup delegates retention to the selected storage driver.
 
 func (l Ledger) Client(ctx context.Context, id ClientID) (Client, error)
 
-func (l Ledger) Code(c context.Context, k string) (string, []byte, error)
-
-func (l Ledger) CodeGrant(c context.Context, k string) (Grant, []byte, error)
+func (l Ledger) CodeGrant(ctx context.Context, id string) (Grant, []byte, error)
 
 func (l Ledger) Committed(c context.Context, kind, ref string) (bool, error)
-    Committed checks whether a stateful protocol record already committed
-    when a prior transaction ended with an unknown outcome. Supported kinds:
-    "grant", "token", "revoke_session", "logout_pending", "service_token",
+    Committed checks whether a stateful protocol record already committed when a
+    prior transaction ended with an unknown outcome. Supported kinds: "grant",
+    "code", "token", "revoke_session", "logout_pending", "service_token",
     "refresh_token", "refresh_family".
 
 func (l Ledger) CompleteLogin(c context.Context, loginID, browser, consentID, ref, proof, q string, at time.Time, a Access, redirect string) error
@@ -915,18 +1021,15 @@ func (l Ledger) DenyDevice(c context.Context, userCode string) (bool, error)
     DenyDevice atomically denies a pending device authorization request and
     consumes the user_code.
 
-func (l Ledger) InspectAccessToken(c context.Context, k string) (AccessToken, error)
-    InspectAccessToken resolves a live token without decoding protocol data.
+func (l Ledger) InspectAccessToken(ctx context.Context, key string) (AccessToken, error)
+    InspectAccessToken returns the effective permissions and the original grant
+    ceiling from the same snapshot. A missing or inactive token has no ID.
 
 func (l Ledger) InspectRefreshToken(c context.Context, refreshHash string) (RefreshGrant, time.Time, error)
     InspectRefreshToken reads one live refresh token binding. The caller must
     still recheck policy (and session liveness unless offline survives logout).
 
 func (l Ledger) InspectServiceToken(c context.Context, hash string) (ServiceIdentity, time.Time, error)
-
-func (l Ledger) InspectToken(c context.Context, k string) (string, []byte, time.Time, error)
-    InspectToken reads one live binding. The caller must recheck session and
-    policy.
 
 func (l Ledger) LogoutPending(c context.Context, ref string) (bool, error)
     LogoutPending reports whether host session termination is still pending for
@@ -961,24 +1064,23 @@ func (l Ledger) PollDevice(c context.Context, deviceHash, clientID, accessHash s
     the token endpoint. It enforces client ownership, A26 exact expiration,
     RFC 8628 §3.5 slow_down rate limiting, and single-use redemption
     into a standard grant and access token binding (compatible with
-    InspectToken/RevokeToken/RevokeSession).
+    InspectAccessToken/RevokeToken/RevokeSession).
 
 func (l Ledger) PollDeviceChecked(c context.Context, deviceHash, clientID, accessHash string, accessTTL time.Duration, check func(DeviceStatus, Grant) error) (DevicePollResult, error)
     PollDeviceChecked checks a live device code owned by clientID before
     polling. Only approved requests have a session and subject. A failed check
     outside the transaction does not consume the approval.
 
-func (l Ledger) Publish(c context.Context, k, ref, hash string) (bool, error)
+func (l Ledger) Publish(ctx context.Context, k, ref, hash string) (bool, error)
+    Publish redeems a code without creating a refresh chain.
 
 func (l Ledger) PublishExchange(c context.Context, in ExchangeIssue) (bool, error)
 
 func (l Ledger) PublishService(c context.Context, in ServiceIssue) (bool, error)
     PublishService commits a machine token without a synthetic user grant.
 
-func (l Ledger) PublishWithRefresh(c context.Context, in RefreshIssue) (bool, error)
-    PublishWithRefresh atomically consumes an authorization code, publishes an
-    access token, and creates an independent refresh token family with its first
-    single-use refresh token.
+func (l Ledger) PublishWithRefresh(ctx context.Context, in RefreshIssue) (bool, error)
+    PublishWithRefresh activates one rotation chain under the original grant.
 
 func (l Ledger) PushAuthRequest(c context.Context, uriHash string, client Client, query string, ttl time.Duration) (time.Time, error)
     PushAuthRequest atomically stores a pre-validated RFC 9126 authorization
@@ -999,11 +1101,10 @@ func (l Ledger) RetryLogouts(c context.Context, limit int, end EndSession) (int,
     Failed items are moved to the tail so one failing session does not block
     others.
 
-func (l Ledger) RevokeFamily(c context.Context, familyID string) error
-    RevokeFamily atomically revokes a refresh token family by its internal
-    family ID. Unknown or already-revoked families are idempotent no-ops.
+func (l Ledger) RevokeFamily(ctx context.Context, id string) error
+    RevokeFamily resolves the stable family alias and revokes its grant.
 
-func (l Ledger) RevokeGrant(c context.Context, ref string) error
+func (l Ledger) RevokeGrant(ctx context.Context, ref string) error
 
 func (l Ledger) RevokeRefreshToken(c context.Context, refreshHash string, owns func(Grant) bool) error
     RevokeRefreshToken conditionally revokes the entire refresh token family
@@ -1016,9 +1117,7 @@ func (l Ledger) RevokeSession(c context.Context, ref string) error
 
 func (l Ledger) RevokeSubject(c context.Context, sub string) error
 
-func (l Ledger) RevokeToken(c context.Context, k string, owns func(Grant) bool) error
-    RevokeToken conditionally removes one token, preserving its parent grant.
-    owns must be a pure in-memory check; do not call the store from inside it.
+func (l Ledger) RevokeToken(ctx context.Context, hash string, owns func(Grant) bool) error
 
 func (l Ledger) RotateRefresh(c context.Context, in Rotation) (RefreshGrant, bool, error)
     RotateRefresh consumes one refresh credential. Reuse by its owner revokes
@@ -1036,8 +1135,6 @@ func (l Ledger) SaveClientSecrets(c context.Context, clientID string, creds []Cl
     Passing an empty slice removes all stored dynamic secrets for clientID.
 
 func (l Ledger) SetSubjectEnabled(c context.Context, sub string, enabled bool) error
-
-func (l Ledger) Token(c context.Context, k string) (string, []byte, error)
 
 func (l Ledger) VerifyClientSecret(c context.Context, clientID, secret string) error
     VerifyClientSecret verifies clientID and secret against the decoupled secret
@@ -1206,10 +1303,16 @@ func (read ReadProfile) Claims(ctx context.Context, r ClaimsRequest) (map[string
     Skip the lookup when the client cannot receive either profile or email.
 
 type Reader interface {
-	Get(context.Context, string) ([]byte, error)
+	Grant(context.Context, GrantID) (Grant, error)
+	GrantByFamily(context.Context, FamilyID) (Grant, error)
+	Token(context.Context, Digest) (Token, error)
+	Interaction(context.Context, InteractionID) (Interaction, error)
+	Grants(context.Context, GrantQuery) (GrantPage, error)
+	// State holds auxiliary records such as the local directory and receipts.
+	State() StateReader
 }
-    Reader is valid only within the callback. Get returns an independent copy or
-    ErrNotFound. Reads in a successful View share one logical snapshot.
+    Reader is a consistent snapshot. Missing records return ErrNotFound. Results
+    are detached from the store. Do not retain a reader after its callback.
 
 type Redirect = browser.Redirect
     Redirect is a provider-created HTTP handler. A zero value refuses to
@@ -1233,12 +1336,7 @@ func (c *RefreshConfig) TTL(offline bool) time.Duration
     TTL returns the configured refresh family lifetime for online or
     offline_access grants.
 
-type RefreshGrant struct {
-	Grant
-	FamilyID              FamilyID
-	Offline               bool
-	OfflineSurvivesLogout bool
-}
+type RefreshGrant struct{ Grant }
     RefreshGrant describes the persisted metadata of a refresh token family.
 
 type RefreshIssue struct {
@@ -1271,6 +1369,11 @@ type RetryPolicy struct {
 }
     RetryPolicy controls failed event delivery by Worker. MaxAttempts includes
     the first attempt. Zero values select 5 attempts, 1 second and 1 minute.
+
+type RevocationPage struct {
+	Revoked int
+	Next    string
+}
 
 type RotatingKeySet struct {
 	// Has unexported fields.
@@ -1371,6 +1474,21 @@ func (k SigningKey) Validate() error
     Validate checks that k has a valid key ID, supported asymmetric algorithm,
     signing operation, and a public key matching Algorithm and minimum strength.
 
+type StateReader interface {
+	Get(context.Context, string) ([]byte, error)
+}
+    StateReader and StateTx are the byte storage port for auxiliary state.
+    Get returns an independent copy. Set copies input. Delete is idempotent.
+
+type StateTx interface {
+	StateReader
+	Set(context.Context, string, []byte) error
+	Delete(context.Context, string) error
+	// Expire schedules a key independently of its bytes. Set preserves the deadline,
+	// another Expire replaces it, and Delete clears it.
+	Expire(context.Context, string, time.Time) error
+}
+
 type StaticClient struct {
 	Client
 	Secret string
@@ -1402,24 +1520,37 @@ func (f StatusFunc) Active(ctx context.Context, ref, sub string) (bool, error)
 type Store interface {
 	View(context.Context, func(Reader) error) error
 	Update(context.Context, func(Tx) error) error
+	DeleteExpired(ctx context.Context, before time.Time, limit int) (int, error)
 }
-    Store owns transaction boundaries. View calls its callback once.
-    Update may retry a bounded number of times only after a proven, uncommitted
-    storage conflict. Never retry callback errors, cancellation or an unknown
-    commit outcome. Return ErrCommitUnknown when a commit cannot be confirmed.
-    Callbacks must not retain the reader/transaction or perform external
-    effects.
-
-func Namespace(store Store, id string) Store
-    Namespace applies identical length-delimited prefixes inside and outside Tx.
-    Use a stable issuer/tenant identifier. It is not a database ACL.
-
-func ProtectStore(store Store, key []byte) (Store, error)
-    ProtectStore wraps store with AES-256-GCM authenticated encryption at rest.
-    Each record key is bound as AAD so ciphertext cannot be transplanted across
-    keys. key must be exactly 32 bytes.
+    Store owns transaction boundaries. View invokes its callback exactly once.
+    Update is serializable. Only proven, rolled-back storage conflicts may
+    retry. Never retry callback errors, cancellation, or an unknown commit.
+    Return ErrCommitUnknown if the outcome cannot be confirmed. Callbacks must
+    not nest transactions or perform external effects. DeleteExpired removes at
+    most limit records whose retention has ended, including the exact boundary.
 
 type SubjectID string
+
+type Token struct {
+	Digest                           Digest
+	Kind                             TokenKind
+	GrantID                          GrantID
+	Scopes                           []string
+	Audience                         string
+	IssuedAt, ExpiresAt, RetainUntil time.Time
+	UsedAt, RevokedAt                time.Time
+	Payload                          []byte
+	// Service credentials are bound to a registered machine identity.
+	ClientID               ClientID
+	ClientRevision, Issuer string
+	External               bool
+}
+    Token stores the exact audience and permissions of this credential. Service
+    tokens have no user grant. Only codes carry opaque protocol data.
+
+func (v Token) ValidateCreation(g Grant) error
+    ValidateCreation checks the token and its owner. For a service credential
+    pass a zero Grant. Its owner is the registered client.
 
 type TokenExchangeDecision struct {
 	Audience string
@@ -1444,6 +1575,14 @@ type TokenExchangeRequest struct {
     TokenExchangeRequest describes a verified RFC 8693 token exchange request
     passed to the host AllowExchange policy hook.
 
+type TokenKind uint8
+
+const (
+	KindCode TokenKind = iota + 1
+	KindAccess
+	KindRefresh
+	KindService
+)
 type Tokens struct {
 	AllowService AllowService
 	// ResourceAuth enables introspection and revocation together.
@@ -1454,10 +1593,20 @@ type Tokens struct {
 
 type Tx interface {
 	Reader
-	Set(context.Context, string, []byte) error
-	Delete(context.Context, string) error
+	CreateGrant(context.Context, Grant) error
+	ActivateGrant(context.Context, Activation) error
+	RevokeGrant(context.Context, GrantRevocation) error
+	CreateToken(context.Context, Token) error
+	ConsumeToken(context.Context, Digest, time.Time) error
+	RevokeToken(context.Context, Digest, time.Time) error
+	PutInteraction(context.Context, Interaction) error
+	DeleteInteraction(context.Context, InteractionID) error
+	// AppendEvent must be readable by Worker. Implement it using authxly.AppendEvent.
+	AppendEvent(context.Context, Event) error
+	StateTx() StateTx
 }
-    Tx reads its own writes. Set copies its input and Delete is idempotent.
+    Tx reads its own writes. Creation never overwrites a record. Consumption,
+    activation and revocation are one-way transitions.
 
 type UI func(Interactions) (string, http.Handler)
     UI is called once at assembly. Return a local path and its GET/POST handler.
@@ -1703,9 +1852,59 @@ func RetryOnce(store ax.Store, between func() error) ax.Store
     callback before running it again. The optional between hook runs outside the
     transaction. Use only in tests, with a store that supports rollback.
 
-func Run(t *testing.T, store ax.Store)
-    Run exercises a disposable store. It writes to fresh namespaces and leaves
-    the data in place. Use the same instance for all concurrent operations.
+func Run(t *testing.T, fresh func() ax.Store)
+    Run exercises the supplied implementation directly. Each call to fresh must
+    return an empty, isolated store for a single subtest.
+
+
+=== ./storage/kv ===
+package kv // import "github.com/apus-run/authxly/storage/kv"
+
+Package kv adapts transactional key-value backends to the domain Store.
+
+TYPES
+
+type Backend interface {
+	View(context.Context, func(Reader) error) error
+	Update(context.Context, func(Tx) error) error
+}
+    Backend is the small persistence port for implementing an authxly.Store over
+    atomic KV.
+
+type Reader = ax.StateReader
+
+type Source interface {
+	ax.Store
+	// Has unexported methods.
+}
+    Source is a KV-backed domain store. Only KV stores support these decorators.
+
+type Store struct {
+	// Has unexported fields.
+}
+
+func Namespace(store Source, id string) *Store
+    Namespace applies identical length-delimited prefixes inside and outside Tx.
+    Use a stable issuer/tenant identifier. It is not a database ACL.
+
+func New(b Backend) *Store
+
+func Protect(store Source, key []byte) (*Store, error)
+    Protect wraps store with AES-256-GCM authenticated encryption at rest. Each
+    record key is bound as AAD so ciphertext cannot be transplanted across keys.
+    key must be exactly 32 bytes.
+
+func (s *Store) DeleteExpired(ctx context.Context, before time.Time, limit int) (int, error)
+
+func (s *Store) Update(ctx context.Context, fn func(ax.Tx) error) error
+
+func (s *Store) View(ctx context.Context, fn func(ax.Reader) error) error
+
+type Tx interface {
+	Reader
+	Set(context.Context, string, []byte) error
+	Delete(context.Context, string) error
+}
 
 
 === ./storage/memory ===
@@ -1717,14 +1916,12 @@ examples.
 TYPES
 
 type Store struct {
+	*kv.Store
+
 	// Has unexported fields.
 }
     Writers clone the last immutable snapshot. Readers only hold the mutex long
     enough to take a reference to it.
 
 func New() *Store
-
-func (s *Store) Update(ctx context.Context, fn func(ax.Tx) error) error
-
-func (s *Store) View(ctx context.Context, fn func(ax.Reader) error) error
 

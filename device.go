@@ -341,7 +341,7 @@ func (l Ledger) DenyDevice(c context.Context, userCode string) (bool, error) {
 // PollDevice atomically polls an RFC 8628 device authorization request from the
 // token endpoint. It enforces client ownership, A26 exact expiration, RFC 8628
 // §3.5 slow_down rate limiting, and single-use redemption into a standard grant
-// and access token binding (compatible with InspectToken/RevokeToken/RevokeSession).
+// and access token binding (compatible with InspectAccessToken/RevokeToken/RevokeSession).
 func (l Ledger) PollDevice(c context.Context, deviceHash, clientID, accessHash string, accessTTL time.Duration) (DevicePollResult, error) {
 	return l.pollDevice(c, deviceHash, clientID, accessHash, accessTTL, nil)
 }

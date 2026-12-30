@@ -2,7 +2,7 @@
 
 Authxly 是可嵌入 Go 应用的 OAuth 2.0、OpenID Connect 和 SSO 协议库。宿主提供账号、会话、授权策略和页面。根模块只使用 Go 标准库，协议引擎和持久存储按需引入。
 
-> **v0.5.0 已发布。** 请同步升级根模块和所有使用的子模块。Worker 现在允许后续事件先完成，需要严格顺序时保留 Ledger.DeliverEvents。切换 issuer 或回退旧版本前请阅读[迁移说明](tasks/spec-authxly-api-migration.md#v050-接入与回退)。
+> **v0.6.0 开发中**　当前分支使用新的[领域存储接口](store.go)，最新正式版仍为 v0.5.0。升级需要独立分区和重新授权，请先读[接入与回退](tasks/spec-authxly-api-migration.md#v060-接入与回退)。
 
 Fosite 和 ZITADEL 账本适配器共用 [Interactions](interaction.go) 和[同一套宿主页](examples/hostui.go)。策略先裁剪可选范围，用户再选择批准范围。记忆同意和离线授权均需显式选择。
 
@@ -76,7 +76,35 @@ mux.Handle("/", h)
 
 管理员调用 `admin.RevokeSession(ctx, ref)` 时，库先阻断会话并登记待办。用同一实例的 `admin.Worker(ax.WorkerConfig{EndSession: browser.EndSession})` 构造任务。已有调度器可调用 `RunOnce(ctx)`，否则由宿主启动 `Run(ctx)`。构造时不会启动 goroutine。详见[管理与任务示例](usage_test.go)及[重试约定](docs/SPEC.md#10-事件与恢复)。
 
-## v0.5.0 运行与集成
+## v0.6.0 领域存储
+
+一次用户授权对应一份 `Grant`。授权码、访问令牌和刷新令牌都是 `Token`，各自保存实际范围和到期时间。登录、同意和退出确认共用 `Interaction`。机器令牌只关联客户端。
+
+```go
+store := kv.Namespace(memory.New(), "https://id.example")
+admin, err := ax.NewAdmin("https://id.example", store)
+if err != nil {
+    return err
+}
+q := ax.GrantQuery{Subject: "alice", ClientID: "web", Limit: 20}
+for {
+    page, err := admin.Grants(ctx, q)
+    if err != nil {
+        return err
+    }
+    for _, grant := range page.Grants {
+        showGrant(grant)
+    }
+    if page.Next == "" {
+        break
+    }
+    q.Cursor = page.Next
+}
+```
+
+示例中的 `showGrant` 由宿主管理页提供。按 `page.Next` 翻页，空筛选不返回任何授权。批量撤销使用 `admin.RevokeGrants`。接入自定义存储可直接实现 [Store](store.go)，或通过 [storage/kv](storage/kv/kv.go) 复用内置索引与过期清理。详见[事务契约](docs/SPEC.md#6-事务与存储)。
+
+## 运行与集成
 
 - **事件投递**　`admin.Worker` 自动退避，多次失败后转入死信队列。`admin.Outbox(ctx)` 查看积压，`admin.DeadLetter(ctx)` 查看队首，修复消费端后调用 `admin.Requeue(ctx, letter.Event.ID)`。重投保留原事件 ID。需要严格先进先出时使用 `Ledger.DeliverEvents`。[调度与迁移](docs/SPEC.md#10-事件与恢复)
 - **观测**　使用 `obs := ax.LogObserver(logger)` 或自定义 `ax.Observer`。用 `obs.Store(store)` 包装存储一次并复用，把 `obs.Middleware` 放在端点中间件最外层，把 `obs` 传给 `WorkerConfig.Observer`。[示例](observe_test.go)
@@ -89,10 +117,9 @@ mux.Handle("/", h)
 ```sh
 ./verify.sh --root-only
 ./verify.sh --workspace
-GOPROXY=direct python3 scripts/check_consumer.py --released
-GOPROXY=direct python3 scripts/check_consumer.py --migration
+python3 scripts/check_consumer.py --preview
 ```
 
 - [协议规格](docs/SPEC.md)说明路由、交互、存储和恢复契约。[轻量接入决策](tasks/spec-authxly-kiss.md)记录参考项目与取舍。
 - [发布与验收记录](docs/RELEASE_CANDIDATE.md)列出测试证据、复跑条件、[正式版本](docs/RELEASE_CANDIDATE.md#53-正式版本安装验收)和已知限制。
-- [公开 API 快照](PUBLIC-API.txt)覆盖根包、`resource`、`providertest`、`storetest` 和 `storage/memory`。版本变更见 [CHANGELOG](CHANGELOG.md)。
+- [公开 API 快照](PUBLIC-API.txt)覆盖根包、`resource`、`providertest`、`storetest`、`storage/kv` 和 `storage/memory`。版本变更见 [CHANGELOG](CHANGELOG.md)。
