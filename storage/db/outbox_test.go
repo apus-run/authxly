@@ -114,3 +114,47 @@ func TestOutboxRestart(t *testing.T) {
 		})
 	}
 }
+
+func TestDeadLetterRestart(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "dead.sqlite")
+	store, db := openSQLiteStore(t, path)
+	const issuer = "https://issuer.example"
+	admin, err := ax.NewAdmin(issuer, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.RevokeSession(ctx, "test"); err != nil {
+		t.Fatal(err)
+	}
+	var id string
+	boom := errors.New("private")
+	worker, err := admin.Worker(ax.WorkerConfig{Retry: ax.RetryPolicy{MaxAttempts: 1}, Deliver: func(_ context.Context, e ax.Event) error { id = e.ID; return boom }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, err := worker.RunOnce(ctx); !errors.Is(err, boom) || r.Dead != 1 || r.Events != 0 {
+		t.Fatal(r, err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, _ := openSQLiteStore(t, path)
+	other, _ := ax.NewAdmin("https://other.example", reopened)
+	if err := other.Requeue(ctx, id); !errors.Is(err, ax.ErrConflict) {
+		t.Fatal(err)
+	}
+	admin, _ = ax.NewAdmin(issuer, reopened)
+	if err := admin.Requeue(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	w, _ := admin.Worker(ax.WorkerConfig{Deliver: func(_ context.Context, e ax.Event) error {
+		if e.ID != id || e.Issuer != issuer {
+			t.Fatal("event changed")
+		}
+		return nil
+	}})
+	if r, err := w.RunOnce(ctx); err != nil || r.Events != 1 {
+		t.Fatal(r, err)
+	}
+}

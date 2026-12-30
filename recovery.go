@@ -19,10 +19,13 @@ const (
 )
 
 type workItem struct {
-	Event Event
-	Ref   string
-	Owner string
-	Until time.Time
+	Event    Event
+	Ref      string
+	Owner    string
+	Until    time.Time
+	Attempts int       `json:",omitempty"`
+	RetryAt  time.Time `json:",omitzero"`
+	FailedAt time.Time `json:",omitzero"`
 }
 
 func pushWork(c context.Context, t Tx, prefix string, w workItem) error {
@@ -56,18 +59,11 @@ func (l Ledger) DeliverEvents(c context.Context, limit int, deliver Deliver) (in
 	if deliver == nil {
 		return 0, ErrDenied
 	}
-	return l.drainWork(c, workEvents, limit, func(ctx context.Context, w workItem) error {
-		if w.Event.Issuer == "" {
-			w.Event.Issuer = l.Issuer
-		} else if l.Issuer != "" && w.Event.Issuer != l.Issuer {
-			return ErrConflict
-		}
-		return deliver(ctx, w.Event)
-	})
+	return l.drainWork(c, workEvents, limit, &batch{}, func(ctx context.Context, w workItem) error { return deliver(ctx, w.Event) })
 }
 
-// OutboxOldest returns the timestamp of the oldest undelivered outbox event,
-// if any, for lag monitoring.
+// OutboxOldest reports the timestamp at the live queue head. With managed
+// retries, the head may be newer than a deferred event at the tail.
 func (l Ledger) OutboxOldest(c context.Context) (time.Time, bool, error) {
 	var ts time.Time
 	var found bool
@@ -134,92 +130,141 @@ func (l Ledger) RetryLogouts(c context.Context, limit int, end EndSession) (int,
 	if end == nil {
 		return 0, ErrDenied
 	}
-	return l.drainWork(c, workLogouts, limit, func(ctx context.Context, w workItem) error {
+	return l.drainWork(c, workLogouts, limit, &batch{}, func(ctx context.Context, w workItem) error {
 		return l.RetryLogout(ctx, w.Ref, end)
 	})
 }
 
-// drainWork claims one durable head item under a 30s lease, executes run outside
-// the transaction with a 25s timeout, and commits the acknowledgement only if
-// the lease owner still matches.
-func (l Ledger) drainWork(c context.Context, prefix string, limit int, run func(context.Context, workItem) error) (int, error) {
+// drainWork limits the scan to the original tail. A failed or deferred
+// item may move to the tail, but cannot be visited twice in the same pass.
+func (l Ledger) drainWork(c context.Context, prefix string, limit int, b *batch, run func(context.Context, workItem) error) (int, error) {
 	if limit < 1 || limit > 1000 {
 		return 0, ErrDenied
 	}
-	for n := 0; n < limit; n++ {
+	var end uint64
+	for i := 0; i < limit; i++ {
 		if err := context.Cause(c); err != nil {
-			return n, err
+			return b.result(err)
 		}
-		var w workItem
-		var head uint64
-		var key string
 		owner := rand.Text()
-		e := l.Store.Update(c, func(t Tx) error {
-			w, head = workItem{}, 0
-			if _, e := load(c, t, prefix+"head", &head); e != nil {
-				return e
+		var w workItem
+		var head, tail uint64
+		var moved bool
+		err := l.Store.Update(c, func(t Tx) error {
+			w, moved = workItem{}, false
+			var err error
+			head, tail, err = bounds(c, t, prefix)
+			if err != nil || head == tail || i > 0 && head >= end {
+				return err
 			}
-			key = prefix + strconv.FormatUint(head, 10)
-			ok, e := load(c, t, key, &w)
-			if e != nil {
-				return e
+			key := prefix + strconv.FormatUint(head, 10)
+			ok, err := load(c, t, key, &w)
+			if err != nil {
+				return err
 			}
 			if !ok {
-				var tail uint64
-				if _, e := load(c, t, prefix+"tail", &tail); e != nil {
-					return e
-				}
-				if head != tail {
-					return errors.New("authxly: queue gap")
-				}
-				return nil
+				return errors.New("authxly: queue gap")
 			}
-			if prefix == workEvents && (w.Event.ID == "" || w.Event.Kind == "") || prefix == workLogouts && w.Ref == "" {
-				return errors.New("authxly: invalid work item")
+			if prefix == workEvents {
+				if w.Event.ID == "" || w.Event.Kind == "" {
+					return ErrInvalid
+				}
+				if w.Event.Issuer == "" {
+					w.Event.Issuer = l.Issuer
+				}
+				if l.Issuer != "" && w.Event.Issuer != l.Issuer {
+					return ErrConflict
+				}
+			} else if w.Ref == "" {
+				return ErrInvalid
 			}
 			now := l.now()
 			if now.Before(w.Until) {
 				return nil
 			}
+			if now.Before(w.RetryAt) {
+				if b.policy == nil || head+1 == tail {
+					return nil
+				}
+				if err := pushWork(c, t, prefix, w); err != nil {
+					return err
+				}
+				moved = true
+				return advance(c, t, prefix, head)
+			}
 			w.Owner = owner
 			w.Until = now.Add(30 * time.Second)
 			return put(c, t, key, w)
 		})
-		if e != nil || w.Owner != owner {
-			return n, e
+		if err != nil {
+			return b.result(err)
+		}
+		if i == 0 {
+			end = tail
+		}
+		if moved {
+			continue
+		}
+		if w.Owner != owner {
+			break
 		}
 		ctx, cancel := context.WithTimeout(c, 25*time.Second)
 		failure := run(ctx, w)
 		cancel()
-		e = l.Store.Update(c, func(t Tx) error {
-			var claimed workItem
-			ok, e := load(c, t, key, &claimed)
-			if e != nil {
-				return e
+		// Never count candidates before the acknowledgement has committed.
+		dead := false
+		err = l.Store.Update(c, func(t Tx) error {
+			dead = false
+			key := prefix + strconv.FormatUint(head, 10)
+			var item workItem
+			ok, err := load(c, t, key, &item)
+			if err != nil {
+				return err
 			}
-			if !ok || claimed.Owner != owner {
+			if !ok || item.Owner != owner {
 				return ErrConflict
 			}
 			if failure != nil {
-				claimed.Owner = ""
-				claimed.Until = time.Time{}
-				if prefix == workEvents {
-					return put(c, t, key, claimed)
+				item.Owner, item.Until = "", time.Time{}
+				if prefix == workEvents && b.policy == nil {
+					return put(c, t, key, item)
 				}
-				if e = pushWork(c, t, prefix, claimed); e != nil {
-					return e
+				dst := prefix
+				if b.policy != nil {
+					item.Attempts++
+					item.FailedAt = l.now()
+					dead = item.Attempts >= b.policy.MaxAttempts
+					if dead {
+						dst = workDead
+						item.RetryAt = time.Time{}
+					} else {
+						item.RetryAt = item.FailedAt.Add(b.policy.delay(item.Attempts))
+					}
+				}
+				if err := pushWork(c, t, dst, item); err != nil {
+					return err
 				}
 			}
-			if e = t.Delete(c, key); e != nil {
-				return e
-			}
-			return put(c, t, prefix+"head", head+1)
+			return advance(c, t, prefix, head)
 		})
-		if e != nil || failure != nil {
-			return n, errors.Join(failure, e)
+		if err != nil {
+			return b.result(errors.Join(failure, err))
 		}
+		if failure == nil {
+			b.delivered++
+			continue
+		}
+		if b.policy == nil {
+			return b.result(failure)
+		}
+		if dead {
+			b.dead++
+		} else {
+			b.retried++
+		}
+		b.failures = append(b.failures, failure)
 	}
-	return limit, nil
+	return b.result(nil)
 }
 
 // Checkpoint advances a quiesced namespace. Pin next independently of backups.

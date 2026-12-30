@@ -15,6 +15,7 @@ type WorkerConfig struct {
 	EndSession   EndSession
 	NotifyLogout NotifyLogout
 	Deliver      Deliver
+	Retry        RetryPolicy
 	// OnError handles failed passes in Run. If nil, Run returns the error.
 	OnError func(error)
 }
@@ -30,6 +31,9 @@ func (a *Admin) Worker(cfg WorkerConfig) (*Worker, error) {
 	if a == nil || a.ledger.Store == nil || cfg.BatchSize < 0 || cfg.BatchSize > 1000 || cfg.Interval < 0 {
 		return nil, ErrInvalid
 	}
+	if err := cfg.Retry.defaults(); err != nil {
+		return nil, err
+	}
 	if cfg.BatchSize == 0 {
 		cfg.BatchSize = 100
 	}
@@ -43,6 +47,7 @@ type WorkReport struct {
 	Sessions      int
 	Notifications LogoutDeliveryReport
 	Events        int
+	Retried, Dead int
 	Removed       int
 }
 
@@ -73,7 +78,9 @@ func (w *Worker) RunOnce(ctx context.Context) (WorkReport, error) {
 		}
 	}
 	if cfg.Deliver != nil && ctx.Err() == nil {
-		report.Events, err = l.DeliverEvents(ctx, cfg.BatchSize, cfg.Deliver)
+		attempt := batch{policy: &cfg.Retry}
+		report.Events, err = l.drainWork(ctx, workEvents, cfg.BatchSize, &attempt, func(c context.Context, w workItem) error { return cfg.Deliver(c, w.Event) })
+		report.Retried, report.Dead = attempt.retried, attempt.dead
 		record("deliver events", err)
 	}
 	if ctx.Err() == nil {
