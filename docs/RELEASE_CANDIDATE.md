@@ -1,17 +1,17 @@
 # Authxly 发布与验收记录
 
-[v0.5.0](#53-正式版本安装验收) 增加[事件退避、可观测性、远程签名与路径型 issuer](#v050-功能验收)。[迁移回退演练](#55-旧宿主迁移与回退演练)覆盖 v0.1.x 至 v0.4.0。上一版结果见 [v0.4.0 验收报告](https://github.com/apus-run/authxly/blob/32b1e0132c324e8d34f08799a494cf81ca08b834/docs/RELEASE_CANDIDATE.md)。
+[v0.6.0](#53-正式版本安装验收) 统一授权、令牌和交互记录，并引入领域事务。升级前请阅读[分区切换与回退](../tasks/spec-authxly-api-migration.md#v060-接入与回退)。上一版的安装和迁移结果见 [v0.5.0 验收报告](https://github.com/apus-run/authxly/blob/d65e5d4d940e4d5f35c0fea8dd69e11005bc0e1d/docs/RELEASE_CANDIDATE.md)。
 
-## v0.6.0 开发预览
+## v0.6.0 功能验收
 
-当前分支采用[领域存储](SPEC.md#6-事务与存储)。根模块以 Go 1.25.8 单独验收，工作区使用 Go 1.27.5。最新发布版仍为 v0.5.0，本地预览版本为 `v0.6.0-dev.1`。预览复用了隔离缓存中预先复制的第三方依赖，Authxly 模块来自工作树打包的文件代理。
+[领域存储](SPEC.md#6-事务与存储) 的根模块以 Go 1.25.8 单独验收，工作区使用 Go 1.27.5。发布前使用隔离缓存和本地文件代理验证模块组合。正式模块的复验命令见 §5。
 
 | 范围 | 验收方法 |
 |---|---|
 | 领域模型 | [生命周期契约](../storetest/domain.go) 检查消费、激活、刷新链唯一性、撤销、保留期、回滚和重复调度。[管理端](../admin_grants_test.go) 验证交集筛选、游标与批量撤销 |
 | 后端 | 内存、加密和命名空间组合、SQLite WAL、miniredis 与 PostgreSQL 同步主备直接运行工厂形式的 storetest。第三方实现可用 `ax.AppendEvent` 对接 Worker |
 | 协议 | `AUTHXLY_PG=1 ./verify.sh --workspace` 覆盖静态检查、竞态测试、双引擎与 PostgreSQL 事务回滚。另跑 Fosite standalone。短刷新族验证兑换与轮换响应时长 |
-| 独立安装 | `python3 scripts/check_consumer.py --preview` 使用本地文件代理和隔离模块缓存，关闭 go.work，不使用 replace。覆盖 8 个模块和双引擎宿主。尚未对正式远端标签验收 |
+| 独立安装 | `python3 scripts/check_consumer.py --preview` 使用本地文件代理和隔离模块缓存，关闭 go.work，不使用 replace。覆盖 8 个模块和双引擎宿主。远端复验使用 `--released` |
 | 升级与回退 | 基线为维护线 v0.1.x 以及 v0.2.0、v0.3.0、v0.4.0 和 v0.5.0。每条路径 16 组混装解析、6 个切换阶段、延期与死信两次拒绝回退检查。共 80 组版本组合、30 个切换阶段和 10 次回退保护检查。参见[切换要求](../tasks/spec-authxly-api-migration.md#v060-接入与回退) |
 | 性能 | [内存签发与 48 组存储负载](STORAGE_BENCHMARKS.md) 分开计量。未使用真实 Redis、MySQL 或生产数据 |
 
@@ -163,7 +163,7 @@ DPoP 校验成功后仍签发 Bearer。完整的发送方约束不在上述能�
 
 | 模块 | Go | 主要依赖或限制 |
 |---|---|---|
-| [根模块](../go.mod) | 1.25.0 | 仅标准库，包含 `resource`、`providertest`、`storetest`、`storage/memory` |
+| [根模块](../go.mod) | 1.25.0 | 仅标准库，包含 `resource`、`providertest`、`storetest`、`storage/kv`、`storage/memory` |
 | [storage/db](../storage/db/go.mod) | 1.27 | Gala DB 与 GORM。自动化使用 SQLite 和可选 PostgreSQL |
 | [storage/rdb](../storage/rdb/go.mod) | 1.27 | Gala Redis，测试使用 miniredis |
 | [contrib/authnly](../contrib/authnly/go.mod)、[contrib/authzly](../contrib/authzly/go.mod) | 1.27.5 | 分别对接宿主会话与授权策略 |
@@ -184,7 +184,7 @@ DPoP 校验成功后仍签发 Bearer。完整的发送方约束不在上述能�
 
 ### 5.1 自动化验收复跑
 
-从仓库根目录执行。普通 `go test ./...` 只遍历当前 Go 模块。[verify.sh](../verify.sh) 始终关闭工作区检查根模块零依赖。当前分支用 `--workspace` 联调子模块并逐模块运行只读 `go vet` 和竞态测试。开发分支的子模块依赖仍固定在上一个正式版。用 `--preview` 验证整组未发布接口，正式版本的独立宿主验证见 §5.3。全量运行需备齐对应 Go 工具链和依赖，SQLite 测试需要 CGO 与 C 编译器。
+从仓库根目录执行。普通 `go test ./...` 只遍历当前 Go 模块。[verify.sh](../verify.sh) 始终关闭工作区检查根模块零依赖。当前分支用 `--workspace` 联调子模块并逐模块运行只读 `go vet` 和竞态测试。使用 `./verify.sh` 关闭工作区复核各模块。用 `--preview` 验证整组本地接口，正式版本的独立宿主验证见 §5.3。全量运行需备齐对应 Go 工具链和依赖，SQLite 测试需要 CGO 与 C 编译器。
 
 ```sh
 ./verify.sh --root-only
@@ -218,9 +218,9 @@ python3 scripts/check_consumer.py --preview
 
 ### 5.3 正式版本安装验收
 
-以下 §5.3 至 §5.5 对应 v0.5.0。复跑使用该标签下的脚本和示例。
+以下 §5.3 至 §5.5 对应 v0.6.0。复跑使用该标签下的脚本和示例。
 
-根模块与七个公开子模块统一使用 `v0.5.0`，例如数据库适配器标签为 `storage/db/v0.5.0`。脚本从 [Fosite 清单](../contrib/fosite/go.mod)读取目标版本并检查各模块的内部依赖。
+根模块与七个公开子模块统一使用 `v0.6.0`，例如数据库适配器标签为 `storage/db/v0.6.0`。脚本从 [Fosite 清单](../contrib/fosite/go.mod)读取目标版本并检查各模块的内部依赖。
 
 ```sh
 GOPROXY=direct python3 scripts/check_consumer.py --released
@@ -230,21 +230,11 @@ GOPROXY=direct python3 scripts/check_consumer.py --released
 - 第九个项目使用公开 API 复跑远程签名与路径型 issuer、命名端点、双引擎对照、部分授权、离线同意、上游登录、A22、内省、撤销、退出、授权扩展、重试和提交结果未知等场景。所有独立项目关闭工作区，不复制仓库的模块清单、校验文件或本地替换。
 - 仅复验指定模块可追加目录，如 `. contrib/zitadel`。候选版使用其对应源码和 `--candidate`，历史结果见 [RC.2 记录](https://github.com/apus-run/authxly/blob/2faddc30a4426bd55aae7fa0b6ef3da544fa1772/docs/RELEASE_CANDIDATE.md#54-候选版安装验收)。
 
-**远端验收通过**　2026-12-30，macOS arm64。根模块和七个子模块的正式标签均指向 [`c3c4d0c`](https://github.com/apus-run/authxly/commit/c3c4d0cc9b1700632eb565bb6bb82336a82eeef0)。使用 `GOPROXY=direct` 从 GitHub 获取，核对模块路径、版本、Git 来源、标签及提交。八个源码包和八个 `go.mod` 的校验和与发布前的隔离预演完全一致。
-
-| 验收项 | 结果 |
-|---|---|
-| Go 1.25.8 | 独立根模块宿主通过七组存储契约测试。依赖图仅含宿主和 Authxly 根模块，公开 API 快照与源码一致 |
-| Go 1.27.5 | 八个模块安装项目与第九个双引擎宿主均通过，全部关闭工作区且无 replace。包含命名端点、部分同意、授权扩展、上游登录、故障恢复与提交结果未知 |
-| 远程签名与路径 | 两个引擎、三种算法、根地址和租户路径共 12 组 TLS 用例通过。使用进程内模拟 KMS 回调，覆盖签名失败、密钥查询故障、恢复、JWKS 验签与访问令牌关联 |
-| 存储与任务 | 正式包通过 SQLite、miniredis 和死信重启测试。工作区通过 PostgreSQL 16.15 同步主备、跨连接池撤销和共享存储测试 |
-| 模块契约 | 十个项目分别通过 `go mod tidy -diff` 和 `go mod verify`。工作区和关闭工作区的全量检查，以及 Fosite standalone 均通过 |
-
-Fosite 安装仍提示 §5.4 所述 Ristretto 撤回警告。本次未更改第三方版本。以上结果不代表所有第三方代理已完成同步。
+使用 `GOPROXY=direct` 核对 Git 来源、标签、提交及八对模块校验和。安装结果只说明本次访问路径的状态，第三方代理的同步时间可能不同。
 
 ### 5.4 维护版迁移基线
 
-以下为升级前的 `v0.1.x` 组合。`--migration` 用这张表确定维护版宿主依赖，其余三个基线分别锁定全套 v0.2.0、v0.3.0 和 v0.4.0。
+以下为升级前的 `v0.1.x` 组合。`--migration` 用这张表确定维护版宿主依赖，其余四个基线分别锁定全套 v0.2.0、v0.3.0、v0.4.0 和 v0.5.0。
 
 2026-12-30，macOS arm64。每个模块使用单独的空 Go 项目，关闭工作区，不复制仓库的 `go.mod`、`go.sum` 或本地替换。使用 `GOPROXY=direct`，允许 Go 复用下载缓存。结果不代表第三方模块代理已同步。
 
@@ -272,7 +262,7 @@ Fosite 安装仍提示 §5.4 所述 Ristretto 撤回警告。本次未更改第�
 
 ### 5.5 旧宿主迁移与回退演练
 
-基线为 [§5.4](#54-维护版迁移基线) 的维护版组合、全套 v0.2.0、v0.3.0 和 v0.4.0。目标版本取自 Fosite 的根模块依赖。需本地 Git 标签 `v0.1.3`、`v0.2.0`、`v0.3.0`、`v0.4.0`、SQLite 所需的 CGO 工具链及 Python 的 `sqlite3` 模块。
+基线为 [§5.4](#54-维护版迁移基线) 的维护版组合、全套 v0.2.0、v0.3.0、v0.4.0 和 v0.5.0。目标版本取自 Fosite 的根模块依赖。需本地 Git 标签 `v0.1.3`、`v0.2.0`、`v0.3.0`、`v0.4.0`、`v0.5.0`、SQLite 所需的 CGO 工具链及 Python 的 `sqlite3` 模块。
 
 ```sh
 GOPROXY=direct python3 scripts/check_consumer.py --migration
@@ -280,19 +270,9 @@ GOPROXY=direct python3 scripts/check_consumer.py --migration
 
 [检查脚本](../scripts/migration.py)在临时目录里创建独立 Go 项目。所有宿主均关闭工作区，不使用 `replace`。脚本实际编译并核对 Go 选中的模块版本。只有匹配预期接口错误的混装失败才通过检查，下载或环境故障不能算作兼容性结论。
 
-| 组合 | 实测结果 |
-|---|---|
-| v0.5.0 根模块与维护版子模块 | 仅 Authnly 可编译。Authzly 缺少 Decide，另五个子模块依赖旧目录、存储或提供方接口 |
-| v0.5.0 根模块与 v0.2.0 子模块 | Authnly 和两个存储模块可编译。Authzly、Fosite、ZITADEL 和 OIDC 客户端依赖旧策略或交互接口，编译失败 |
-| v0.5.0 根模块与 v0.3.0 子模块 | 旧 Fosite 和 ZITADEL 依赖已移除的 Provider 接口，编译失败。其余五组可编译 |
-| v0.5.0 根模块与 v0.4.0 子模块 | 七个子模块可编译，仍须整组升级才能使用新接口 |
-| 四套旧根模块分别与新子模块组合 | 每套七组均可编译。Go 实际将根模块提升到 v0.5.0 |
-| 旧 Fosite 与正式版数据库模块 | 数据库依赖提升根模块，v0.4.0 Fosite 可编译，更早版本编译失败 |
-| 正式版 Fosite 与旧数据库模块 | Go 同时提升数据库和根模块到正式版本，编译通过 |
+**混装边界**　5 条迁移路径各验证 16 个版本组合。Go 可能将根模块提升到新版本。使用新根模块时，旧版数据库、Redis、OIDC 客户端和 ZITADEL 适配器依赖旧的存储接口，必须同步升级。v0.5.0 宿主直接访问 Tx 字节方法时需要改用 StateTx。参见[升级顺序](../tasks/spec-authxly-api-migration.md#旧宿主升级顺序)。
 
-**四条迁移路径均通过远端复验**　隔离预演与正式模块复验各完成 64 组混装检查、24 个切换回退步骤和 8 次队列降级保护检查。每轮向试用和正式分区分别交接 38 条长期记录，写入后恢复交接 53 条，重复导入逐键一致。每轮恢复都只产生一条退出完成事件和一次业务效果。v0.4.0 示例宿主只改依赖仍能编译。更早的宿主分别需要更新目录回调、Consent 回调或平铺 UI 字段。可编译仅代表包级兼容，使用时仍需按[升级顺序](../tasks/spec-authxly-api-migration.md#旧宿主升级顺序)对齐所有模块。
-
-**切换与恢复**　[正式版演练宿主](../scripts/testdata/migration/host_test.go)通过 Fosite HTTP 处理器发起 PKCE 授权与换码，使用合成客户端、宿主会话、上游绑定和临时 SQLite 文件。每步停止前一个进程，交接时只读来源分区。按白名单导入两次，逐键比对内容，保留客户端版本、凭据、停用状态、会话阻断、账号绑定、退出任务及原事件回执。旧记忆同意和协议凭据不继承。维护版按测试清单补齐授权类型，回退时核对后移除。v0.2.0 至 v0.4.0 的登记已包含授权类型，双向交接均原样保留。
+**切换与恢复**　[正式版演练宿主](../scripts/testdata/migration/host_test.go)通过 Fosite HTTP 处理器发起 PKCE 授权与换码，使用合成客户端、宿主会话、上游绑定和临时 SQLite 文件。每步停止前一个进程，交接时只读来源分区。按白名单导入两次，逐键比对内容，保留客户端版本、凭据、停用状态、会话阻断、账号绑定、退出任务及原事件回执。旧记忆同意和协议凭据不继承。维护版按测试清单补齐授权类型，回退时核对后移除。v0.2.0 至 v0.5.0 的登记已包含授权类型，双向交接均原样保留。
 
 | 场景 | 结果 |
 |---|---|
@@ -300,7 +280,7 @@ GOPROXY=direct python3 scripts/check_consumer.py --migration
 | 切换后运行 | 旧访问、刷新、机器令牌内省均不活跃，旧授权码、刷新凭据、设备码和 PAR 均无法兑换。有效会话重新申请 `read write`，用户仅批准 `read`，访问与刷新令牌内省均仅返回 `read`。禁用主体不能授权。待退出会话只结束一次，后通道任务保留原 ID，事件重投未重复写入业务数据 |
 | 写入后恢复 | 原分区不能通过最新检查点。旧二进制改用从最新状态导入的新分区。两代旧凭据均失效，最新撤销和业务写入保留，新会话可以重新授权 |
 
-**队列回退边界**　新版写入后，测试从冻结分区创建两个独立副本，让 Worker 分别产生一条延期事件和一条死信。四套基线的这两种回退都被演练脚本拒绝，确认目标库尚未创建。六步正常回退仍使用原冻结分区。旧程序不理解这些新增状态，生产回退前需先处理或独立封存。
+**队列回退边界**　新版写入后，测试从冻结分区创建两个独立副本，让 Worker 分别产生一条延期事件和一条死信。五套基线的这两种回退都应被演练脚本拒绝，确认目标库尚未创建。六步正常回退仍使用原冻结分区。v0.5.0 已支持退避和死信，演练仍统一采用保守规则。生产回退前需先处理或独立封存。
 
 **退出验收**　RC.1 在管理端撤销后交给旧程序恢复，曾观察到两条不同 ID 的 `session.ended`。管理端撤销后能在交接前查到待办，旧程序恢复后恰好一条完成事件、一次业务效果。即使宿主去重成功，多发事件也会使验收失败。[TestAdminLogoutHandoff](../recovery_test.go) 和 [TestLegacyLogoutMarker](../recovery_test.go) 覆盖宿主失败、重启、重复确认及旧待办。详见 [SPEC §9](SPEC.md#9-撤权与退出)。
 

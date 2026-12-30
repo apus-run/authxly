@@ -1,5 +1,5 @@
-github.com/apus-run/authxly v0.5.0 h1:8ZFd7IN/6PBs73LIW8r+c6YDV6fiVQc5Kbmlechhdbg=
-github.com/apus-run/authxly v0.5.0/go.mod h1:2ULcSkfiBGq8DYd5IW0Jjo1/PWBidQT+9mAl9C2c3KE=
+github.com/apus-run/authxly v0.6.0 h1:ic/9IOYGDigut16N2A8GvXiKs1gjN4qMBKtTMvx4Kmw=
+github.com/apus-run/authxly v0.6.0/go.mod h1:2ULcSkfiBGq8DYd5IW0Jjo1/PWBidQT+9mAl9C2c3KE=
 github.com/coreos/go-oidc/v3 v3.14.1 h1:9ePWwfdwC4QKRlCXsJGou56adA/owXczOzwKdOumLqk=
 github.com/coreos/go-oidc/v3 v3.14.1/go.mod h1:HaZ3szPaZ0e4r6ebqvsLWlk2Tn+aejfmrfah6hnSYEU=
 github.com/go-jose/go-jose/v4 v4.1.9 h1:pKfeQkig1NmgK4hJrZYXLEYURXfoJB61Larw0uIW4gY=

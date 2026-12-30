@@ -2,7 +2,9 @@
 
 All notable changes to `authxly` are documented in this file.
 
-## Unreleased — v0.6.0
+## [0.6.0] - 2026-12-30
+
+- **Breaking**. Upgrade all imported Authxly modules together. Use a fresh storage partition and plan for reauthorization. Keep the old partition frozen through the read-only trial.
 
 - Replace byte-oriented protocol transactions with Grant, Token and Interaction operations. Read the [migration guide](tasks/spec-authxly-api-migration.md#v060-接入与回退) before switching stores. Existing credentials require reauthorization.
 - Share the KV adapter, ownership indexes and bounded expiry heap across memory, SQL and Redis. Move namespacing and encryption to storage/kv. Direct store tests take a factory.
