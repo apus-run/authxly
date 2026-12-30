@@ -68,7 +68,7 @@ func TestWorkerIssuerAndCancellation(t *testing.T) {
 	}
 	called := 0
 	deliver := func(context.Context, ax.Event) error { called++; return nil }
-	wrong, _ := b.Worker(ax.WorkerConfig{Deliver: deliver})
+	wrong, _ := b.Worker(ax.WorkerConfig{Deliver: deliver, StopOnError: true})
 	if err := wrong.Run(t.Context()); !errors.Is(err, ax.ErrConflict) || called != 0 {
 		t.Fatal(err, called)
 	}

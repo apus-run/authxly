@@ -2,13 +2,15 @@ package authxly
 
 import (
 	"context"
+	"log/slog"
 	"strconv"
 	"time"
 )
 
 const workDead = "work/dead/"
 
-// RetryPolicy controls failed event delivery by Worker. MaxAttempts includes
+// RetryPolicy controls per-item delays for events and logout work.
+// Only events are moved to dead letters. MaxAttempts includes
 // the first attempt. Zero values select 5 attempts, 1 second and 1 minute.
 type RetryPolicy struct {
 	MaxAttempts            int
@@ -32,10 +34,14 @@ func (p *RetryPolicy) defaults() error {
 }
 
 func (p RetryPolicy) delay(attempts int) time.Duration {
-	d := p.InitialDelay
+	return backoff(p.InitialDelay, p.MaxDelay, attempts)
+}
+
+func backoff(initial, limit time.Duration, attempts int) time.Duration {
+	d := min(initial, limit)
 	for i := 1; i < attempts; i++ {
-		if d >= p.MaxDelay-d {
-			return p.MaxDelay
+		if d >= limit-d {
+			return limit
 		}
 		d *= 2
 	}
@@ -125,6 +131,24 @@ func (a *Admin) DeadLetter(ctx context.Context) (DeadLetter, error) {
 // Requeue moves the expected dead-letter head to the live tail atomically.
 // The event ID is unchanged and its retry budget starts over.
 func (a *Admin) Requeue(ctx context.Context, id string) error {
+	return a.removeDead(ctx, id, true)
+}
+
+// Discard permanently removes the expected dead-letter head. A successful
+// commit emits outbox.discard to the store observer or the default logger.
+func (a *Admin) Discard(ctx context.Context, id string) error {
+	if err := a.removeDead(ctx, id, false); err != nil {
+		return err
+	}
+	observer := LogObserver(slog.Default())
+	if store, ok := a.ledger.Store.(*observedStore); ok {
+		observer = store.observe
+	}
+	observer.record(ctx, Observation{Operation: "outbox.discard", Outcome: "ok", Count: 1})
+	return nil
+}
+
+func (a *Admin) removeDead(ctx context.Context, id string, requeue bool) error {
 	if id == "" {
 		return ErrInvalid
 	}
@@ -136,8 +160,10 @@ func (a *Admin) Requeue(ctx context.Context, id string) error {
 		if item.Event.ID != id {
 			return ErrConflict
 		}
-		if err := pushWork(ctx, t, workEvents, workItem{Event: item.Event}); err != nil {
-			return err
+		if requeue {
+			if err := pushWork(ctx, t, workEvents, workItem{Event: item.Event}); err != nil {
+				return err
+			}
 		}
 		return advance(ctx, t, workDead, h)
 	})
@@ -151,7 +177,7 @@ func advance(ctx context.Context, t Tx, prefix string, head uint64) error {
 }
 
 type batch struct {
-	policy                   *RetryPolicy
-	delivered, retried, dead int
-	failures                 []error
+	policy                            *RetryPolicy
+	delivered, retried, dead, skipped int
+	failures                          []error
 }

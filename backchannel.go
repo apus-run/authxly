@@ -110,7 +110,7 @@ func (l Ledger) enqueueSessionLogoutJobs(c context.Context, t Tx, ref, subject s
 		subject = sp.Subject
 	}
 	var tail uint64
-	if _, e := load(c, t, "bcl/tail", &tail); e != nil {
+	if _, e := load(c, t, workNotifications+"tail", &tail); e != nil {
 		return e
 	}
 	for _, clientID := range sp.Clients {
@@ -121,12 +121,12 @@ func (l Ledger) enqueueSessionLogoutJobs(c context.Context, t Tx, ref, subject s
 			Subject:    subject,
 			SID:        SessionID(l.Issuer, clientID, ref),
 		}
-		if e := put(c, t, "bcl/"+strconv.FormatUint(tail, 10), job); e != nil {
+		if e := put(c, t, workNotifications+strconv.FormatUint(tail, 10), job); e != nil {
 			return e
 		}
 		tail++
 	}
-	if e := put(c, t, "bcl/tail", tail); e != nil {
+	if e := put(c, t, workNotifications+"tail", tail); e != nil {
 		return e
 	}
 	return t.StateTx().Delete(c, "sp/"+ref)
@@ -135,116 +135,34 @@ func (l Ledger) enqueueSessionLogoutJobs(c context.Context, t Tx, ref, subject s
 // PendingLogoutJobs returns the number of queued back-channel logout jobs.
 func (l Ledger) PendingLogoutJobs(c context.Context) (int, error) {
 	var pending int
-	e := l.Store.View(c, func(r Reader) error {
-		var head, tail uint64
-		if _, err := load(c, r, "bcl/head", &head); err != nil {
-			return err
-		}
-		if _, err := load(c, r, "bcl/tail", &tail); err != nil {
-			return err
-		}
-		if tail > head {
+	err := l.Store.View(c, func(r Reader) error {
+		head, tail, err := bounds(c, r, workNotifications)
+		if err == nil {
 			pending = int(tail - head)
 		}
-		return nil
+		return err
 	})
-	if e != nil {
-		return 0, e
+	if err != nil {
+		return 0, err
 	}
 	return pending, nil
 }
 
-// DeliverLogoutJobs attempts to deliver up to limit queued back-channel logout jobs.
-// Delivery runs outside any write transaction. When one RP fails, its exact job
-// (preserving EventID for jti idempotency) is requeued at the tail so other RPs
-// are not head-of-line blocked.
+// DeliverLogoutJobs attempts a bounded batch outside the transaction.
+// A failed job keeps its EventID and moves to the tail. Manual delivery
+// reports failures in Failed. Worker also schedules the next attempt.
 func (l Ledger) DeliverLogoutJobs(c context.Context, limit int, notify NotifyLogout) (LogoutDeliveryReport, error) {
-	var report LogoutDeliveryReport
-	if limit < 1 || limit > 1000 {
-		return report, errors.New("authxly: deliver logout jobs limit must be 1..1000")
-	}
 	if notify == nil {
-		return report, ErrDenied
+		return LogoutDeliveryReport{}, ErrDenied
 	}
-	pending, err := l.PendingLogoutJobs(c)
-	if err != nil {
-		return report, err
-	}
-	for range min(limit, pending) {
-		var seq uint64
-		var job LogoutJob
-		var hasJob bool
-		err := l.Store.View(c, func(r Reader) error {
-			if _, e := load(c, r, "bcl/head", &seq); e != nil {
-				return e
-			}
-			ok, e := load(c, r, "bcl/"+strconv.FormatUint(seq, 10), &job)
-			if e != nil || !ok {
-				return e
-			}
-			hasJob = true
-			return nil
-		})
-		if err != nil {
-			return report, err
-		}
-		if !hasJob {
-			break
-		}
-		notifyErr := notify(c, job)
-		skipped := errors.Is(notifyErr, ErrNoLogoutTarget)
-		var processed bool
-		err = l.Store.Update(c, func(t Tx) error {
-			processed = false
-			var cur uint64
-			if _, e := load(c, t, "bcl/head", &cur); e != nil {
-				return e
-			}
-			if cur != seq {
-				return nil
-			}
-			if e := t.StateTx().Delete(c, "bcl/"+strconv.FormatUint(seq, 10)); e != nil {
-				return e
-			}
-			if e := put(c, t, "bcl/head", seq+1); e != nil {
-				return e
-			}
-			now := l.now()
-			if skipped {
-				processed = true
-				return nil
-			}
-			if notifyErr == nil {
-				processed = true
-				return l.emit(c, t, EventBackChannelLogoutSent, job.EventID, now)
-			}
-			var tail uint64
-			if _, e := load(c, t, "bcl/tail", &tail); e != nil {
-				return e
-			}
-			if e := put(c, t, "bcl/"+strconv.FormatUint(tail, 10), job); e != nil {
-				return e
-			}
-			if e := put(c, t, "bcl/tail", tail+1); e != nil {
-				return e
-			}
-			processed = true
-			return l.emit(c, t, EventBackChannelLogoutFailed, job.EventID, now)
-		})
-		if err != nil {
-			return report, err
-		}
-		if processed {
-			if skipped {
-				report.Skipped++
-			} else if notifyErr == nil {
-				report.Delivered++
-			} else {
-				report.Failed++
-			}
-		}
-	}
-	return report, nil
+	return l.notifyBatch(c, limit, &batch{}, notify)
+}
+
+func (l Ledger) notifyBatch(ctx context.Context, limit int, b *batch, notify NotifyLogout) (LogoutDeliveryReport, error) {
+	_, err := l.drainWork(ctx, workNotifications, limit, b, func(c context.Context, w workItem) error {
+		return notify(c, *w.LogoutJob)
+	})
+	return LogoutDeliveryReport{Delivered: b.delivered, Skipped: b.skipped, Failed: b.retried}, err
 }
 
 // ValidateLogoutTokenClaims verifies an OIDC Back-Channel Logout 1.0 logout_token

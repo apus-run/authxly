@@ -4,22 +4,28 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"sync"
 	"time"
 )
 
 // WorkerConfig enables each delivery queue by supplying its callback.
 // Cleanup always runs. Callbacks must be idempotent and honor cancellation.
+// Run may invoke callbacks for different queues concurrently.
 type WorkerConfig struct {
 	Observer     Observer
-	Interval     time.Duration // default one minute
+	Interval     time.Duration // idle interval and base delay, default one minute
+	MaxBackoff   time.Duration // caps every failure delay, default five minutes
 	BatchSize    int           // per queue, default 100, maximum 1000
 	EndSession   EndSession
 	NotifyLogout NotifyLogout
 	Deliver      Deliver
 	Retry        RetryPolicy
-	// OnError handles failed passes in Run. Without it, only failures
-	// already persisted as outbox retries or dead letters are nonfatal.
+	// OnError receives serialized failure notifications from Run.
 	OnError func(error)
+	// StopOnError restores the former exit behavior for unhandled failures.
+	// OnError and successfully recorded outbox retries still allow Run to continue.
+	StopOnError bool
 }
 
 // Worker runs maintenance for a single tenant. Construction starts no goroutines.
@@ -30,7 +36,7 @@ type Worker struct {
 
 // Worker creates an independent scheduler. Use Run or schedule RunOnce yourself.
 func (a *Admin) Worker(cfg WorkerConfig) (*Worker, error) {
-	if a == nil || a.ledger.Store == nil || cfg.BatchSize < 0 || cfg.BatchSize > 1000 || cfg.Interval < 0 {
+	if a == nil || a.ledger.Store == nil || cfg.BatchSize < 0 || cfg.BatchSize > 1000 || cfg.Interval < 0 || cfg.MaxBackoff < 0 {
 		return nil, ErrInvalid
 	}
 	if err := cfg.Retry.defaults(); err != nil {
@@ -42,6 +48,9 @@ func (a *Admin) Worker(cfg WorkerConfig) (*Worker, error) {
 	if cfg.Interval == 0 {
 		cfg.Interval = time.Minute
 	}
+	if cfg.MaxBackoff == 0 {
+		cfg.MaxBackoff = 5 * time.Minute
+	}
 	return &Worker{ledger: a.ledger, cfg: cfg}, nil
 }
 
@@ -51,102 +60,159 @@ type WorkReport struct {
 	Events        int
 	Retried, Dead int
 	Removed       int
+	// Backlog means at least one queue completed a full batch of attempts.
+	// Deferred entries scanned without a delivery do not count.
+	Backlog bool
 }
 
-// RunOnce attempts every enabled queue once. Independent queues still make
-// progress after a failure. Counts include only acknowledged work.
-func (w *Worker) RunOnce(ctx context.Context) (WorkReport, error) {
-	report, err, _ := w.runOnce(ctx)
-	return report, err
-}
+type workerQueue string
 
-// The final flag distinguishes failures already handled by the outbox from
-// storage, cancellation and host failures that require intervention.
-func (w *Worker) runOnce(ctx context.Context) (WorkReport, error, bool) {
-	var report WorkReport
-	if w == nil || w.ledger.Store == nil {
-		return report, ErrInvalid, false
+const (
+	sessionQueue      workerQueue = "sessions"
+	notificationQueue workerQueue = "notifications"
+	eventQueue        workerQueue = "events"
+	cleanupQueue      workerQueue = "cleanup"
+)
+
+func (w *Worker) queues() []workerQueue {
+	var queues []workerQueue
+	if w.cfg.EndSession != nil {
+		queues = append(queues, sessionQueue)
 	}
+	if w.cfg.NotifyLogout != nil {
+		queues = append(queues, notificationQueue)
+	}
+	if w.cfg.Deliver != nil {
+		queues = append(queues, eventQueue)
+	}
+	return append(queues, cleanupQueue)
+}
+
+// process runs one bounded queue pass. The boolean identifies callback errors
+// already committed as outbox retries or dead letters, for StopOnError.
+func (w *Worker) process(ctx context.Context, q workerQueue, r *WorkReport) (error, bool) {
 	l, cfg := w.ledger, w.cfg
+	b := batch{policy: &cfg.Retry}
+	var err error
+	switch q {
+	case sessionQueue:
+		r.Sessions, err = l.endBatch(ctx, cfg.BatchSize, &b, cfg.EndSession)
+	case notificationQueue:
+		r.Notifications, err = l.notifyBatch(ctx, cfg.BatchSize, &b, cfg.NotifyLogout)
+	case eventQueue:
+		r.Events, err = l.drainWork(ctx, workEvents, cfg.BatchSize, &b, func(c context.Context, item workItem) error { return cfg.Deliver(c, item.Event) })
+		r.Retried, r.Dead = b.retried, b.dead
+	case cleanupQueue:
+		r.Removed, err = l.Cleanup(ctx, cfg.BatchSize)
+	}
+	processed := b.delivered + b.skipped + b.retried + b.dead
+	if q == cleanupQueue {
+		processed = r.Removed
+	}
+	r.Backlog = r.Backlog || processed == cfg.BatchSize
+	handled := q == eventQueue && err == nil && len(b.failures) > 0
+	if err = errors.Join(err, errors.Join(b.failures...)); err != nil {
+		if cfg.OnError == nil && cfg.Observer == nil && ctx.Err() == nil {
+			logObserver(slog.Default(), slog.LevelError).record(ctx, Observation{Operation: "worker." + string(q), Outcome: outcome(err), Count: 1})
+		}
+		return fmt.Errorf("%s: %w", q, err), handled
+	}
+	return nil, false
+}
+
+// RunOnce attempts each enabled queue once, in order. An error in one
+// queue does not skip later queues. Counts include only acknowledged work.
+func (w *Worker) RunOnce(ctx context.Context) (WorkReport, error) {
+	var r WorkReport
+	if w == nil || w.ledger.Store == nil {
+		return r, ErrInvalid
+	}
 	start := time.Now()
 	var failures []error
-	var deliveredErrors []error
-	record := func(task string, err error) {
-		if err != nil {
-			failures = append(failures, fmt.Errorf("%s: %w", task, err))
+	for _, q := range w.queues() {
+		if ctx.Err() != nil {
+			break
+		}
+		if err, _ := w.process(ctx, q, &r); err != nil {
+			failures = append(failures, err)
 		}
 	}
-	var err error
-	if cfg.EndSession != nil && ctx.Err() == nil {
-		report.Sessions, err = l.RetryLogouts(ctx, cfg.BatchSize, cfg.EndSession)
-		record("end sessions", err)
-	}
-	if cfg.NotifyLogout != nil && ctx.Err() == nil {
-		report.Notifications, err = l.DeliverLogoutJobs(ctx, cfg.BatchSize, cfg.NotifyLogout)
-		record("notify clients", err)
-		if n := report.Notifications.Failed; n > 0 {
-			record("notify clients", fmt.Errorf("%d deliveries requeued", n))
-		}
-	}
-	if cfg.Deliver != nil && ctx.Err() == nil {
-		attempt := batch{policy: &cfg.Retry}
-		report.Events, err = l.drainWork(ctx, workEvents, cfg.BatchSize, &attempt, func(c context.Context, w workItem) error { return cfg.Deliver(c, w.Event) })
-		report.Retried, report.Dead = attempt.retried, attempt.dead
-		deliveredErrors = attempt.failures
-		record("deliver events", err)
-	}
-	if ctx.Err() == nil {
-		report.Removed, err = l.Cleanup(ctx, cfg.BatchSize)
-		record("cleanup", err)
-	}
-	if cause := context.Cause(ctx); cause != nil {
-		failures = append(failures, cause)
-	}
-	handled := len(failures) == 0 && len(deliveredErrors) > 0
-	record("outbox callbacks", errors.Join(deliveredErrors...))
-	err = errors.Join(failures...)
-	if o := cfg.Observer; o != nil {
+	err := errors.Join(append(failures, context.Cause(ctx))...)
+	w.observe(ctx, r, start, err)
+	return r, err
+}
+
+func (w *Worker) observe(ctx context.Context, r WorkReport, start time.Time, err error) {
+	if o := w.cfg.Observer; o != nil {
 		elapsed := time.Since(start)
 		for _, item := range []struct {
 			name string
 			n    int
 		}{
-			{"outbox.deliver", report.Events}, {"outbox.retry", report.Retried}, {"outbox.dead", report.Dead},
-			{"logout.end", report.Sessions}, {"logout.deliver", report.Notifications.Delivered}, {"logout.skip", report.Notifications.Skipped}, {"logout.retry", report.Notifications.Failed}, {"cleanup.remove", report.Removed},
+			{"outbox.deliver", r.Events}, {"outbox.retry", r.Retried}, {"outbox.dead", r.Dead},
+			{"logout.end", r.Sessions}, {"logout.deliver", r.Notifications.Delivered}, {"logout.skip", r.Notifications.Skipped}, {"logout.retry", r.Notifications.Failed}, {"cleanup.remove", r.Removed},
 		} {
 			if item.n > 0 {
 				o.record(ctx, Observation{Operation: item.name, Count: item.n, Outcome: "ok"})
 			}
 		}
-		o.record(ctx, Observation{Operation: "worker.run", Outcome: outcome(err), Duration: elapsed, Count: 1})
+		o.record(ctx, Observation{Operation: "worker.run", Outcome: outcome(err), Count: 1, Duration: elapsed})
 	}
-	return report, err, handled
 }
 
-// Run performs a pass immediately, then waits Interval after each pass.
-// It never overlaps its own passes and returns the cancellation cause on shutdown.
+// Run starts one loop per enabled queue and waits for all callbacks to stop.
+// Full, successful batches drain immediately. Each queue backs off separately.
+// By default only cancellation stops the worker and Run returns its cause.
 func (w *Worker) Run(ctx context.Context) error {
 	if w == nil || w.ledger.Store == nil {
 		return ErrInvalid
 	}
-	for {
-		_, err, handled := w.runOnce(ctx)
-		if cause := context.Cause(ctx); cause != nil {
-			return cause
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	report := func(err error, handled bool) {
+		if w.cfg.OnError != nil {
+			mu.Lock()
+			defer mu.Unlock()
+			w.cfg.OnError(err)
+		} else if w.cfg.StopOnError && !handled {
+			cancel(err)
 		}
+	}
+	for _, q := range w.queues() {
+		wg.Go(func() { w.runQueue(ctx, q, report) })
+	}
+	wg.Wait()
+	return context.Cause(ctx)
+}
+
+// The timer and failure count belong to one queue in one invocation of Run.
+func (w *Worker) runQueue(ctx context.Context, q workerQueue, report func(error, bool)) {
+	failures := 0
+	for ctx.Err() == nil {
+		var r WorkReport
+		start := time.Now()
+		err, handled := w.process(ctx, q, &r)
+		w.observe(ctx, r, start, err)
+		if ctx.Err() != nil {
+			return
+		}
+		delay := w.cfg.Interval
 		if err != nil {
-			if w.cfg.OnError != nil {
-				w.cfg.OnError(err)
-			} else if !handled {
-				return err
+			report(err, handled)
+			failures++
+			delay = backoff(delay, w.cfg.MaxBackoff, failures)
+		} else {
+			failures = 0
+			if r.Backlog {
+				continue
 			}
 		}
-		timer := time.NewTimer(w.cfg.Interval)
 		select {
 		case <-ctx.Done():
-			timer.Stop()
-			return context.Cause(ctx)
-		case <-timer.C:
+			return
+		case <-time.After(delay):
 		}
 	}
 }

@@ -56,3 +56,25 @@ func TestObserverRecordsFinalAttempt(t *testing.T) {
 		t.Fatal(err, calls, attempts)
 	}
 }
+
+type panicLogHandler struct{ slog.Handler }
+
+func (panicLogHandler) Handle(context.Context, slog.Record) error { panic("unavailable logger") }
+
+func TestWorkerFallbackLogger(t *testing.T) {
+	var buf bytes.Buffer
+	saved := slog.Default()
+	defer slog.SetDefault(saved)
+	handler := slog.NewJSONHandler(&buf, nil)
+	slog.SetDefault(slog.New(handler))
+	s := &failingCleanup{Store: memory.New()}
+	a, _ := ax.NewAdmin("https://op.example", s)
+	w, _ := a.Worker(ax.WorkerConfig{})
+	if _, err := w.RunOnce(t.Context()); err == nil || !strings.Contains(buf.String(), "cleanup") || strings.Contains(buf.String(), "private-failure") {
+		t.Fatal(err, buf.String())
+	}
+	slog.SetDefault(slog.New(panicLogHandler{handler}))
+	if _, err := w.RunOnce(t.Context()); err == nil {
+		t.Fatal("missing store error")
+	}
+}

@@ -14,15 +14,19 @@ import (
 )
 
 const (
-	workEvents  = "work/event/"
-	workLogouts = "work/end/"
+	workEvents        = "work/event/"
+	workLogouts       = "work/end/"
+	workNotifications = "bcl/"
 )
 
 type workItem struct {
-	Event    Event
-	Ref      string
-	Owner    string
-	Until    time.Time
+	// Embed the existing notification fields at the top level so queued
+	// LogoutJob records are readable across upgrades and rollbacks.
+	*LogoutJob
+	Event    Event     `json:",omitzero"`
+	Ref      string    `json:",omitempty"`
+	Owner    string    `json:",omitempty"`
+	Until    time.Time `json:",omitzero"`
 	Attempts int       `json:",omitempty"`
 	RetryAt  time.Time `json:",omitzero"`
 	FailedAt time.Time `json:",omitzero"`
@@ -142,7 +146,11 @@ func (l Ledger) RetryLogouts(c context.Context, limit int, end EndSession) (int,
 	if end == nil {
 		return 0, ErrDenied
 	}
-	return l.drainWork(c, workLogouts, limit, &batch{}, func(ctx context.Context, w workItem) error {
+	return l.endBatch(c, limit, &batch{}, end)
+}
+
+func (l Ledger) endBatch(c context.Context, limit int, b *batch, end EndSession) (int, error) {
+	return l.drainWork(c, workLogouts, limit, b, func(ctx context.Context, w workItem) error {
 		return l.RetryLogout(ctx, w.Ref, end)
 	})
 }
@@ -187,6 +195,10 @@ func (l Ledger) drainWork(c context.Context, prefix string, limit int, b *batch,
 				if l.Issuer != "" && w.Event.Issuer != l.Issuer {
 					return ErrConflict
 				}
+			} else if prefix == workNotifications {
+				if w.LogoutJob == nil || w.EventID == "" {
+					return ErrInvalid
+				}
 			} else if w.Ref == "" {
 				return ErrInvalid
 			}
@@ -195,7 +207,7 @@ func (l Ledger) drainWork(c context.Context, prefix string, limit int, b *batch,
 				return nil
 			}
 			if now.Before(w.RetryAt) {
-				if b.policy == nil || head+1 == tail {
+				if prefix == workEvents && b.policy == nil || head+1 == tail {
 					return nil
 				}
 				if err := pushWork(c, t, prefix, w); err != nil {
@@ -223,60 +235,85 @@ func (l Ledger) drainWork(c context.Context, prefix string, limit int, b *batch,
 		ctx, cancel := context.WithTimeout(c, 25*time.Second)
 		failure := run(ctx, w)
 		cancel()
-		// Never count candidates before the acknowledgement has committed.
-		dead := false
-		err = l.Store.Update(c, func(t Tx) error {
-			dead = false
-			key := prefix + strconv.FormatUint(head, 10)
-			var item workItem
-			ok, err := load(c, t, key, &item)
-			if err != nil {
-				return err
-			}
-			if !ok || item.Owner != owner {
-				return ErrConflict
-			}
-			if failure != nil {
-				item.Owner, item.Until = "", time.Time{}
-				if prefix == workEvents && b.policy == nil {
-					return put(c, t, key, item)
-				}
-				dst := prefix
-				if b.policy != nil {
-					item.Attempts++
-					item.FailedAt = l.now()
-					dead = item.Attempts >= b.policy.MaxAttempts
-					if dead {
-						dst = workDead
-						item.RetryAt = time.Time{}
-					} else {
-						item.RetryAt = item.FailedAt.Add(b.policy.delay(item.Attempts))
-					}
-				}
-				if err := pushWork(c, t, dst, item); err != nil {
-					return err
-				}
-			}
-			return advance(c, t, prefix, head)
-		})
+		skipped := prefix == workNotifications && errors.Is(failure, ErrNoLogoutTarget)
+		if skipped {
+			failure = nil
+		}
+		dead, err := l.ackWork(c, prefix, head, owner, b.policy, failure, skipped)
 		if err != nil {
 			return b.delivered, errors.Join(failure, err)
 		}
-		if failure == nil {
+		// Count only committed outcomes, including after a storage retry.
+		switch {
+		case skipped:
+			b.skipped++
+		case failure == nil:
 			b.delivered++
-			continue
-		}
-		if b.policy == nil {
+		case b.policy == nil && prefix != workNotifications:
 			return b.delivered, failure
+		default:
+			if dead {
+				b.dead++
+			} else {
+				b.retried++
+			}
+			b.failures = append(b.failures, failure)
 		}
-		if dead {
-			b.dead++
-		} else {
-			b.retried++
-		}
-		b.failures = append(b.failures, failure)
 	}
 	return b.delivered, nil
+}
+
+// ackWork confirms ownership, updates retry state and appends any
+// notification event atomically. Only outbox delivery has a dead-letter limit.
+func (l Ledger) ackWork(ctx context.Context, prefix string, head uint64, owner string, policy *RetryPolicy, failure error, skipped bool) (bool, error) {
+	dead := false
+	err := l.Store.Update(ctx, func(t Tx) error {
+		dead = false
+		key := prefix + strconv.FormatUint(head, 10)
+		var item workItem
+		ok, err := load(ctx, t, key, &item)
+		if err != nil {
+			return err
+		}
+		if !ok || item.Owner != owner {
+			return ErrConflict
+		}
+		if prefix == workNotifications && !skipped {
+			if item.LogoutJob == nil {
+				return ErrInvalid
+			}
+			kind := EventBackChannelLogoutSent
+			if failure != nil {
+				kind = EventBackChannelLogoutFailed
+			}
+			if err := l.emit(ctx, t, kind, item.EventID, l.now()); err != nil {
+				return err
+			}
+		}
+		if failure != nil {
+			item.Owner, item.Until = "", time.Time{}
+			if prefix == workEvents && policy == nil {
+				return put(ctx, t, key, item)
+			}
+			dst := prefix
+			if policy != nil {
+				item.Attempts++
+				item.FailedAt = l.now()
+				dead = prefix == workEvents && item.Attempts >= policy.MaxAttempts
+				if dead {
+					dst = workDead
+					item.RetryAt = time.Time{}
+				} else {
+					item.RetryAt = item.FailedAt.Add(policy.delay(item.Attempts))
+				}
+			}
+			if err := pushWork(ctx, t, dst, item); err != nil {
+				return err
+			}
+		}
+		return advance(ctx, t, prefix, head)
+	})
+	return dead, err
 }
 
 // Checkpoint advances a quiesced namespace. Pin next independently of backups.
