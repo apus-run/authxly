@@ -3,8 +3,8 @@ module example.org/consumer
 go 1.27.5
 
 require (
-	github.com/apus-run/authxly v0.1.3-0.20261230025536-419b109b3071
-	github.com/apus-run/authxly/contrib/fosite v0.1.2
+	github.com/apus-run/authxly v0.1.3
+	github.com/apus-run/authxly/contrib/fosite v0.1.3
 	github.com/apus-run/authxly/storage/db v0.1.0
 	github.com/apus-run/gala/components/db v0.21.3
 )
