@@ -2,7 +2,7 @@
 
 All notable changes to `authxly` are documented in this file.
 
-## Unreleased — v0.6.1
+## [0.6.1] - 2026-12-30
 
 - **Behavior change (WRK-2)**. Worker.Run now continues after failures by default and returns the cancellation cause on shutdown. Set StopOnError for the previous exit policy. Callbacks for different queues can run concurrently. RunOnce retains its ordered, single-pass behavior.
 - Drain full successful batches immediately. Limit exponential backoff per queue with MaxBackoff. Failed session ends and back-channel notifications move to the tail with per-item retry delays and never enter dead letters. Add WorkReport.Backlog, Admin.Discard and bounded fallback logging.
