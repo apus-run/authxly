@@ -82,9 +82,9 @@ func (l Ledger) PublishService(c context.Context, in ServiceIssue) (bool, error)
 	if err != nil {
 		return false, err
 	}
-	err = Update(c, l.Store, func(t Tx) error {
+	err = l.Store.Update(c, func(t Tx) error {
 		now := l.now()
-		v, found, err := clientAt(c, t.Get, a.ClientID, cl)
+		v, found, err := clientAt(c, t, a.ClientID, cl)
 		if err != nil {
 			return err
 		}
@@ -106,8 +106,8 @@ func (l Ledger) PublishService(c context.Context, in ServiceIssue) (bool, error)
 
 func (l Ledger) InspectServiceToken(c context.Context, hash string) (ServiceIdentity, time.Time, error) {
 	var st serviceToken
-	err := view(c, l.Store, func(get func(context.Context, string) ([]byte, error)) error {
-		ok, err := load(c, get, "st/"+hash, &st)
+	err := l.Store.View(c, func(r Reader) error {
+		ok, err := load(c, r, "st/"+hash, &st)
 		if err != nil || !ok {
 			return err
 		}
@@ -116,7 +116,7 @@ func (l Ledger) InspectServiceToken(c context.Context, hash string) (ServiceIden
 			return nil
 		}
 		if !st.External {
-			v, found, err := clientAt(c, get, st.ClientID, Client{})
+			v, found, err := clientAt(c, r, st.ClientID, Client{})
 			if err != nil {
 				return err
 			}
@@ -142,10 +142,10 @@ func (l Ledger) RevokeServiceToken(c context.Context, hash string, owner ClientI
 	if hash == "" || owner == "" {
 		return ErrDenied
 	}
-	return Update(c, l.Store, func(t Tx) error {
+	return l.Store.Update(c, func(t Tx) error {
 		now := l.now()
 		var st serviceToken
-		ok, err := load(c, t.Get, "st/"+hash, &st)
+		ok, err := load(c, t, "st/"+hash, &st)
 		if err != nil || !ok || !now.Before(st.Expires) || st.ClientID != string(owner) || st.Issuer != l.Issuer {
 			return err
 		}
@@ -372,7 +372,7 @@ func (l Ledger) SaveClientSecrets(c context.Context, clientID string, creds []Cl
 		return ErrDenied
 	}
 	if len(creds) == 0 {
-		return Update(c, l.Store, func(t Tx) error {
+		return l.Store.Update(c, func(t Tx) error {
 			return t.Delete(c, "csec/"+clientID)
 		})
 	}
@@ -391,7 +391,7 @@ func (l Ledger) SaveClientSecrets(c context.Context, clientID string, creds []Cl
 		seen[item.ID] = struct{}{}
 		cloned = append(cloned, item)
 	}
-	return Update(c, l.Store, func(t Tx) error {
+	return l.Store.Update(c, func(t Tx) error {
 		return put(c, t, "csec/"+clientID, storedClientSecrets{Secrets: cloned})
 	})
 }
@@ -406,9 +406,9 @@ func (l Ledger) VerifyClientSecret(c context.Context, clientID, secret string) e
 		return ErrDenied
 	}
 	var ok bool
-	err := view(c, l.Store, func(get func(context.Context, string) ([]byte, error)) error {
+	err := l.Store.View(c, func(r Reader) error {
 		var v ClientView
-		foundView, e := load(c, get, "client/"+clientID, &v)
+		foundView, e := load(c, r, "client/"+clientID, &v)
 		if e != nil {
 			return e
 		}
@@ -419,7 +419,7 @@ func (l Ledger) VerifyClientSecret(c context.Context, clientID, secret string) e
 			return nil
 		}
 		var stored storedClientSecrets
-		foundSec, e := load(c, get, "csec/"+clientID, &stored)
+		foundSec, e := load(c, r, "csec/"+clientID, &stored)
 		if e != nil || !foundSec {
 			return e
 		}

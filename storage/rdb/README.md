@@ -1,18 +1,15 @@
 # Redis 事务存储
 
-`storage/rdb.New` 接收宿主管理的 Gala `rdb.Provider`。宿主负责初始化连接与关闭。默认前缀为 `authxly`，用 `WithPrefix` 为需要独立写锁的存储指定不同前缀。
+`storage/rdb.New` 接收宿主管理的 Gala `rdb.Provider`。宿主负责连接和关闭。使用指向权威主库的连接，所有访问同一批数据的实例须使用相同前缀。默认前缀为 `authxly`，`WithPrefix` 可隔离不同数据集。
 
 | 操作 | 行为 |
 |---|---|
-| `Get` / `View` | 逐键读取已提交值，不获取写锁。多次读取可能跨越一次提交，不提供跨键快照 |
-| `BeginTx` | 同一前缀的写入共享租约，默认 10 秒，可用 `WithLockTTL` 调整。事务内先读本地暂存的改动 |
-| `Commit` | Lua 脚本检查租约、应用写入并释放锁。`{prefix}:kv` 与 `{prefix}:lock` 使用相同的 Redis Cluster 哈希标签 |
-| `Rollback` | 放弃暂存写入，仅在租约仍属于本事务时释放锁 |
+| `View` | 读取期间持有与写入相同的租约，回调只执行一次。结束时检查并释放自己的租约，失效时丢弃快照 |
+| `Update` | 先读事务内的暂存改动。提交时 Lua 脚本核对租约持有者，原子应用写入和删除并释放锁。回调报错或取消时放弃暂存改动 |
+| 租约失效 | 已确认失去租约时返回 `ErrLockLost`，可用 `errors.Is(err, authxly.ErrConflict)` 判断。无法确认提交结果时返回 `ErrCommitUnknown`，不能自动重放写操作 |
 
-失去租约时，直接调用 `Commit` 会返回 `ErrLockLost`。通过 `authxly.Update` 执行时，提交错误还会带有 `ErrCommitUnknown`。按[提交结果处理规则](../../docs/SPEC.md#8-错误与提交结果)处理，避免重复签发。
+写入使用 Gala 的 `script.NoRetry` 直接发送一次 Lua 脚本。避免回执丢失后重发脚本，导致已提交的写入被误判为租约冲突。请使用 Gala 提供的原生客户端，禁止钩子重发命令。ClusterClient 设置 `MaxRedirects: -1`，使用 Sentinel 的 FailoverClusterClient 时设置 `MaxRetries: -1`。不支持自定义命令包装器或流水线代替原生客户端执行提交。
 
-从仓库根目录运行 [miniredis 契约测试](rdb_test.go)。实际哨兵切换和集群故障恢复需要单独联调。
+同一前缀的读写串行。默认租期 10 秒，使用 `WithLockTTL` 调整。保持回调短小，网络操作和宿主回调放在事务外。`{prefix}:kv` 和 `{prefix}:lock` 使用同一 Redis Cluster 哈希标签。租约不能保证故障切换后数据不回退，部署前按 [SPEC](../../docs/SPEC.md#10-事件与恢复) 验证恢复方案。
 
-```sh
-(cd storage/rdb && GOWORK=off go vet -mod=readonly ./... && GOWORK=off go test -mod=readonly -race -count=1 ./...)
-```
+在开发分支仓库根目录运行 `go test -race -count=1 ./storage/rdb/...`。测试使用 miniredis，覆盖[共享存储契约及租约失效](rdb_test.go)。真实哨兵、集群和主从切换需单独验收。

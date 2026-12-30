@@ -15,8 +15,8 @@
 //
 // # State, reliability, and recovery
 //
-// Pass a distinct [Namespace] per tenant, issuer, and engine. Use [Update]
-// for local transactional mutations. On [ErrCommitUnknown], never return
+// Pass a distinct [Namespace] per tenant, issuer, and engine. Use [Store.View]
+// to read a snapshot and [Store.Update] for transactional changes. On [ErrCommitUnknown], never return
 // a credential or replay issuance. [UpdateOnce] deduplicates local consumer
 // work by immutable operation ID. Use [Checkpoint] and [Ready] to guard
 // against stale snapshot rollbacks, [Ledger.Backfill] for legacy index

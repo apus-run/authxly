@@ -84,8 +84,9 @@ func (l Ledger) ConsumeAuthRequest(c context.Context, uriHash string, client Cli
 	var query string
 	err := l.updateClient(c, client, GrantTypeAuthorizationCode, func(t Tx, v Client) error {
 		now := l.now()
+		query = ""
 		var rec parRecord
-		found, e := load(c, t.Get, "par/"+uriHash, &rec)
+		found, e := load(c, t, "par/"+uriHash, &rec)
 		if e != nil || !found {
 			return e
 		}

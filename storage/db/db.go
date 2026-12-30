@@ -141,31 +141,25 @@ func (s *Store) Migrate(ctx context.Context) error {
 	}
 }
 
-// Get reads a single key from the primary database.
-func (s *Store) Get(ctx context.Context, key string) ([]byte, error) {
-	if ctx == nil {
-		ctx = context.Background()
+// View uses a single read-only snapshot on the primary.
+func (s *Store) View(ctx context.Context, fn func(ax.Reader) error) error {
+	if fn == nil {
+		return ax.ErrInvalid
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
+	return s.transaction(ctx, true, func(t *tx) error { return fn(&t.reader) })
+}
+
+// Update serializes writes, including creation of previously absent keys.
+func (s *Store) Update(ctx context.Context, fn func(ax.Tx) error) error {
+	if fn == nil {
+		return ax.ErrInvalid
 	}
-	return readValue(s.provider.DB(ctx, db.WithMaster()), s.table, key)
+	return s.transaction(ctx, false, func(t *tx) error { return fn(t) })
 }
 
-// Set writes a key inside a serialized write transaction.
-func (s *Store) Set(ctx context.Context, key string, value []byte) error {
-	return ax.Update(ctx, s, func(t ax.Tx) error { return t.Set(ctx, key, value) })
-}
-
-// Delete removes a key inside a serialized write transaction.
-func (s *Store) Delete(ctx context.Context, key string) error {
-	return ax.Update(ctx, s, func(t ax.Tx) error { return t.Delete(ctx, key) })
-}
-
-// View executes a consistent read-only snapshot without acquiring the write gate.
-func (s *Store) View(ctx context.Context, fn func(func(context.Context, string) ([]byte, error)) error) error {
+func (s *Store) transaction(ctx context.Context, readOnly bool, fn func(*tx) error) (err error) {
 	if ctx == nil {
-		ctx = context.Background()
+		return ax.ErrInvalid
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -174,92 +168,68 @@ func (s *Store) View(ctx context.Context, fn func(func(context.Context, string) 
 	if session.Error != nil {
 		return session.Error
 	}
-	opts := &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}
-	if session.Dialector.Name() == "sqlite" {
-		opts = &sql.TxOptions{ReadOnly: true}
+	dialect := session.Dialector.Name()
+	opts := sql.TxOptions{ReadOnly: readOnly, Isolation: sql.LevelReadCommitted}
+	if readOnly {
+		opts.Isolation = sql.LevelRepeatableRead
 	}
-	gtx := session.Begin(opts)
-	if gtx.Error != nil {
-		return gtx.Error
+	if dialect == "sqlite" {
+		opts.Isolation = sql.LevelDefault
+		if !readOnly {
+			select {
+			case s.sqliteGate <- struct{}{}:
+				defer func() { <-s.sqliteGate }()
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+	} else if !readOnly && dialect != "postgres" && dialect != "mysql" {
+		opts.Isolation = sql.LevelSerializable
 	}
-	defer gtx.Rollback()
-	return fn(func(rctx context.Context, k string) ([]byte, error) {
-		if err := ctx.Err(); err != nil {
-			return nil, err
+	raw := session.Begin(&opts)
+	if raw.Error != nil {
+		return raw.Error
+	}
+	t := &tx{reader{raw: raw, ctx: ctx, table: s.table}}
+	defer func() {
+		if t.raw != nil {
+			t.raw = nil
+			if rollback := raw.Rollback().Error; rollback != nil && !errors.Is(rollback, sql.ErrTxDone) {
+				err = errors.Join(err, rollback)
+			}
 		}
-		if rctx == nil {
-			rctx = ctx
+	}()
+	if !readOnly {
+		switch dialect {
+		case "postgres":
+			if err := raw.Exec("SELECT pg_advisory_xact_lock(?)", s.lockKey).Error; err != nil {
+				return err
+			}
+		case "mysql":
+			var id int
+			res := raw.Raw(fmt.Sprintf("SELECT id FROM %s WHERE id = 1 FOR UPDATE", s.lockTable())).Scan(&id)
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected == 0 {
+				return fmt.Errorf("storage/db: lock sentinel row missing in %s (run Migrate first)", s.lockTable())
+			}
 		}
-		if err := rctx.Err(); err != nil {
-			return nil, err
-		}
-		return readValue(gtx.WithContext(rctx), s.table, k)
-	})
-}
-
-// BeginTx starts a write transaction serialized across absent keys.
-func (s *Store) BeginTx(ctx context.Context) (ax.Tx, error) {
-	if ctx == nil {
-		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return err
 	}
-	session := s.provider.DB(ctx, db.WithMaster())
-	if session.Error != nil {
-		return nil, session.Error
+	if err := fn(t); err != nil {
+		return err
 	}
-	switch session.Dialector.Name() {
-	case "postgres":
-		gtx := session.Begin(&sql.TxOptions{Isolation: sql.LevelReadCommitted})
-		if gtx.Error != nil {
-			return nil, gtx.Error
-		}
-		if err := gtx.Exec("SELECT pg_advisory_xact_lock(?)", s.lockKey).Error; err != nil {
-			gtx.Rollback()
-			return nil, err
-		}
-		return &tx{raw: gtx, ctx: ctx, table: s.table}, nil
-	case "mysql":
-		gtx := session.Begin(&sql.TxOptions{Isolation: sql.LevelReadCommitted})
-		if gtx.Error != nil {
-			return nil, gtx.Error
-		}
-		var id int
-		res := gtx.Raw(fmt.Sprintf("SELECT id FROM %s WHERE id = 1 FOR UPDATE", s.lockTable())).Scan(&id)
-		if res.Error != nil {
-			gtx.Rollback()
-			return nil, res.Error
-		}
-		if res.RowsAffected == 0 {
-			gtx.Rollback()
-			return nil, fmt.Errorf("storage/db: lock sentinel row missing in %s (run Migrate first)", s.lockTable())
-		}
-		return &tx{raw: gtx, ctx: ctx, table: s.table}, nil
-	case "sqlite":
-		select {
-		case s.sqliteGate <- struct{}{}: // acquire write gate
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-		release := func() { <-s.sqliteGate }
-		if err := ctx.Err(); err != nil {
-			release()
-			return nil, err
-		}
-		gtx := session.Begin(&sql.TxOptions{})
-		if gtx.Error != nil {
-			release()
-			return nil, gtx.Error
-		}
-		return &tx{raw: gtx, ctx: ctx, table: s.table, unlock: release}, nil
-	default:
-		gtx := session.Begin(&sql.TxOptions{Isolation: sql.LevelSerializable})
-		if gtx.Error != nil {
-			return nil, gtx.Error
-		}
-		return &tx{raw: gtx, ctx: ctx, table: s.table}, nil
+	if err := ctx.Err(); err != nil || readOnly {
+		return err
 	}
+	t.raw = nil
+	if err := raw.Commit().Error; err != nil {
+		return errors.Join(ax.ErrCommitUnknown, err)
+	}
+	return nil
 }
 
 func readValue(db *gorm.DB, table, key string) ([]byte, error) {
@@ -277,24 +247,16 @@ func readValue(db *gorm.DB, table, key string) ([]byte, error) {
 	return bytes.Clone(rec.V), nil
 }
 
-type tx struct {
-	raw    *gorm.DB
-	ctx    context.Context
-	table  string
-	unlock func()
-	done   bool
+type reader struct {
+	raw   *gorm.DB
+	ctx   context.Context
+	table string
 }
 
-func (x *tx) release() {
-	if x.unlock != nil {
-		u := x.unlock
-		x.unlock = nil
-		u()
-	}
-}
+type tx struct{ reader }
 
-func (x *tx) check(ctx context.Context) error {
-	if x.done {
+func (x *reader) check(ctx context.Context) error {
+	if x.raw == nil {
 		return sql.ErrTxDone
 	}
 	if err := x.ctx.Err(); err != nil {
@@ -306,7 +268,7 @@ func (x *tx) check(ctx context.Context) error {
 	return nil
 }
 
-func (x *tx) Get(ctx context.Context, key string) ([]byte, error) {
+func (x *reader) Get(ctx context.Context, key string) ([]byte, error) {
 	if err := x.check(ctx); err != nil {
 		return nil, err
 	}
@@ -343,26 +305,4 @@ func (x *tx) Delete(ctx context.Context, key string) error {
 		ctx = x.ctx
 	}
 	return x.raw.WithContext(ctx).Table(x.table).Where("k = ?", key).Delete(&kvRecord{}).Error
-}
-
-func (x *tx) Commit() error {
-	if x.done {
-		return sql.ErrTxDone
-	}
-	if err := x.ctx.Err(); err != nil {
-		_ = x.Rollback()
-		return err
-	}
-	x.done = true
-	defer x.release()
-	return x.raw.Commit().Error
-}
-
-func (x *tx) Rollback() error {
-	if x.done {
-		return sql.ErrTxDone
-	}
-	x.done = true
-	defer x.release()
-	return x.raw.Rollback().Error
 }

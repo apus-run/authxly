@@ -47,19 +47,17 @@ func TestClientDirectoryContract(t *testing.T) {
 	var _ ax.ClientRegistry = registryContract(nil)
 }
 
-type kvContract interface {
+type readerContract interface {
 	Get(context.Context, string) ([]byte, error)
+}
+type txContract interface {
+	readerContract
 	Set(context.Context, string, []byte) error
 	Delete(context.Context, string) error
 }
 type storeContract interface {
-	kvContract
-	BeginTx(context.Context) (ax.Tx, error)
-}
-type txContract interface {
-	kvContract
-	Commit() error
-	Rollback() error
+	View(context.Context, func(ax.Reader) error) error
+	Update(context.Context, func(ax.Tx) error) error
 }
 
 func TestFrozenProviderContracts(t *testing.T) {
@@ -67,6 +65,7 @@ func TestFrozenProviderContracts(t *testing.T) {
 		{reflect.TypeFor[ax.OAuth2Provider](), reflect.TypeFor[oauthContract]()},
 		{reflect.TypeFor[ax.OIDCProvider](), reflect.TypeFor[oidcContract]()},
 		{reflect.TypeFor[ax.Provider](), reflect.TypeFor[fullContract]()},
+		{reflect.TypeFor[ax.Reader](), reflect.TypeFor[readerContract]()},
 		{reflect.TypeFor[ax.Store](), reflect.TypeFor[storeContract]()},
 		{reflect.TypeFor[ax.Tx](), reflect.TypeFor[txContract]()},
 	} {
@@ -156,7 +155,7 @@ func collectForeignTypes(t types.Type, seen map[types.Type]bool, found map[strin
 // TestPublicAPIHasNoThirdPartyTypes guards the root module boundary so no
 // third-party named type can leak into exported declarations.
 func TestPublicAPIHasNoThirdPartyTypes(t *testing.T) {
-	targets := []string{rootModule, rootModule + "/resource", rootModule + "/providertest", rootModule + "/storage/memory"}
+	targets := []string{rootModule, rootModule + "/resource", rootModule + "/providertest", rootModule + "/storage/memory", rootModule + "/storetest"}
 	exports := map[string]string{}
 	for _, p := range goListExport(t, append([]string{"-export", "-deps"}, targets...)...) {
 		exports[p.ImportPath] = p.Export
@@ -184,7 +183,7 @@ func TestPublicAPIHasNoThirdPartyTypes(t *testing.T) {
 
 // TestCoreDependencies enforces zero third-party transitive dependencies in the root module.
 func TestCoreDependencies(t *testing.T) {
-	for _, target := range []string{rootModule, rootModule + "/resource", rootModule + "/providertest", rootModule + "/storage/memory"} {
+	for _, target := range []string{rootModule, rootModule + "/resource", rootModule + "/providertest", rootModule + "/storage/memory", rootModule + "/storetest"} {
 		for _, p := range goListExport(t, "-deps", target) {
 			if first, _, _ := strings.Cut(p.ImportPath, "/"); strings.Contains(first, ".") &&
 				p.ImportPath != rootModule && !strings.HasPrefix(p.ImportPath, rootModule+"/") {

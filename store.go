@@ -12,39 +12,52 @@ import (
 	"strconv"
 )
 
-type Store interface {
-	Get(ctx context.Context, key string) ([]byte, error)
-	Set(ctx context.Context, key string, value []byte) error
-	Delete(ctx context.Context, key string) error
-	BeginTx(context.Context) (Tx, error)
+// Reader is valid only within the callback. Get returns an independent copy
+// or ErrNotFound. Reads in a successful View share one logical snapshot.
+type Reader interface {
+	Get(context.Context, string) ([]byte, error)
 }
 
+// Tx reads its own writes. Set copies its input and Delete is idempotent.
 type Tx interface {
-	Get(ctx context.Context, key string) ([]byte, error)
-	Set(ctx context.Context, key string, value []byte) error
-	Delete(ctx context.Context, key string) error
-	Commit() error
-	Rollback() error
+	Reader
+	Set(context.Context, string, []byte) error
+	Delete(context.Context, string) error
 }
 
-// Update never retries a callback. When Commit returns an error, it is joined
-// with ErrCommitUnknown so callers never blindly replay issuance.
-func Update(c context.Context, s Store, fn func(Tx) error) error {
-	t, e := s.BeginTx(c)
-	if e != nil {
-		return e
+// Store owns transaction boundaries. View calls its callback once. Update
+// may retry a bounded number of times only after a proven, uncommitted
+// storage conflict. Never retry callback errors, cancellation or an unknown
+// commit outcome. Return ErrCommitUnknown when a commit cannot be confirmed.
+// Callbacks must not retain the reader/transaction or perform external effects.
+type Store interface {
+	View(context.Context, func(Reader) error) error
+	Update(context.Context, func(Tx) error) error
+}
+
+// Get reads one key and discards the result if the snapshot fails.
+func Get(ctx context.Context, s Store, key string) ([]byte, error) {
+	if ctx == nil || s == nil {
+		return nil, ErrInvalid
 	}
-	defer t.Rollback()
-	if e = fn(t); e != nil {
-		return e
+	var value []byte
+	var readErr error
+	err := s.View(ctx, func(r Reader) error {
+		value, readErr = r.Get(ctx, key)
+		// Absence is a snapshot result. Do not report it if the backend
+		// subsequently rejects the snapshot.
+		if errors.Is(readErr, ErrNotFound) {
+			return nil
+		}
+		return readErr
+	})
+	if err != nil {
+		return nil, err
 	}
-	if e = c.Err(); e != nil {
-		return e
+	if readErr != nil {
+		return nil, readErr
 	}
-	if e = t.Commit(); e != nil {
-		return errors.Join(ErrCommitUnknown, e)
-	}
-	return nil
+	return value, nil
 }
 
 func fingerprint(v string) string {
@@ -54,20 +67,21 @@ func fingerprint(v string) string {
 
 // UpdateOnce records a receipt in the same transaction as the consumer's
 // mutation. The key must identify exactly one immutable operation in this
-// namespace. fn must only modify the supplied Tx, never an external service.
+// namespace. The callback can run more than once, but its changes commit
+// only once. It must only modify the supplied Tx, never an external service.
 func UpdateOnce(c context.Context, s Store, id string, fn func(Tx) error) error {
-	if id == "" || fn == nil {
-		return ErrDenied
+	if c == nil || s == nil || id == "" || fn == nil {
+		return ErrInvalid
 	}
 	key := "receipt/" + fingerprint(id)
-	e := Update(c, s, func(t Tx) error {
+	e := s.Update(c, func(t Tx) error {
 		if b, e := t.Get(c, key); !errors.Is(e, ErrNotFound) {
 			if e == nil && (len(b) != 1 || b[0] != 1) {
 				return errors.New("authxly: invalid receipt")
 			}
 			return e
 		}
-		if seen, e := archived(c, t.Get, "receipt", id, nil); e != nil || seen {
+		if seen, e := archived(c, t, "receipt", id, nil); e != nil || seen {
 			return e
 		}
 		if e := fn(t); e != nil {
@@ -77,22 +91,11 @@ func UpdateOnce(c context.Context, s Store, id string, fn func(Tx) error) error 
 	})
 	if errors.Is(e, ErrCommitUnknown) {
 		// Only a positive receipt on the authoritative store resolves ambiguity.
-		if b, readErr := s.Get(c, key); readErr == nil && len(b) == 1 && b[0] == 1 {
+		if b, readErr := Get(c, s, key); readErr == nil && len(b) == 1 && b[0] == 1 {
 			return nil
 		}
 	}
 	return e
-}
-
-type viewer interface {
-	View(context.Context, func(func(context.Context, string) ([]byte, error)) error) error
-}
-
-func view(c context.Context, s Store, fn func(func(context.Context, string) ([]byte, error)) error) error {
-	if v, ok := s.(viewer); ok {
-		return v.View(c, fn)
-	}
-	return Update(c, s, func(t Tx) error { return fn(t.Get) })
 }
 
 // Namespace applies identical length-delimited prefixes inside and outside Tx.
@@ -106,37 +109,45 @@ type scoped struct {
 	p string
 }
 
-func (s scoped) Get(c context.Context, k string) ([]byte, error) { return s.Store.Get(c, s.p+k) }
-func (s scoped) Set(c context.Context, k string, v []byte) error { return s.Store.Set(c, s.p+k, v) }
-func (s scoped) Delete(c context.Context, k string) error        { return s.Store.Delete(c, s.p+k) }
-func (s scoped) BeginTx(c context.Context) (Tx, error) {
-	t, e := s.Store.BeginTx(c)
-	if e != nil {
-		return nil, e
+func (s scoped) View(c context.Context, fn func(Reader) error) error {
+	if fn == nil {
+		return ErrInvalid
 	}
-	return scopedTx{t, s.p}, nil
-}
-func (s scoped) View(c context.Context, fn func(func(context.Context, string) ([]byte, error)) error) error {
-	return view(c, s.Store, func(get func(context.Context, string) ([]byte, error)) error {
-		return fn(func(ctx context.Context, k string) ([]byte, error) { return get(ctx, s.p+k) })
+	return s.Store.View(c, func(r Reader) error {
+		return fn(scopedReader{r, s.p})
 	})
 }
 
-type scopedTx struct {
-	Tx
+func (s scoped) Update(c context.Context, fn func(Tx) error) error {
+	if fn == nil {
+		return ErrInvalid
+	}
+	return s.Store.Update(c, func(t Tx) error {
+		return fn(scopedTx{scopedReader{t, s.p}, t})
+	})
+}
+
+type scopedReader struct {
+	Reader
 	p string
 }
 
-func (s scopedTx) Get(c context.Context, k string) ([]byte, error) { return s.Tx.Get(c, s.p+k) }
-func (s scopedTx) Set(c context.Context, k string, v []byte) error { return s.Tx.Set(c, s.p+k, v) }
-func (s scopedTx) Delete(c context.Context, k string) error        { return s.Tx.Delete(c, s.p+k) }
+func (r scopedReader) Get(c context.Context, k string) ([]byte, error) { return r.Reader.Get(c, r.p+k) }
+
+type scopedTx struct {
+	scopedReader
+	tx Tx
+}
+
+func (s scopedTx) Set(c context.Context, k string, v []byte) error { return s.tx.Set(c, s.p+k, v) }
+func (s scopedTx) Delete(c context.Context, k string) error        { return s.tx.Delete(c, s.p+k) }
 
 // ProtectStore wraps store with AES-256-GCM authenticated encryption at rest.
 // Each record key is bound as AAD so ciphertext cannot be transplanted across keys.
 // key must be exactly 32 bytes.
 func ProtectStore(store Store, key []byte) (Store, error) {
 	if store == nil || len(key) != 32 {
-		return nil, errors.New("authxly: ProtectStore requires non-nil store and 32-byte key")
+		return nil, ErrInvalid
 	}
 	blk, err := aes.NewCipher(key)
 	if err != nil {
@@ -177,57 +188,40 @@ func (p protectedStore) open(key string, raw []byte) ([]byte, error) {
 	return p.aead.Open(nil, nonce, ciphertext, []byte(key))
 }
 
-func (p protectedStore) Get(c context.Context, k string) ([]byte, error) {
-	raw, err := p.store.Get(c, k)
-	if err != nil {
-		return nil, err
+func (p protectedStore) View(c context.Context, fn func(Reader) error) error {
+	if fn == nil {
+		return ErrInvalid
 	}
-	return p.open(k, raw)
-}
-
-func (p protectedStore) Set(c context.Context, k string, v []byte) error {
-	sealed, err := p.seal(k, v)
-	if err != nil {
-		return err
-	}
-	return p.store.Set(c, k, sealed)
-}
-
-func (p protectedStore) Delete(c context.Context, k string) error {
-	return p.store.Delete(c, k)
-}
-
-func (p protectedStore) BeginTx(c context.Context) (Tx, error) {
-	tx, err := p.store.BeginTx(c)
-	if err != nil {
-		return nil, err
-	}
-	return protectedTx{tx: tx, parent: p}, nil
-}
-
-func (p protectedStore) View(c context.Context, fn func(func(context.Context, string) ([]byte, error)) error) error {
-	return view(c, p.store, func(get func(context.Context, string) ([]byte, error)) error {
-		return fn(func(ctx context.Context, k string) ([]byte, error) {
-			raw, err := get(ctx, k)
-			if err != nil {
-				return nil, err
-			}
-			return p.open(k, raw)
-		})
+	return p.store.View(c, func(r Reader) error {
+		return fn(protectedReader{r, p})
 	})
 }
 
-type protectedTx struct {
-	tx     Tx
+func (p protectedStore) Update(c context.Context, fn func(Tx) error) error {
+	if fn == nil {
+		return ErrInvalid
+	}
+	return p.store.Update(c, func(t Tx) error {
+		return fn(protectedTx{protectedReader{t, p}, t})
+	})
+}
+
+type protectedReader struct {
+	Reader
 	parent protectedStore
 }
 
-func (t protectedTx) Get(c context.Context, k string) ([]byte, error) {
-	raw, err := t.tx.Get(c, k)
+func (r protectedReader) Get(c context.Context, k string) ([]byte, error) {
+	raw, err := r.Reader.Get(c, k)
 	if err != nil {
 		return nil, err
 	}
-	return t.parent.open(k, raw)
+	return r.parent.open(k, raw)
+}
+
+type protectedTx struct {
+	protectedReader
+	tx Tx
 }
 
 func (t protectedTx) Set(c context.Context, k string, v []byte) error {
@@ -239,5 +233,3 @@ func (t protectedTx) Set(c context.Context, k string, v []byte) error {
 }
 
 func (t protectedTx) Delete(c context.Context, k string) error { return t.tx.Delete(c, k) }
-func (t protectedTx) Commit() error                            { return t.tx.Commit() }
-func (t protectedTx) Rollback() error                          { return t.tx.Rollback() }

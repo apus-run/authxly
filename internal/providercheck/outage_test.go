@@ -52,19 +52,15 @@ type faultStore struct {
 	fail func(key string) bool
 }
 
-func (s faultStore) Delete(ctx context.Context, key string) error {
-	if s.fail(key) {
-		return unavailable
-	}
-	return s.Store.Delete(ctx, key)
+func (s faultStore) Update(ctx context.Context, fn func(ax.Tx) error) error {
+	return s.Store.Update(ctx, func(tx ax.Tx) error { return fn(faultTx{tx, s.fail}) })
 }
 
-func (s faultStore) BeginTx(ctx context.Context) (ax.Tx, error) {
-	tx, err := s.Store.BeginTx(ctx)
-	if err != nil {
-		return nil, err
+func (tx faultTx) Delete(ctx context.Context, key string) error {
+	if tx.fail(key) {
+		return unavailable
 	}
-	return faultTx{tx, s.fail}, nil
+	return tx.Tx.Delete(ctx, key)
 }
 
 type faultTx struct {

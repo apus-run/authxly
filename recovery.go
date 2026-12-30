@@ -27,7 +27,7 @@ type workItem struct {
 
 func pushWork(c context.Context, t Tx, prefix string, w workItem) error {
 	var n uint64
-	if _, e := load(c, t.Get, prefix+"tail", &n); e != nil {
+	if _, e := load(c, t, prefix+"tail", &n); e != nil {
 		return e
 	}
 	if e := create(c, t, prefix+strconv.FormatUint(n, 10), w); e != nil {
@@ -82,13 +82,13 @@ func (l Ledger) DeliverEvents(c context.Context, limit int, deliver Deliver) (in
 func (l Ledger) OutboxOldest(c context.Context) (time.Time, bool, error) {
 	var ts time.Time
 	var found bool
-	err := view(c, l.Store, func(get func(context.Context, string) ([]byte, error)) error {
+	err := l.Store.View(c, func(r Reader) error {
 		var seq uint64
-		if _, e := load(c, get, workEvents+"head", &seq); e != nil {
+		if _, e := load(c, r, workEvents+"head", &seq); e != nil {
 			return e
 		}
 		var w workItem
-		ok, e := load(c, get, workEvents+strconv.FormatUint(seq, 10), &w)
+		ok, e := load(c, r, workEvents+strconv.FormatUint(seq, 10), &w)
 		if e != nil || !ok {
 			return e
 		}
@@ -96,7 +96,10 @@ func (l Ledger) OutboxOldest(c context.Context) (time.Time, bool, error) {
 		found = true
 		return nil
 	})
-	return ts, found, err
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	return ts, found, nil
 }
 
 // Committed checks whether a stateful protocol record already committed when a
@@ -126,7 +129,7 @@ func (l Ledger) Committed(c context.Context, kind, ref string) (bool, error) {
 	default:
 		return false, ErrDenied
 	}
-	_, err := l.Store.Get(c, key)
+	_, err := Get(c, l.Store, key)
 	if errors.Is(err, ErrNotFound) {
 		return false, nil
 	}
@@ -143,14 +146,14 @@ func (l Ledger) RetryLogout(c context.Context, ref string, end EndSession) error
 		return ErrDenied
 	}
 	var pending bool
-	err := view(c, l.Store, func(get func(context.Context, string) ([]byte, error)) error {
-		if _, e := get(c, "logout/"+ref); e == nil {
+	err := l.Store.View(c, func(r Reader) error {
+		if _, e := r.Get(c, "logout/"+ref); e == nil {
 			pending = true
 			return nil
 		} else if !errors.Is(e, ErrNotFound) {
 			return e
 		}
-		if _, e := get(c, "logout_pending/"+ref); e == nil {
+		if _, e := r.Get(c, "logout_pending/"+ref); e == nil {
 			pending = true
 			return nil
 		} else if !errors.Is(e, ErrNotFound) {
@@ -164,19 +167,7 @@ func (l Ledger) RetryLogout(c context.Context, ref string, end EndSession) error
 	if err := end(c, ref); err != nil {
 		return err
 	}
-	return Update(c, l.Store, func(t Tx) error {
-		if e := t.Delete(c, "logout/"+ref); e != nil {
-			return e
-		}
-		if e := t.Delete(c, "logout_pending/"+ref); e != nil {
-			return e
-		}
-		now := l.now()
-		if e := put(c, t, "e/logout/"+ref+"/ended", now); e != nil {
-			return e
-		}
-		return l.emit(c, t, EventSessionEnded, ref, now)
-	})
+	return l.CompleteLogout(c, ref, l.now())
 }
 
 // RetryLogouts discovers and retries pending session ends after a restart.
@@ -202,18 +193,19 @@ func (l Ledger) drainWork(c context.Context, prefix string, limit int, run func(
 		var head uint64
 		var key string
 		owner := rand.Text()
-		e := Update(c, l.Store, func(t Tx) error {
-			if _, e := load(c, t.Get, prefix+"head", &head); e != nil {
+		e := l.Store.Update(c, func(t Tx) error {
+			w, head = workItem{}, 0
+			if _, e := load(c, t, prefix+"head", &head); e != nil {
 				return e
 			}
 			key = prefix + strconv.FormatUint(head, 10)
-			ok, e := load(c, t.Get, key, &w)
+			ok, e := load(c, t, key, &w)
 			if e != nil {
 				return e
 			}
 			if !ok {
 				var tail uint64
-				if _, e := load(c, t.Get, prefix+"tail", &tail); e != nil {
+				if _, e := load(c, t, prefix+"tail", &tail); e != nil {
 					return e
 				}
 				if head != tail {
@@ -238,9 +230,9 @@ func (l Ledger) drainWork(c context.Context, prefix string, limit int, run func(
 		ctx, cancel := context.WithTimeout(c, 25*time.Second)
 		failure := run(ctx, w)
 		cancel()
-		e = Update(c, l.Store, func(t Tx) error {
+		e = l.Store.Update(c, func(t Tx) error {
 			var claimed workItem
-			ok, e := load(c, t.Get, key, &claimed)
+			ok, e := load(c, t, key, &claimed)
 			if e != nil {
 				return e
 			}
@@ -275,7 +267,7 @@ func Checkpoint(c context.Context, s Store, previous, next string) error {
 	if s == nil || next == "" || next == previous {
 		return ErrDenied
 	}
-	return Update(c, s, func(t Tx) error {
+	return s.Update(c, func(t Tx) error {
 		v, e := t.Get(c, "checkpoint")
 		if errors.Is(e, ErrNotFound) {
 			if previous != "" {
@@ -298,7 +290,7 @@ func Ready(c context.Context, s Store, expected string) error {
 	if s == nil || expected == "" {
 		return ErrDenied
 	}
-	v, e := s.Get(c, "checkpoint")
+	v, e := Get(c, s, "checkpoint")
 	if e != nil {
 		return e
 	}
@@ -318,7 +310,7 @@ func ReadyCheck(c context.Context, store Store, checks ...func(context.Context) 
 	if store == nil {
 		return errors.New("authxly: store unavailable")
 	}
-	if _, err := store.Get(c, "__ready__"); err != nil && !errors.Is(err, ErrNotFound) {
+	if _, err := Get(c, store, "__ready__"); err != nil && !errors.Is(err, ErrNotFound) {
 		return err
 	}
 	for _, fn := range checks {
@@ -362,7 +354,7 @@ func (l Ledger) Backfill(c context.Context, kind, id string) error {
 		switch kind {
 		case "logout":
 			var blockedVal bool
-			ok, e := load(c, t.Get, "f/"+id, &blockedVal)
+			ok, e := load(c, t, "f/"+id, &blockedVal)
 			if e != nil {
 				return e
 			}
@@ -370,7 +362,7 @@ func (l Ledger) Backfill(c context.Context, kind, id string) error {
 				return ErrDenied
 			}
 			var legacyLogout bool
-			okLegacy, e := load(c, t.Get, "logout/"+id, &legacyLogout)
+			okLegacy, e := load(c, t, "logout/"+id, &legacyLogout)
 			if e != nil {
 				return e
 			}
@@ -387,7 +379,7 @@ func (l Ledger) Backfill(c context.Context, kind, id string) error {
 				At, Expires time.Time
 				Used        bool
 			}
-			ok, e := load(c, t.Get, kind+"/"+id, &v)
+			ok, e := load(c, t, kind+"/"+id, &v)
 			if e != nil {
 				return e
 			}
@@ -413,14 +405,12 @@ func (l Ledger) Backfill(c context.Context, kind, id string) error {
 	})
 }
 
-type getter func(context.Context, string) ([]byte, error)
-
 // archived checks or appends exact 32-byte SHA-256 digests in sharded buckets
 // ("archive/<kind>/<2-byte-hex>"). No probabilistic matches.
-func archived(c context.Context, get getter, kind, id string, write Tx) (bool, error) {
+func archived(c context.Context, r Reader, kind, id string, write Tx) (bool, error) {
 	hash := sha256.Sum256([]byte(id))
 	key := "archive/" + kind + "/" + hex.EncodeToString(hash[:2])
-	b, e := get(c, key)
+	b, e := r.Get(c, key)
 	if e != nil && !errors.Is(e, ErrNotFound) {
 		return false, e
 	}
@@ -445,7 +435,7 @@ func (l Ledger) Reclaim(c context.Context, kind, id string, after time.Time) err
 	if id == "" || after.IsZero() || l.now().Before(after) || (kind != "receipt" && kind != "f") {
 		return ErrDenied
 	}
-	return Update(c, l.Store, func(t Tx) error {
+	return l.Store.Update(c, func(t Tx) error {
 		key := "f/" + id
 		if kind == "receipt" {
 			key = "receipt/" + fingerprint(id)
@@ -469,7 +459,7 @@ func (l Ledger) Reclaim(c context.Context, kind, id string, after time.Time) err
 		if kind == "receipt" && !bytes.Equal(b, []byte{1}) || kind == "f" && string(b) != "true" {
 			return ErrDenied
 		}
-		if _, e = archived(c, t.Get, kind, id, t); e != nil {
+		if _, e = archived(c, t, kind, id, t); e != nil {
 			return e
 		}
 		return t.Delete(c, key)

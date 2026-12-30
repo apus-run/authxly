@@ -56,9 +56,9 @@ func (l Ledger) PeekLogin(c context.Context, id, browser string) (LoginState, bo
 	}
 	var out LoginState
 	var found bool
-	e := view(c, l.Store, func(get func(context.Context, string) ([]byte, error)) error {
+	e := l.Store.View(c, func(r Reader) error {
 		var err error
-		out, found, err = loadLogin(c, get, id, browser, l.now())
+		out, found, err = loadLogin(c, r, id, browser, l.now())
 		return err
 	})
 	if e != nil || !found {
@@ -75,9 +75,9 @@ func (l Ledger) PeekLogin(c context.Context, id, browser string) (LoginState, bo
 	return out, true, nil
 }
 
-func loadLogin(c context.Context, get func(context.Context, string) ([]byte, error), id, browser string, now time.Time) (LoginState, bool, error) {
+func loadLogin(c context.Context, r Reader, id, browser string, now time.Time) (LoginState, bool, error) {
 	var st LoginState
-	ok, err := load(c, get, "l/"+id, &st)
+	ok, err := load(c, r, "l/"+id, &st)
 	if err != nil || !ok || st.Browser != browser || !now.Before(st.At.Add(interactionTTL)) {
 		return LoginState{}, false, err
 	}
@@ -95,8 +95,8 @@ func (l Ledger) CompleteLogin(c context.Context, loginID, browser, consentID, re
 	if err != nil {
 		return err
 	}
-	return Update(c, l.Store, func(t Tx) error {
-		st, ok, e := loadLogin(c, t.Get, loginID, browser, l.now())
+	return l.Store.Update(c, func(t Tx) error {
+		st, ok, e := loadLogin(c, t, loginID, browser, l.now())
 		if e != nil {
 			return e
 		}
@@ -106,12 +106,13 @@ func (l Ledger) CompleteLogin(c context.Context, loginID, browser, consentID, re
 		if a.ClientRevision != "" && a.ClientRevision != st.ClientRevision {
 			return ErrDenied
 		}
-		a.ClientRevision = st.ClientRevision
+		request := a
+		request.ClientRevision = st.ClientRevision
 		if err := t.Delete(c, "l/"+loginID); err != nil {
 			return err
 		}
 		p := pending{Ref: ref, Proof: proof, Query: q, At: st.At}
-		return l.beginAccess(c, t, consentID, p, a, redirect, cl)
+		return l.beginAccess(c, t, consentID, p, request, redirect, cl)
 	})
 }
 
@@ -120,7 +121,7 @@ func (l Ledger) BeginLogoutConfirm(c context.Context, id, ref, sub, browser, pro
 	if id == "" || ref == "" || sub == "" || browser == "" || proof == "" {
 		return ErrDenied
 	}
-	return Update(c, l.Store, func(t Tx) error {
+	return l.Store.Update(c, func(t Tx) error {
 		if e := enqueue(c, t, "lc", id, at.Add(interactionTTL)); e != nil {
 			return e
 		}
@@ -142,9 +143,9 @@ func (l Ledger) CancelLogout(c context.Context, id, ref, browser, proof string) 
 	if id == "" || ref == "" || browser == "" || proof == "" {
 		return ErrDenied
 	}
-	return Update(c, l.Store, func(t Tx) error {
+	return l.Store.Update(c, func(t Tx) error {
 		var st LogoutState
-		ok, e := load(c, t.Get, "lc/"+id, &st)
+		ok, e := load(c, t, "lc/"+id, &st)
 		if e != nil {
 			return e
 		}
@@ -163,9 +164,9 @@ func (l Ledger) ConfirmLogout(c context.Context, id, ref, browser, proof string,
 		return LogoutState{}, ErrDenied
 	}
 	var out LogoutState
-	e := Update(c, l.Store, func(t Tx) error {
+	e := l.Store.Update(c, func(t Tx) error {
 		var st LogoutState
-		ok, e := load(c, t.Get, "lc/"+id, &st)
+		ok, e := load(c, t, "lc/"+id, &st)
 		if e != nil {
 			return e
 		}
@@ -199,7 +200,10 @@ func (l Ledger) ConfirmLogout(c context.Context, id, ref, browser, proof string,
 		out = st
 		return nil
 	})
-	return out, e
+	if e != nil {
+		return LogoutState{}, e
+	}
+	return out, nil
 }
 
 // CompleteLogout clears the pending logout marker after the host has terminated
@@ -208,7 +212,7 @@ func (l Ledger) CompleteLogout(c context.Context, ref string, at time.Time) erro
 	if ref == "" {
 		return ErrDenied
 	}
-	return Update(c, l.Store, func(t Tx) error {
+	return l.Store.Update(c, func(t Tx) error {
 		if e := t.Delete(c, "logout/"+ref); e != nil {
 			return e
 		}
@@ -227,7 +231,7 @@ func (l Ledger) LogoutPending(c context.Context, ref string) (bool, error) {
 	if ref == "" {
 		return false, nil
 	}
-	_, e := l.Store.Get(c, "logout_pending/"+ref)
+	_, e := Get(c, l.Store, "logout_pending/"+ref)
 	if errors.Is(e, ErrNotFound) {
 		return false, nil
 	}

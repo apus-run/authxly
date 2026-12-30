@@ -70,35 +70,6 @@ func makeES256DPoPProof(t *testing.T, priv *ecdsa.PrivateKey, method, uri, jti s
 	return signES256JWT(t, priv, header, claims)
 }
 
-// Simulate a lost commit acknowledgement after the in-memory write.
-type ackStore struct {
-	*memory.Store
-	failAt atomic.Int32
-}
-
-func (s *ackStore) BeginTx(ctx context.Context) (ax.Tx, error) {
-	tx, err := s.Store.BeginTx(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return ackTx{tx, s}, nil
-}
-
-type ackTx struct {
-	ax.Tx
-	store *ackStore
-}
-
-func (tx ackTx) Commit() error {
-	if err := tx.Tx.Commit(); err != nil {
-		return err
-	}
-	if tx.store.failAt.Load() > 0 && tx.store.failAt.Add(-1) == 0 {
-		return ax.ErrDenied
-	}
-	return nil
-}
-
 // TestP2RFCExtensionsFositeEndToEnd exercises OAuth 2.0 protocol
 // extensions wired into contrib/fosite over real HTTPS:
 //   - RFC 8628 Device Authorization Grant (/device/authorize + /token polling)
@@ -656,7 +627,7 @@ func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 		key := fmt.Sprintf("dc/%x", sha256.Sum256([]byte(devResp.DeviceCode)))
 		old, err := json.Marshal(map[string]any{"ClientID": "tv", "Status": ax.DeviceApproved, "Expires": time.Now().Add(time.Minute), "Payload": []byte("invalid")})
 		check(t, err)
-		check(t, scopedStore.Set(t.Context(), key, old))
+		check(t, scopedStore.Update(t.Context(), func(tx ax.Tx) error { return tx.Set(t.Context(), key, old) }))
 		pollForm.Set("device_code", devResp.DeviceCode)
 		status, body = postForm("/token", "tv", deviceSecret, makeES256DPoPProof(t, dpopKey, http.MethodPost, issuer+"/token", "jti-device-invalid"), pollForm)
 		if status != 400 || !strings.Contains(string(body), "expired_token") || strings.Contains(string(body), "access_token") {

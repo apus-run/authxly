@@ -14,6 +14,7 @@ import (
 	z "github.com/apus-run/authxly/contrib/zitadel"
 	dbstore "github.com/apus-run/authxly/storage/db"
 	"github.com/apus-run/authxly/storage/memory"
+	"github.com/apus-run/authxly/storetest"
 	"github.com/apus-run/authzly/core/policy"
 	galadb "github.com/apus-run/gala/components/db"
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -28,6 +29,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -102,7 +104,7 @@ func buildZitadel(t *testing.T, issuer string, base op.Storage, deps ax.Dependen
 	l := op.NewIssuerInterceptor(p.IssuerFromRequest).HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		reject := func(err error, status int) {
-			if !errors.Is(err, ax.ErrDenied) {
+			if !ax.IsDenied(err) {
 				status = http.StatusServiceUnavailable
 			}
 			w.WriteHeader(status)
@@ -170,10 +172,29 @@ func buildZitadel(t *testing.T, issuer string, base op.Storage, deps ax.Dependen
 	return store.Browser(h)
 }
 
-func TestCompare(t *testing.T) {
+// Simulate a lost commit acknowledgement after the in-memory write.
+type ackStore struct {
+	ax.Store
+	failAt atomic.Int32
+}
 
+func (s *ackStore) Update(ctx context.Context, fn func(ax.Tx) error) error {
+	if err := s.Store.Update(ctx, fn); err != nil {
+		return err
+	}
+	if s.failAt.Load() > 0 && s.failAt.Add(-1) == 0 {
+		return errors.Join(ax.ErrCommitUnknown, ax.ErrDenied)
+	}
+	return nil
+}
+
+func TestCompare(t *testing.T) {
 	for _, name := range []string{"fosite", "zitadel"} {
-		for _, mode := range []string{"handler", "typed", "handler-invalid", "typed-invalid", "logout", "policy", "concurrent", "before-exchange", "rollback", "policy-before", "layers", "compose", "deny", "services", "manage", "revision", "external-revision"} {
+		modes := []string{"handler", "typed", "handler-invalid", "typed-invalid", "logout", "policy", "concurrent", "before-exchange", "rollback", "retry", "lost-ack", "policy-before", "layers", "compose", "deny", "services", "manage", "revision", "external-revision"}
+		if name == "zitadel" {
+			modes = append(modes, "lost-ack-cleanup")
+		}
+		for _, mode := range modes {
 			t.Run(name+"/"+mode, func(t *testing.T) {
 				h := makeHost()
 				exercise(t, name, mode, h, h.issue(), memory.New(), nil)
@@ -203,7 +224,7 @@ func TestShared(t *testing.T) {
 				host := makeHost()
 				exercise(t, name, "services", host, host.issue(), st, nil)
 				ns := ax.Namespace(other, name)
-				if _, e := ns.Get(t.Context(), "expiry/t/tail"); e != nil {
+				if _, e := ax.Get(t.Context(), ns, "expiry/t/tail"); e != nil {
 					t.Fatal(e)
 				}
 			}
@@ -244,8 +265,19 @@ func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue,
 	}
 	refs := make(chan string, 8)
 	var view ax.ClientView
-	if mode == "manage" || mode == "revision" {
+	var lost *ackStore
+	if strings.HasPrefix(mode, "lost-ack") {
+		lost = &ackStore{Store: deps.Store}
+		deps.Store = lost
+	}
+	var retries atomic.Int32
+	if mode == "retry" {
+		deps.Store = storetest.RetryOnce(deps.Store, func() error { retries.Add(1); return nil })
+	}
+	if mode == "retry" || mode == "manage" || mode == "revision" {
 		deps.GrantIssued = func(_ context.Context, k string, _ ax.Access) { refs <- k }
+	}
+	if mode == "manage" || mode == "revision" {
 		var err error
 		view, err = admin.SaveClient(t.Context(), ax.ClientView{GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode}, ID: "web", Enabled: true, RedirectURIs: []string{callback}, Scopes: []string{"openid", "profile"}, Audiences: []string{"api"}})
 		check(t, err)
@@ -418,6 +450,36 @@ func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue,
 			}
 			return
 		}
+		if lost != nil {
+			if mode == "lost-ack-cleanup" {
+				lost.failAt.Store(2)
+			} else {
+				lost.failAt.Store(1)
+			}
+			token, err := cfg.Exchange(ctx, q.Get("code"), oauth2.VerifierOption(v))
+			var re *oauth2.RetrieveError
+			if token != nil || !errors.As(err, &re) || lost.failAt.Load() != 0 {
+				t.Fatal("lost acknowledgement did not fail the token exchange")
+			}
+			if re.Response.StatusCode != 503 || strings.Contains(string(re.Body), "access_token") || strings.Contains(string(re.Body), "id_token") {
+				t.Errorf("expected 503 without credentials, got %d", re.Response.StatusCode)
+			}
+			if token, err := cfg.Exchange(ctx, q.Get("code"), oauth2.VerifierOption(v)); token != nil || !errors.As(err, &re) || re.ErrorCode != "invalid_grant" {
+				t.Fatal("code remained usable after lost acknowledgement")
+			}
+			issued := 0
+			_, err = admin.DeliverEvents(ctx, 10, func(_ context.Context, e ax.Event) error {
+				if e.Kind == ax.EventCodeExchanged {
+					issued++
+				}
+				return nil
+			})
+			check(t, err)
+			if issued != 1 {
+				t.Fatalf("want one exchange event, got %d", issued)
+			}
+			return
+		}
 		if mode == "rollback" {
 			armed.Store(true)
 			if token, err := cfg.Exchange(ctx, q.Get("code"), oauth2.VerifierOption(v)); err == nil || token != nil || armed.Load() || strings.Contains(err.Error(), string(unavailable)) {
@@ -479,6 +541,20 @@ func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue,
 		check(t, e)
 		if id.Subject != "alice" || ui.Subject != id.Subject || calls.Load() < 5 {
 			t.Fatal("userinfo or wrapper")
+		}
+		if mode == "retry" {
+			if retries.Load() < 3 || len(refs) != 1 {
+				t.Fatalf("retries=%d grant notifications=%d", retries.Load(), len(refs))
+			}
+			var events []string
+			_, err := admin.DeliverEvents(ctx, 10, func(_ context.Context, event ax.Event) error {
+				events = append(events, event.Kind)
+				return nil
+			})
+			check(t, err)
+			if !slices.Equal(events, []string{ax.EventInteractionStarted, ax.EventGrantApproved, ax.EventCodeExchanged}) {
+				t.Fatalf("unexpected events after retries: %v", events)
+			}
 		}
 		if mode == "revision" && len(refs) != 1 {
 			t.Fatalf("expected one fresh grant, got %d", len(refs))

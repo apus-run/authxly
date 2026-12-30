@@ -17,14 +17,14 @@ entire HTTP handler.
 
 # State, reliability, and recovery
 
-Pass a distinct Namespace per tenant, issuer, and engine. Use Update for local
-transactional mutations. On ErrCommitUnknown, never return a credential or
-replay issuance. UpdateOnce deduplicates local consumer work by immutable
-operation ID. Use Checkpoint and Ready to guard against stale snapshot
-rollbacks, Ledger.Backfill for legacy index migration, and Ledger.Reclaim
-for sharded exact-digest archival. The host schedules Ledger.DrainEvents,
-Ledger.RetryLogouts, Ledger.DeliverLogoutJobs, and Ledger.Cleanup and owns retry
-policy.
+Pass a distinct Namespace per tenant, issuer, and engine. Use [Store.View]
+to read a snapshot and [Store.Update] for transactional changes.
+On ErrCommitUnknown, never return a credential or replay issuance. UpdateOnce
+deduplicates local consumer work by immutable operation ID. Use Checkpoint and
+Ready to guard against stale snapshot rollbacks, Ledger.Backfill for legacy
+index migration, and Ledger.Reclaim for sharded exact-digest archival. The host
+schedules Ledger.DrainEvents, Ledger.RetryLogouts, Ledger.DeliverLogoutJobs,
+and Ledger.Cleanup and owns retry policy.
 
 CONSTANTS
 
@@ -101,17 +101,17 @@ const PARRequestURIPrefix = "urn:ietf:params:oauth:request_uri:"
 VARIABLES
 
 var (
+	ErrInvalid   = errors.New("authxly: invalid input")
 	ErrDenied    = errors.New("denied")
 	ErrNotFound  = errors.New("key not found")
 	ErrDuplicate = errors.New("authxly: duplicate record")
-	ErrConflict  = errors.New("authxly: stale client revision")
+	ErrConflict  = errors.New("authxly: transaction or revision conflict")
 )
     Core sentinel errors.
 
 var ErrCommitUnknown = errors.New("authxly: commit outcome unknown")
-    ErrCommitUnknown means that Commit returned an error without a portable
-    proof of rollback. Never replay issuance or release a credential on this
-    error.
+    ErrCommitUnknown means the store cannot determine whether the write
+    committed. Never replay issuance or release a credential on this error.
 
 var ErrNoLogoutTarget = errors.New("authxly: no logout target")
     ErrNoLogoutTarget marks an intentionally skipped notification, not a failed
@@ -138,6 +138,9 @@ func GenerateUserCode() (string, error)
     GenerateUserCode generates an RFC 8628 §6.1 unambiguous 8-character
     uppercase consonant user code formatted as "XXXX-XXXX" (over 25 billion
     combinations).
+
+func Get(ctx context.Context, s Store, key string) ([]byte, error)
+    Get reads one key and discards the result if the snapshot fails.
 
 func HashClientSecret(secret string) (string, error)
     HashClientSecret produces a salted HMAC-SHA256 verifier
@@ -194,14 +197,11 @@ func SupportedAlgorithms(keys []PublicKey) []string
     SupportedAlgorithms returns the deduplicated list of JWS algorithms present
     across keys, preserving first-seen order.
 
-func Update(c context.Context, s Store, fn func(Tx) error) error
-    Update never retries a callback. When Commit returns an error, it is joined
-    with ErrCommitUnknown so callers never blindly replay issuance.
-
 func UpdateOnce(c context.Context, s Store, id string, fn func(Tx) error) error
     UpdateOnce records a receipt in the same transaction as the consumer's
     mutation. The key must identify exactly one immutable operation in this
-    namespace. fn must only modify the supplied Tx, never an external service.
+    namespace. The callback can run more than once, but its changes commit only
+    once. It must only modify the supplied Tx, never an external service.
 
 func ValidRedirectURI(raw string, public bool) bool
     ValidRedirectURI validates a registered or requested redirect URI.
@@ -1119,6 +1119,12 @@ type ReadProfile func(ctx context.Context, subject, clientID string, grantedScop
     ReadProfile returns optional identity claims for the subject, client,
     and granted scopes.
 
+type Reader interface {
+	Get(context.Context, string) ([]byte, error)
+}
+    Reader is valid only within the callback. Get returns an independent copy or
+    ErrNotFound. Reads in a successful View share one logical snapshot.
+
 type RefreshConfig struct {
 	// OnlineTTL is the maximum lifetime for session-bound refresh tokens (default 24h).
 	OnlineTTL time.Duration
@@ -1305,11 +1311,15 @@ type StatusFunc func(context.Context, string, string) (bool, error)
 func (f StatusFunc) Active(ctx context.Context, ref, sub string) (bool, error)
 
 type Store interface {
-	Get(ctx context.Context, key string) ([]byte, error)
-	Set(ctx context.Context, key string, value []byte) error
-	Delete(ctx context.Context, key string) error
-	BeginTx(context.Context) (Tx, error)
+	View(context.Context, func(Reader) error) error
+	Update(context.Context, func(Tx) error) error
 }
+    Store owns transaction boundaries. View calls its callback once.
+    Update may retry a bounded number of times only after a proven, uncommitted
+    storage conflict. Never retry callback errors, cancellation or an unknown
+    commit outcome. Return ErrCommitUnknown when a commit cannot be confirmed.
+    Callbacks must not retain the reader/transaction or perform external
+    effects.
 
 func Namespace(store Store, id string) Store
     Namespace applies identical length-delimited prefixes inside and outside Tx.
@@ -1346,12 +1356,11 @@ type TokenExchangeRequest struct {
     passed to the host AllowExchange policy hook.
 
 type Tx interface {
-	Get(ctx context.Context, key string) ([]byte, error)
-	Set(ctx context.Context, key string, value []byte) error
-	Delete(ctx context.Context, key string) error
-	Commit() error
-	Rollback() error
+	Reader
+	Set(context.Context, string, []byte) error
+	Delete(context.Context, string) error
 }
+    Tx reads its own writes. Set copies its input and Delete is idempotent.
 
 
 === ./resource ===
@@ -1543,6 +1552,23 @@ type Harness struct {
     Harness configures a provider under test.
 
 
+=== ./storetest ===
+package storetest // import "github.com/apus-run/authxly/storetest"
+
+Package storetest checks authxly.Store implementations through their public API.
+
+FUNCTIONS
+
+func RetryOnce(store ax.Store, between func() error) ax.Store
+    RetryOnce wraps a test store to force one rollback per successful Update
+    callback before running it again. The optional between hook runs outside the
+    transaction. Use only in tests, with a store that supports rollback.
+
+func Run(t *testing.T, store ax.Store)
+    Run exercises a disposable store. It writes to fresh namespaces and leaves
+    the data in place. Use the same instance for all concurrent operations.
+
+
 === ./storage/memory ===
 package memory // import "github.com/apus-run/authxly/storage/memory"
 
@@ -1554,16 +1580,12 @@ TYPES
 type Store struct {
 	// Has unexported fields.
 }
+    Writers clone the last immutable snapshot. Readers only hold the mutex long
+    enough to take a reference to it.
 
 func New() *Store
 
-func (s *Store) BeginTx(c context.Context) (ax.Tx, error)
+func (s *Store) Update(ctx context.Context, fn func(ax.Tx) error) error
 
-func (s *Store) Delete(c context.Context, k string) error
-
-func (s *Store) Get(c context.Context, k string) ([]byte, error)
-
-func (s *Store) Set(c context.Context, k string, v []byte) error
-
-func (s *Store) View(c context.Context, fn func(func(context.Context, string) ([]byte, error)) error) error
+func (s *Store) View(ctx context.Context, fn func(ax.Reader) error) error
 

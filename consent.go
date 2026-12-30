@@ -79,10 +79,10 @@ func (s ledgerConsentStore) Find(c context.Context, k ConsentKey) (RememberedCon
 	}
 	var out RememberedConsent
 	var found bool
-	e := view(c, s.ledger.Store, func(get func(context.Context, string) ([]byte, error)) error {
+	e := s.ledger.Store.View(c, func(r Reader) error {
 		now := s.ledger.now()
 		var sc storedConsent
-		ok, e := load(c, get, "c/"+consentKeyDigest(k), &sc)
+		ok, e := load(c, r, "c/"+consentKeyDigest(k), &sc)
 		if e != nil || !ok || !now.Before(sc.Expires) {
 			return e
 		}
@@ -90,7 +90,7 @@ func (s ledgerConsentStore) Find(c context.Context, k ConsentKey) (RememberedCon
 			return nil
 		}
 		var sub subjectState
-		if _, e := load(c, get, "subject/"+k.Subject, &sub); e != nil {
+		if _, e := load(c, r, "subject/"+k.Subject, &sub); e != nil {
 			return e
 		}
 		if sub.Disabled || sub.Revision != sc.SubjectRevision {
@@ -98,7 +98,7 @@ func (s ledgerConsentStore) Find(c context.Context, k ConsentKey) (RememberedCon
 		}
 		if !k.External {
 			var v ClientView
-			cFound, e := load(c, get, "client/"+k.ClientID, &v)
+			cFound, e := load(c, r, "client/"+k.ClientID, &v)
 			if e != nil {
 				return e
 			}
@@ -113,7 +113,10 @@ func (s ledgerConsentStore) Find(c context.Context, k ConsentKey) (RememberedCon
 		found = true
 		return nil
 	})
-	return out, found, e
+	if e != nil {
+		return RememberedConsent{}, false, e
+	}
+	return out, found, nil
 }
 
 func (s ledgerConsentStore) Save(c context.Context, k ConsentKey, rc RememberedConsent) error {
@@ -129,7 +132,7 @@ func (s ledgerConsentStore) Save(c context.Context, k ConsentKey, rc RememberedC
 			scopes = append(scopes, sc)
 		}
 	}
-	return Update(c, s.ledger.Store, func(t Tx) error {
+	return s.ledger.Store.Update(c, func(t Tx) error {
 		now := s.ledger.now()
 		exp := rc.ExpiresAt
 		if exp.IsZero() {
@@ -139,7 +142,7 @@ func (s ledgerConsentStore) Save(c context.Context, k ConsentKey, rc RememberedC
 			return ErrDenied
 		}
 		var sub subjectState
-		if _, e := load(c, t.Get, "subject/"+k.Subject, &sub); e != nil {
+		if _, e := load(c, t, "subject/"+k.Subject, &sub); e != nil {
 			return e
 		}
 		if sub.Disabled {
@@ -147,7 +150,7 @@ func (s ledgerConsentStore) Save(c context.Context, k ConsentKey, rc RememberedC
 		}
 		if !k.External {
 			var v ClientView
-			cFound, e := load(c, t.Get, "client/"+k.ClientID, &v)
+			cFound, e := load(c, t, "client/"+k.ClientID, &v)
 			if e != nil {
 				return e
 			}
@@ -179,7 +182,7 @@ func (s ledgerConsentStore) Delete(c context.Context, k ConsentKey) error {
 	if k.Subject == "" || k.ClientID == "" || k.ClientRevision == "" || k.Audience == "" {
 		return ErrDenied
 	}
-	return Update(c, s.ledger.Store, func(t Tx) error {
+	return s.ledger.Store.Update(c, func(t Tx) error {
 		h := consentKeyDigest(k)
 		if _, e := t.Get(c, "c/"+h); errors.Is(e, ErrNotFound) {
 			return nil
@@ -209,15 +212,15 @@ func (l Ledger) ConsentKeyFor(c context.Context, subject, clientID, audience str
 	}
 	var key ConsentKey
 	var ok bool
-	e := view(c, l.Store, func(get func(context.Context, string) ([]byte, error)) error {
+	e := l.Store.View(c, func(r Reader) error {
 		var sub subjectState
-		if _, e := load(c, get, "subject/"+subject, &sub); e != nil {
+		if _, e := load(c, r, "subject/"+subject, &sub); e != nil {
 			return e
 		}
 		if sub.Disabled {
 			return nil
 		}
-		v, cFound, e := clientAt(c, get, clientID, cl)
+		v, cFound, e := clientAt(c, r, clientID, cl)
 		if e != nil {
 			return e
 		}
@@ -234,7 +237,10 @@ func (l Ledger) ConsentKeyFor(c context.Context, subject, clientID, audience str
 		ok = true
 		return nil
 	})
-	return key, ok, e
+	if e != nil {
+		return ConsentKey{}, false, e
+	}
+	return key, ok, nil
 }
 
 // ApproveSilent atomically issues an authorization code grant without a pending
@@ -263,11 +269,12 @@ func (l Ledger) approveSilent(c context.Context, loginID, browser, k, ref string
 		return false, err
 	}
 	approved := false
-	e := Update(c, l.Store, func(t Tx) error {
+	e := l.Store.Update(c, func(t Tx) error {
+		approved = false
 		now := l.now()
 		var loginRevision string
 		if loginID != "" {
-			st, ok, err := loadLogin(c, t.Get, loginID, browser, now)
+			st, ok, err := loadLogin(c, t, loginID, browser, now)
 			loginRevision = st.ClientRevision
 			if err != nil || !ok || st.ClientID != a.ClientID {
 				return err

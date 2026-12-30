@@ -2,6 +2,7 @@ package fosite
 
 import (
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/storetest"
 
 	"context"
 	"database/sql"
@@ -100,11 +101,5 @@ func verifyReplica(t *testing.T, primary *sql.DB, token string, expected bool) {
 	}
 }
 func TestPostgresStore(t *testing.T) {
-	s := pgStore(setup(t))
-	must(s.Set(t.Context(), "smoke", []byte("ok")))
-	v, e := s.Get(t.Context(), "smoke")
-	must(e)
-	if string(v) != "ok" {
-		t.Fatalf("got %q, want ok", v)
-	}
+	storetest.Run(t, pgStore(setup(t)))
 }

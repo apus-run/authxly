@@ -9,14 +9,15 @@ import (
 
 // Core sentinel errors.
 var (
+	ErrInvalid   = errors.New("authxly: invalid input")
 	ErrDenied    = errors.New("denied")
 	ErrNotFound  = errors.New("key not found")
 	ErrDuplicate = errors.New("authxly: duplicate record")
-	ErrConflict  = errors.New("authxly: stale client revision")
+	ErrConflict  = errors.New("authxly: transaction or revision conflict")
 )
 
-// ErrCommitUnknown means that Commit returned an error without a portable
-// proof of rollback. Never replay issuance or release a credential on this error.
+// ErrCommitUnknown means the store cannot determine whether the write committed.
+// Never replay issuance or release a credential on this error.
 var ErrCommitUnknown = errors.New("authxly: commit outcome unknown")
 
 // IsDenied reports a definitive rejection. A commit failure may wrap

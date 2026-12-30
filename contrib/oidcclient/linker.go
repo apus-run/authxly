@@ -84,7 +84,7 @@ func (l StoreLinker) Lookup(ctx context.Context, ext ExternalIdentity) (string, 
 	if !ext.Valid() {
 		return "", false, ax.ErrDenied
 	}
-	raw, err := l.Store.Get(ctx, linkKey(ext))
+	raw, err := ax.Get(ctx, l.Store, linkKey(ext))
 	if errors.Is(err, ax.ErrNotFound) {
 		return "", false, nil
 	}
@@ -112,7 +112,7 @@ func (l StoreLinker) Link(ctx context.Context, ext ExternalIdentity, localSubjec
 		return ax.ErrDenied
 	}
 	key := linkKey(ext)
-	return ax.Update(ctx, l.Store, func(tx ax.Tx) error {
+	return l.Store.Update(ctx, func(tx ax.Tx) error {
 		raw, err := tx.Get(ctx, key)
 		if err != nil && !errors.Is(err, ax.ErrNotFound) {
 			return err
@@ -148,9 +148,5 @@ func (l StoreLinker) Unlink(ctx context.Context, ext ExternalIdentity) error {
 	if !ext.Valid() {
 		return ax.ErrDenied
 	}
-	err := l.Store.Delete(ctx, linkKey(ext))
-	if errors.Is(err, ax.ErrNotFound) {
-		return nil
-	}
-	return err
+	return l.Store.Update(ctx, func(tx ax.Tx) error { return tx.Delete(ctx, linkKey(ext)) })
 }

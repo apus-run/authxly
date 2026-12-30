@@ -16,17 +16,19 @@ func TestMultiIssuerRouterIsolation(t *testing.T) {
 	storeA := TenantStore(shared, issuerA, "a")
 	storeB := TenantStore(shared, issuerB, "b")
 
-	if err := storeA.Set(t.Context(), "k", []byte("val-a")); err != nil {
-		t.Fatal(err)
+	put := func(s ax.Store, value string) {
+		t.Helper()
+		if err := s.Update(t.Context(), func(tx ax.Tx) error { return tx.Set(t.Context(), "k", []byte(value)) }); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := storeB.Set(t.Context(), "k", []byte("val-b")); err != nil {
-		t.Fatal(err)
-	}
-	gotA, err := storeA.Get(t.Context(), "k")
+	put(storeA, "val-a")
+	put(storeB, "val-b")
+	gotA, err := ax.Get(t.Context(), storeA, "k")
 	if err != nil || string(gotA) != "val-a" {
 		t.Fatalf("storeA = %q, %v; want val-a", gotA, err)
 	}
-	gotB, err := storeB.Get(t.Context(), "k")
+	gotB, err := ax.Get(t.Context(), storeB, "k")
 	if err != nil || string(gotB) != "val-b" {
 		t.Fatalf("storeB = %q, %v; want val-b", gotB, err)
 	}

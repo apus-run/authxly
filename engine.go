@@ -63,22 +63,22 @@ type binding struct {
 	External, Standalone, Refresh bool
 }
 
-func (l Ledger) bindingCurrent(c context.Context, get getter, b binding) (bool, error) {
-	if ok, err := l.registered(c, get, b); err != nil || !ok || b.Standalone {
+func (l Ledger) bindingCurrent(c context.Context, r Reader, b binding) (bool, error) {
+	if ok, err := l.registered(c, r, b); err != nil || !ok || b.Standalone {
 		return ok, err
 	}
 	if b.Subject == "" || b.ClientID == "" || b.GrantType == "" || b.Audience == "" || len(b.Scopes) == 0 {
 		return false, nil
 	}
 	var sub subjectState
-	if _, err := load(c, get, "subject/"+string(b.Subject), &sub); err != nil || sub.Disabled || sub.Revision != b.SubjectRevision {
+	if _, err := load(c, r, "subject/"+string(b.Subject), &sub); err != nil || sub.Disabled || sub.Revision != b.SubjectRevision {
 		return false, err
 	}
 	return true, nil
 }
 
-func load(c context.Context, get func(context.Context, string) ([]byte, error), k string, out any) (bool, error) {
-	v, e := get(c, k)
+func load(c context.Context, r Reader, k string, out any) (bool, error) {
+	v, e := r.Get(c, k)
 	if errors.Is(e, ErrNotFound) {
 		return false, nil
 	}
@@ -113,7 +113,7 @@ func create(c context.Context, t Tx, k string, v any) error {
 func enqueue(c context.Context, t Tx, kind, key string, at time.Time) error {
 	prefix := "expiry/" + kind + "/"
 	var n uint64
-	if _, e := load(c, t.Get, prefix+"tail", &n); e != nil {
+	if _, e := load(c, t, prefix+"tail", &n); e != nil {
 		return e
 	}
 	if e := put(c, t, prefix+strconv.FormatUint(n, 10), due{key, at}); e != nil {
@@ -122,15 +122,15 @@ func enqueue(c context.Context, t Tx, kind, key string, at time.Time) error {
 	return put(c, t, prefix+"tail", n+1)
 }
 
-func blocked(c context.Context, get func(context.Context, string) ([]byte, error), ref string) (bool, error) {
-	_, e := get(c, "f/"+ref)
+func blocked(c context.Context, r Reader, ref string) (bool, error) {
+	_, e := r.Get(c, "f/"+ref)
 	if e == nil {
 		return true, nil
 	}
 	if !errors.Is(e, ErrNotFound) {
 		return true, e
 	}
-	return archived(c, get, "f", ref, nil)
+	return archived(c, r, "f", ref, nil)
 }
 
 func validGrantInput(id, ref string, a Access, redirect string) bool {
@@ -141,7 +141,7 @@ func (l Ledger) Begin(c context.Context, id, ref, proof, q string, at time.Time)
 	if id == "" || ref == "" || l.Registry != nil {
 		return ErrDenied
 	}
-	return Update(c, l.Store, func(t Tx) error {
+	return l.Store.Update(c, func(t Tx) error {
 		return l.startConsent(c, t, id, pending{Binding: binding{Standalone: true, Grant: Grant{SessionRef: SessionRef(ref), Issuer: l.Issuer}}, Ref: ref, Proof: proof, Query: q, At: at})
 	})
 }
@@ -156,7 +156,7 @@ func (l Ledger) BeginAccess(c context.Context, id, ref, proof, q string, at time
 	if err != nil {
 		return err
 	}
-	return Update(c, l.Store, func(t Tx) error {
+	return l.Store.Update(c, func(t Tx) error {
 		p := pending{Ref: ref, Proof: proof, Query: q, At: at}
 		return l.beginAccess(c, t, id, p, a, redirect, cl)
 	})
@@ -184,14 +184,14 @@ func (l Ledger) startConsent(c context.Context, t Tx, id string, p pending) erro
 	return l.emit(c, t, EventInteractionStarted, id, p.At)
 }
 
-func (l Ledger) pendingCurrent(c context.Context, get getter, p pending, ref string, now time.Time) (bool, error) {
+func (l Ledger) pendingCurrent(c context.Context, r Reader, p pending, ref string, now time.Time) (bool, error) {
 	if p.Ref != ref || !now.Before(p.At.Add(interactionTTL)) {
 		return false, nil
 	}
-	if valid, err := l.bindingCurrent(c, get, p.Binding); err != nil || !valid {
+	if valid, err := l.bindingCurrent(c, r, p.Binding); err != nil || !valid {
 		return false, err
 	}
-	ended, err := blocked(c, get, p.Ref)
+	ended, err := blocked(c, r, p.Ref)
 	return !ended && err == nil, err
 }
 
@@ -199,13 +199,13 @@ func (l Ledger) Pending(c context.Context, id, ref, proof string) (string, time.
 	var q string
 	var auth Grant
 	var at time.Time
-	e := view(c, l.Store, func(get func(context.Context, string) ([]byte, error)) error {
+	e := l.Store.View(c, func(r Reader) error {
 		var p pending
-		ok, e := load(c, get, "p/"+id, &p)
+		ok, e := load(c, r, "p/"+id, &p)
 		if e != nil || !ok || p.Proof != proof {
 			return e
 		}
-		if valid, e := l.pendingCurrent(c, get, p, ref, l.now()); e != nil || !valid {
+		if valid, e := l.pendingCurrent(c, r, p, ref, l.now()); e != nil || !valid {
 			return e
 		}
 		q, at = p.Query, p.At
@@ -228,7 +228,11 @@ func (l Ledger) pendingClientCurrent(c context.Context, id string) (bool, error)
 		return true, nil
 	}
 	var p pending
-	if ok, err := load(c, l.Store.Get, "p/"+id, &p); err != nil || !ok {
+	err := l.Store.View(c, func(r Reader) error {
+		_, err := load(c, r, "p/"+id, &p)
+		return err
+	})
+	if err != nil || p.Binding.ClientID == "" {
 		return false, err
 	}
 	return l.externalGrantCurrent(c, p.Binding.Grant)
@@ -242,14 +246,15 @@ func (l Ledger) Approve(c context.Context, k, ref string, body []byte, id string
 		return false, err
 	}
 	approved := false
-	e := Update(c, l.Store, func(t Tx) error {
+	e := l.Store.Update(c, func(t Tx) error {
+		approved = false
 		now := l.now()
 		var p pending
-		ok, e := load(c, t.Get, "p/"+id, &p)
+		ok, e := load(c, t, "p/"+id, &p)
 		if e != nil || !ok {
 			return e
 		}
-		if valid, e := l.pendingCurrent(c, t.Get, p, ref, now); e != nil || !valid {
+		if valid, e := l.pendingCurrent(c, t, p, ref, now); e != nil || !valid {
 			return e
 		}
 		if e = t.Delete(c, "p/"+id); e != nil {
@@ -302,9 +307,9 @@ func (l Ledger) Deny(c context.Context, id, ref, proof, redirect, state string) 
 	q.Set("error", "access_denied")
 	q.Set("state", state)
 	u.RawQuery = q.Encode()
-	e = Update(c, l.Store, func(t Tx) error {
+	e = l.Store.Update(c, func(t Tx) error {
 		var p pending
-		ok, e := load(c, t.Get, "p/"+id, &p)
+		ok, e := load(c, t, "p/"+id, &p)
 		if e != nil {
 			return e
 		}
@@ -312,7 +317,7 @@ func (l Ledger) Deny(c context.Context, id, ref, proof, redirect, state string) 
 		if !ok || p.Proof != proof || !p.Binding.Standalone && redirect != p.Binding.RedirectURI {
 			return ErrDenied
 		}
-		valid, err := l.pendingCurrent(c, t.Get, p, ref, now)
+		valid, err := l.pendingCurrent(c, t, p, ref, now)
 		if err != nil {
 			return err
 		}
@@ -343,13 +348,13 @@ func (l Ledger) Code(c context.Context, k string) (string, []byte, error) {
 func (l Ledger) CodeGrant(c context.Context, k string) (Grant, []byte, error) {
 	var auth Grant
 	var payload []byte
-	e := view(c, l.Store, func(get func(context.Context, string) ([]byte, error)) error {
+	e := l.Store.View(c, func(r Reader) error {
 		var g grant
-		ok, e := load(c, get, "g/"+k, &g)
+		ok, e := load(c, r, "g/"+k, &g)
 		if !ok || g.Revoked || !l.now().Before(g.Expires) {
 			return e
 		}
-		if valid, e := l.bindingCurrent(c, get, g.Binding); !valid {
+		if valid, e := l.bindingCurrent(c, r, g.Binding); !valid {
 			return e
 		}
 		auth, payload = g.Binding.Grant, g.Payload
@@ -369,14 +374,14 @@ func (l Ledger) CodeGrant(c context.Context, k string) (Grant, []byte, error) {
 // Both exchange paths must apply the same reuse and revocation rules.
 func (l Ledger) consumeCode(c context.Context, t Tx, key, ref string, now time.Time) (grant, bool, error) {
 	var g grant
-	ok, err := load(c, t.Get, "g/"+key, &g)
+	ok, err := load(c, t, "g/"+key, &g)
 	if err != nil || !ok || g.Ref != ref || g.Revoked || !now.Before(g.Expires) || g.Binding.Issuer != l.Issuer || !g.Binding.Standalone && g.Binding.GrantType != GrantTypeAuthorizationCode {
 		return grant{}, false, err
 	}
-	if valid, err := l.bindingCurrent(c, t.Get, g.Binding); err != nil || !valid {
+	if valid, err := l.bindingCurrent(c, t, g.Binding); err != nil || !valid {
 		return grant{}, false, err
 	}
-	if b, err := blocked(c, t.Get, ref); err != nil || b {
+	if b, err := blocked(c, t, ref); err != nil || b {
 		return grant{}, false, err
 	}
 	if g.Used {
@@ -404,7 +409,8 @@ func (l Ledger) Publish(c context.Context, k, ref, hash string) (bool, error) {
 		}
 	}
 	issued := false
-	e := Update(c, l.Store, func(t Tx) error {
+	e := l.Store.Update(c, func(t Tx) error {
+		issued = false
 		now := l.now()
 		g, ok, e := l.consumeCode(c, t, k, ref, now)
 		if !ok {
@@ -445,32 +451,32 @@ func (l Ledger) InspectAccessToken(c context.Context, k string) (AccessToken, er
 func (l Ledger) inspectAccess(c context.Context, k string) (AccessToken, []byte, error) {
 	var out AccessToken
 	var protocol []byte
-	err := view(c, l.Store, func(get func(context.Context, string) ([]byte, error)) error {
+	err := l.Store.View(c, func(r Reader) error {
 		now := l.now()
 		var a token
-		if ok, e := load(c, get, "t/"+k, &a); e != nil || !ok || !now.Before(a.Expires) {
+		if ok, e := load(c, r, "t/"+k, &a); e != nil || !ok || !now.Before(a.Expires) {
 			return e
 		}
 		var b binding
 		if a.Family != "" {
 			var rf refreshFamily
-			if ok, e := load(c, get, "rf/"+a.Family, &rf); e != nil || !ok || rf.Code != a.Code {
+			if ok, e := load(c, r, "rf/"+a.Family, &rf); e != nil || !ok || rf.Code != a.Code {
 				return e
 			}
-			if valid, e := l.familyActive(c, get, rf, now); !valid {
+			if valid, e := l.familyActive(c, r, rf, now); !valid {
 				return e
 			}
 			b = rf.Binding
 			out.OfflineSurvivesLogout = rf.Offline && rf.OfflineSurvivesLogout
 		} else {
 			var g grant
-			if ok, e := load(c, get, "g/"+a.Code, &g); e != nil || !ok || !g.Used || g.Revoked {
+			if ok, e := load(c, r, "g/"+a.Code, &g); e != nil || !ok || !g.Used || g.Revoked {
 				return e
 			}
-			if valid, e := l.bindingCurrent(c, get, g.Binding); !valid {
+			if valid, e := l.bindingCurrent(c, r, g.Binding); !valid {
 				return e
 			}
-			if ended, e := blocked(c, get, g.Ref); ended {
+			if ended, e := blocked(c, r, g.Ref); ended {
 				return e
 			}
 			b = g.Binding
@@ -500,22 +506,22 @@ func (l Ledger) RevokeToken(c context.Context, k string, owns func(Grant) bool) 
 	if owns == nil {
 		return ErrDenied
 	}
-	return Update(c, l.Store, func(t Tx) error {
+	return l.Store.Update(c, func(t Tx) error {
 		now := l.now()
 		var a token
-		ok, e := load(c, t.Get, "t/"+k, &a)
+		ok, e := load(c, t, "t/"+k, &a)
 		if !ok || !now.Before(a.Expires) {
 			return e
 		}
 		if a.Family != "" {
 			var rf refreshFamily
-			ok, e = load(c, t.Get, "rf/"+a.Family, &rf)
+			ok, e = load(c, t, "rf/"+a.Family, &rf)
 			if !ok || rf.Code != a.Code || rf.Revoked || rf.Binding.Issuer != l.Issuer || !owns(rf.Binding.Grant) {
 				return e
 			}
 		} else {
 			var g grant
-			ok, e = load(c, t.Get, "g/"+a.Code, &g)
+			ok, e = load(c, t, "g/"+a.Code, &g)
 			if !ok || !g.Used || g.Revoked || g.Binding.Issuer != l.Issuer || !owns(g.Binding.Grant) {
 				return e
 			}
@@ -543,11 +549,11 @@ func revokeGrant(c context.Context, t Tx, ref string, g *grant) error {
 		}
 	}
 	var family string
-	if ok, err := load(c, t.Get, "gf/"+ref, &family); err != nil || !ok {
+	if ok, err := load(c, t, "gf/"+ref, &family); err != nil || !ok {
 		return err
 	}
 	var rf refreshFamily
-	if ok, err := load(c, t.Get, "rf/"+family, &rf); err != nil || !ok || rf.Revoked {
+	if ok, err := load(c, t, "rf/"+family, &rf); err != nil || !ok || rf.Revoked {
 		return err
 	}
 	if rf.Code != ref {
@@ -557,10 +563,10 @@ func revokeGrant(c context.Context, t Tx, ref string, g *grant) error {
 	return put(c, t, "rf/"+family, rf)
 }
 
-func grantRevocation(c context.Context, get getter, ref string) (bool, error) {
+func grantRevocation(c context.Context, r Reader, ref string) (bool, error) {
 	for _, suffix := range []string{"/grant-revoked", "/reuse"} {
 		var revoked bool
-		if _, err := load(c, get, "e/"+ref+suffix, &revoked); err != nil || revoked {
+		if _, err := load(c, r, "e/"+ref+suffix, &revoked); err != nil || revoked {
 			return revoked, err
 		}
 	}
@@ -571,9 +577,9 @@ func (l Ledger) RevokeGrant(c context.Context, ref string) error {
 	if ref == "" {
 		return ErrDenied
 	}
-	return Update(c, l.Store, func(t Tx) error {
+	return l.Store.Update(c, func(t Tx) error {
 		var g grant
-		ok, e := load(c, t.Get, "g/"+ref, &g)
+		ok, e := load(c, t, "g/"+ref, &g)
 		if e != nil || g.Revoked {
 			return e
 		}
@@ -582,10 +588,10 @@ func (l Ledger) RevokeGrant(c context.Context, ref string) error {
 		} else {
 			// Older families have only issuance and revocation receipts.
 			var issued bool
-			if _, err := load(c, t.Get, "e/"+ref+"/issued", &issued); err != nil || !issued {
+			if _, err := load(c, t, "e/"+ref+"/issued", &issued); err != nil || !issued {
 				return err
 			}
-			if revoked, err := grantRevocation(c, t.Get, ref); err != nil || revoked {
+			if revoked, err := grantRevocation(c, t, ref); err != nil || revoked {
 				return err
 			}
 			e = revokeGrant(c, t, ref, nil)
@@ -604,8 +610,8 @@ func (l Ledger) RevokeSession(c context.Context, ref string) error {
 	if ref == "" {
 		return ErrDenied
 	}
-	return Update(c, l.Store, func(t Tx) error {
-		if b, e := blocked(c, t.Get, ref); b || e != nil {
+	return l.Store.Update(c, func(t Tx) error {
+		if b, e := blocked(c, t, ref); b || e != nil {
 			return e
 		}
 		if e := put(c, t, "f/"+ref, true); e != nil {
@@ -629,8 +635,16 @@ func (l Ledger) LookupClient(c context.Context, id string) (ClientView, bool, er
 		return ClientView{}, false, nil
 	}
 	var v ClientView
-	ok, e := load(c, l.Store.Get, "client/"+id, &v)
-	return v, ok, e
+	var found bool
+	err := l.Store.View(c, func(r Reader) error {
+		var err error
+		v, found, err = clientAt(c, r, id, Client{})
+		return err
+	})
+	if err != nil {
+		return Client{}, false, err
+	}
+	return v, found, nil
 }
 
 // SaveClient creates with an empty revision or replaces the exact revision read.
@@ -641,17 +655,18 @@ func (l Ledger) SaveClient(c context.Context, v ClientView) (ClientView, error) 
 	if !v.valid() {
 		return Client{}, ErrDenied
 	}
+	expected := v.Revision
 	v = v.clone()
-	e := Update(c, l.Store, func(t Tx) error {
+	v.Revision = rand.Text()
+	e := l.Store.Update(c, func(t Tx) error {
 		var old ClientView
-		found, e := load(c, t.Get, "client/"+v.ID, &old)
+		found, e := load(c, t, "client/"+v.ID, &old)
 		if e != nil {
 			return e
 		}
-		if found != (v.Revision != "") || old.Revision != v.Revision {
+		if found != (expected != "") || old.Revision != expected {
 			return ErrConflict
 		}
-		v.Revision = rand.Text()
 		if e := put(c, t, "client/"+v.ID, v); e != nil {
 			return e
 		}
@@ -676,9 +691,9 @@ func (l Ledger) subject(c context.Context, sub string, enabled *bool) error {
 	if sub == "" {
 		return ErrDenied
 	}
-	return Update(c, l.Store, func(t Tx) error {
+	return l.Store.Update(c, func(t Tx) error {
 		var s subjectState
-		if _, e := load(c, t.Get, "subject/"+sub, &s); e != nil {
+		if _, e := load(c, t, "subject/"+sub, &s); e != nil {
 			return e
 		}
 		if enabled != nil {
@@ -702,15 +717,16 @@ func (l Ledger) Cleanup(c context.Context, limit int) (int, error) {
 		prefix := "expiry/" + kind + "/"
 		for i := 0; i < limit; i++ {
 			advanced, removed := false, false
-			e := Update(c, l.Store, func(t Tx) error {
+			e := l.Store.Update(c, func(t Tx) error {
+				advanced, removed = false, false
 				now := l.now()
 				var n uint64
-				if _, e := load(c, t.Get, prefix+"head", &n); e != nil {
+				if _, e := load(c, t, prefix+"head", &n); e != nil {
 					return e
 				}
 				k := prefix + strconv.FormatUint(n, 10)
 				var d due
-				ok, e := load(c, t.Get, k, &d)
+				ok, e := load(c, t, k, &d)
 				if e != nil || !ok || now.Before(d.At) {
 					return e
 				}

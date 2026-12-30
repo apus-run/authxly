@@ -197,19 +197,19 @@ func (l Ledger) LookupDeviceByUserCode(c context.Context, userCode string) (Devi
 	var bindingSnapshot Grant
 	var out DeviceState
 	var found bool
-	err := view(c, l.Store, func(get func(context.Context, string) ([]byte, error)) error {
+	err := l.Store.View(c, func(r Reader) error {
 		now := l.now()
 		var idx deviceUserIndex
-		ok, e := load(c, get, "du/"+norm, &idx)
+		ok, e := load(c, r, "du/"+norm, &idx)
 		if e != nil || !ok || !now.Before(idx.Expires) {
 			return e
 		}
 		var rec deviceRecord
-		ok, e = load(c, get, "dc/"+idx.DeviceHash, &rec)
+		ok, e = load(c, r, "dc/"+idx.DeviceHash, &rec)
 		if e != nil || !ok || rec.Status != DevicePending || !now.Before(rec.Expires) {
 			return e
 		}
-		if ok, err := l.registered(c, get, rec.Binding); !ok {
+		if ok, err := l.registered(c, r, rec.Binding); !ok {
 			return err
 		}
 		bindingSnapshot = rec.Binding.Grant
@@ -247,32 +247,33 @@ func (l Ledger) ApproveDevice(c context.Context, userCode, subject, sessionRef s
 		}
 	}
 	approved := false
-	err := Update(c, l.Store, func(t Tx) error {
+	err := l.Store.Update(c, func(t Tx) error {
+		approved = false
 		now := l.now()
 		var idx deviceUserIndex
-		ok, e := load(c, t.Get, "du/"+norm, &idx)
+		ok, e := load(c, t, "du/"+norm, &idx)
 		if e != nil || !ok || !now.Before(idx.Expires) {
 			return e
 		}
 		var rec deviceRecord
-		ok, e = load(c, t.Get, "dc/"+idx.DeviceHash, &rec)
+		ok, e = load(c, t, "dc/"+idx.DeviceHash, &rec)
 		if e != nil || !ok || rec.Status != DevicePending || !now.Before(rec.Expires) {
 			return e
 		}
 		var sub subjectState
-		if _, e = load(c, t.Get, "subject/"+subject, &sub); e != nil {
+		if _, e = load(c, t, "subject/"+subject, &sub); e != nil {
 			return e
 		}
 		if sub.Disabled {
 			return ErrDenied
 		}
-		if b, e := blocked(c, t.Get, sessionRef); e != nil || b {
+		if b, e := blocked(c, t, sessionRef); e != nil || b {
 			if e != nil {
 				return e
 			}
 			return ErrDenied
 		}
-		if ok, err := l.registered(c, t.Get, rec.Binding); err != nil {
+		if ok, err := l.registered(c, t, rec.Binding); err != nil {
 			return err
 		} else if !ok {
 			return ErrDenied
@@ -308,15 +309,16 @@ func (l Ledger) DenyDevice(c context.Context, userCode string) (bool, error) {
 		return false, ErrDenied
 	}
 	denied := false
-	err := Update(c, l.Store, func(t Tx) error {
+	err := l.Store.Update(c, func(t Tx) error {
+		denied = false
 		now := l.now()
 		var idx deviceUserIndex
-		ok, e := load(c, t.Get, "du/"+norm, &idx)
+		ok, e := load(c, t, "du/"+norm, &idx)
 		if e != nil || !ok || !now.Before(idx.Expires) {
 			return e
 		}
 		var rec deviceRecord
-		ok, e = load(c, t.Get, "dc/"+idx.DeviceHash, &rec)
+		ok, e = load(c, t, "dc/"+idx.DeviceHash, &rec)
 		if e != nil || !ok || rec.Status != DevicePending || !now.Before(rec.Expires) {
 			return e
 		}
@@ -354,8 +356,8 @@ func (l Ledger) PollDeviceChecked(c context.Context, deviceHash, clientID, acces
 	return l.pollDevice(c, deviceHash, clientID, accessHash, accessTTL, check)
 }
 
-func readDevice(c context.Context, get func(context.Context, string) ([]byte, error), key, clientID string) (deviceRecord, []byte, error) {
-	data, err := get(c, key)
+func readDevice(c context.Context, r Reader, key, clientID string) (deviceRecord, []byte, error) {
+	data, err := r.Get(c, key)
 	if errors.Is(err, ErrNotFound) {
 		return deviceRecord{}, nil, nil
 	}
@@ -376,15 +378,26 @@ func (l Ledger) pollDevice(c context.Context, deviceHash, clientID, accessHash s
 	key := "dc/" + deviceHash
 	var checked []byte
 	if check != nil || l.external() {
-		rec, data, err := readDevice(c, l.Store.Get, key, clientID)
+		var rec deviceRecord
+		var data []byte
+		var valid bool
+		err := l.Store.View(c, func(r Reader) error {
+			var err error
+			rec, data, err = readDevice(c, r, key, clientID)
+			if err != nil || data == nil {
+				return err
+			}
+			valid, err = l.registered(c, r, rec.Binding)
+			return err
+		})
 		if err != nil {
 			return DevicePollResult{}, err
 		}
 		if data == nil || !l.now().Before(rec.Expires) {
 			return DevicePollResult{Status: DeviceExpired}, nil
 		}
-		if ok, err := l.registered(c, l.Store.Get, rec.Binding); !ok {
-			return DevicePollResult{Status: DeviceAccessDenied}, err
+		if !valid {
+			return DevicePollResult{Status: DeviceAccessDenied}, nil
 		}
 		if ok, err := l.externalGrantCurrent(c, rec.Binding.Grant); !ok {
 			return DevicePollResult{Status: DeviceAccessDenied}, err
@@ -397,9 +410,10 @@ func (l Ledger) pollDevice(c context.Context, deviceHash, clientID, accessHash s
 		checked = data
 	}
 	var out DevicePollResult
-	err := Update(c, l.Store, func(t Tx) error {
+	err := l.Store.Update(c, func(t Tx) error {
 		now := l.now()
-		rec, data, e := readDevice(c, t.Get, key, clientID)
+		out = DevicePollResult{}
+		rec, data, e := readDevice(c, t, key, clientID)
 		if e != nil {
 			return e
 		}
@@ -451,7 +465,7 @@ func (l Ledger) pollDevice(c context.Context, deviceHash, clientID, accessHash s
 			if e = t.Delete(c, key); e != nil {
 				return e
 			}
-			valid, e := l.bindingCurrent(c, t.Get, rec.Binding)
+			valid, e := l.bindingCurrent(c, t, rec.Binding)
 			if e != nil {
 				return e
 			}
@@ -459,7 +473,7 @@ func (l Ledger) pollDevice(c context.Context, deviceHash, clientID, accessHash s
 				out = DevicePollResult{Status: DeviceAccessDenied}
 				return nil
 			}
-			b, e := blocked(c, t.Get, string(rec.Binding.SessionRef))
+			b, e := blocked(c, t, string(rec.Binding.SessionRef))
 			if e != nil {
 				return e
 			}

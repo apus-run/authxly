@@ -2,6 +2,8 @@
 
 [正式版本表](#53-正式版本安装验收)是 `scripts/check_consumer.py --released` 的版本来源。根模块和每个公开子模块独立打标签。本文区分代码支持、自动化测试实际覆盖的场景和部署方仍需验证的条件。
 
+> **`v0.2.0` 尚未发布。** 功能范围为[第一阶段](#12-第一阶段工作区验收)和[第二阶段](#13-第二阶段存储验收)。第三、四阶段暂缓。统一交互与部分授权、命名端点中间件、管理服务和 Worker 不列入本次验收。
+
 ## 1. 核心验收矩阵
 
 下表记录当前源码的测试覆盖，已发布版本见 [§5.3](#53-正式版本安装验收)。双引擎指 Fosite 和接入 Authxly Ledger 的 ZITADEL OP。测试使用本地 TLS 服务或直接调用 HTTP 处理器模拟请求。
@@ -31,13 +33,13 @@
 | A21 | 签名密钥轮换 | [TestRotatingKeySetZeroRestartLifecycle](../keys_test.go) 检查分阶段切换。[TestZitadelOverlap](../internal/providercheck/rotation_test.go) 检查新旧验证公钥共存 |
 | A22 | 发现文档与端点一致 | [TestFositeDefaultGrants](../internal/providercheck/p1_m2_test.go)、[TestServiceOnly](../contrib/fosite/service_test.go) 及 [TestP2RFCExtensionsFositeEndToEnd](../internal/providercheck/rfc_extensions_test.go) 检查默认授权、机器模式与扩展声明 |
 | A23 | 事件和错误脱敏 | [TestOutboxDeliveryAndRedaction](../recovery_test.go) 检查事件内容，[错误响应测试](../internal/providercheck/hardening_review_test.go) 检查依赖错误未透传。宿主日志另行审查 |
-| A24 | 消费失败与重启恢复 | [TestOutboxRestart](../storage/db/outbox_test.go) 用 SQLite 文件跨进程验证消费回调报错和写入后未确认即退出。前者可立即重试，后者在租约到期时恢复。重投保留原事件 ID 和队列顺序，`UpdateOnce` 保证同库业务写入只执行一次，后续事件可正常出队 |
+| A24 | 消费失败与重启恢复 | [TestOutboxRestart](../storage/db/outbox_test.go) 用 SQLite 文件跨进程验证消费回调报错和写入后未确认即退出。前者可立即重试，后者在租约到期时恢复。重投保留原事件 ID 和队列顺序，`UpdateOnce` 保证同库业务写入只提交一次，后续事件可正常出队 |
 | A25 | 浏览器绑定、CSRF、Origin | [TestLogoutServiceEndToEnd](../internal/ssohttp/ssohttp_test.go) 检查缺少 Origin、错误 CSRF 和缺少 Cookie。[TestSSOM14](../internal/providercheck/sso_test.go) 检查跨浏览器批准失败 |
 | A26 | 精确过期边界 | [TestClockBoundariesAndOrphanConfirmedCleanup](../recovery_test.go) 检查交互、授权码、令牌和登录到期时失效，[TestClientSecretHashAndOverlapRotation](../client_test.go) 检查凭据到期边界 |
 
 ### 1.1 刷新、设备授权、令牌交换与 DPoP 回归
 
-[§5.3 的维护版](#53-正式版本安装验收)已包含这些 P0 修复，存量凭据处理见 [SPEC §10](SPEC.md#10-事件与恢复)。下表按工作区源码复验。第一阶段改版尚未发布，切换要求见 [SPEC §6.2](SPEC.md#62-第一阶段迁移边界)。
+[§5.3 的维护版](#53-正式版本安装验收)已包含这些 P0 修复，存量凭据处理见 [SPEC §10](SPEC.md#10-事件与恢复)。下表按工作区源码复验。开发分支的改版尚未发布，切换要求见 [SPEC §6.2](SPEC.md#62-第一阶段迁移边界)。
 
 | 场景 | 验收证据 |
 |---|---|
@@ -60,7 +62,20 @@
 | 外部目录完整流程 | [TestP1M2FositeEndToEnd](../internal/providercheck/p1_m2_test.go) 只在外部目录登记，检查换码、公共客户端不附赠刷新令牌、撤销、退出回跳、目录故障或缺少版本后的重试、仅向新地址投递及无目标时的跳过统计。[TestConsentReadFailure](../contrib/fosite/provider_test.go) 检查历史同意读取失败后不覆盖原记录 |
 | 退出地址复查 | [TestRegistryLogoutRecheck](../internal/providercheck/registry_test.go) 在两个引擎覆盖静态地址、提交前撤下地址、停用及目录故障。协议库中残留相同地址也不回退 |
 
-本阶段只验收授权模型和目录，不涉及事务重试接口、统一交互、替换路由或 Worker。工作区联调不能证明未发布模块可以通过正式版本独立安装。
+### 1.3 第二阶段存储验收
+
+[storetest.Run(t, store)](../storetest/suite.go) 仅依赖公开接口，在临时命名空间写入测试数据。第三方应提供可丢弃的存储实例。内存、加密与命名空间组合、SQLite、miniredis 和临时 PostgreSQL 均运行同一套测试。
+
+| 行为 | 回归证据 |
+|---|---|
+| 存储契约 | [内存与包装](../storage/memory/memory_test.go)、[SQL](../storage/db/db_test.go)、[Redis](../storage/rdb/rdb_test.go) 和 [TestPostgresStore](../contrib/fosite/pg_test.go) 检查快照、切片隔离、写后读、删除、回滚、取消、panic 后释放锁、回调报错不重放、命名空间、缺失键并发创建和单次消费 |
+| 回滚与重试 | 测试用 `storetest.RetryOnce` 仅在确认完整回滚后再次尝试。[TestRetryOnceRequiresCleanRollback](../retry_test.go) 检查清理失败后不重试。[TestRetryDiscardsCandidate](../retry_test.go) 验证撤销、过期、清理计数、其他消费者领取及客户端版本变化。[TestDPoPProofVerificationAndReplayProtection](../dpop_test.go) 复核重试时证明期限。[上游登录测试](../contrib/oidcclient/client_test.go) 验证重试时重新检查登录状态有效期 |
+| 对外交付 | [TestCompare](../internal/providercheck/compare_test.go) 的 `retry` 在两个引擎完成换码与 UserInfo，断言授权通知一次、事件序列无重复。`lost-ack` 和 ZITADEL 的 `lost-ack-cleanup` 检查回执丢失后返回 503、无凭据、原授权码不能再用且换码事件仅一次。退出与消费回执见 [TestUnknownLogoutResult](../retry_test.go) 和 A24 |
+| 租约 | [TestLeaseLost](../storage/rdb/rdb_test.go) 检查失去租约时不提交且返回冲突。[TestViewLeaseAndCancellation](../storage/rdb/rdb_test.go) 检查争用取消、快照失效及新持有者的锁仍存在。[TestLostCommitReply](../storage/rdb/rdb_test.go) 在 miniredis 写入后丢弃连接回执，确认返回提交结果未知，数据仍存在 |
+
+[TestReadDiscardsInvalidSnapshot](../retry_test.go) 验证失效的快照不会交付已读数据或把冲突误报为记录不存在。账本及双引擎通过测试包装模拟重试和回执丢失。内置适配器保留串行写入，未做吞吐承诺。
+
+**本地安装预演**　用临时文件代理打包八个公开模块，只在临时副本中统一 Authxly 依赖版本。两个空 Go 项目分别装配 Fosite 和 ZITADEL，关闭工作区且不使用 `replace`。两者均通过八个模块的版本核对、`go mod verify`、内存存储契约与退出故障测试，Fosite 另通过机器授权示例。仓库内子模块仍依赖维护版，正式候选版的独立安装和完整宿主验收见 §4。
 
 ## 2. 提供方能力矩阵
 
@@ -88,7 +103,7 @@ DPoP 校验成功后仍签发 Bearer。完整的发送方约束不在上述能�
 
 | 模块 | Go | 主要依赖或限制 |
 |---|---|---|
-| [根模块](../go.mod) | 1.25.0 | 仅标准库，包含 `resource`、`providertest`、`storage/memory` |
+| [根模块](../go.mod) | 1.25.0 | 仅标准库，包含 `resource`、`providertest`、`storetest`、`storage/memory` |
 | [storage/db](../storage/db/go.mod) | 1.27 | Gala DB 与 GORM。自动化使用 SQLite 和可选 PostgreSQL |
 | [storage/rdb](../storage/rdb/go.mod) | 1.27 | Gala Redis，测试使用 miniredis |
 | [contrib/authnly](../contrib/authnly/go.mod)、[contrib/authzly](../contrib/authzly/go.mod) | 1.27.5 | 分别对接宿主会话与授权策略 |
@@ -98,6 +113,8 @@ DPoP 校验成功后仍签发 Bearer。完整的发送方约束不在上述能�
 | [examples](../examples/go.mod)、[internal/providercheck](../internal/providercheck/go.mod) | 1.27.5 | 仓库内示例和跨引擎测试，使用本地替换，不单独发布 |
 
 ## 4. 部署与回退检查
+
+`v0.2.0` 正式发布前还需按[迁移方案 §8](../tasks/spec-authxly-api-migration.md#8-验收与发布)对齐候选模块的依赖，在无工作区、无本地替换的独立宿主中验收两个引擎与 `storetest`，核对旧宿主升级和混装结果。切换前须完成[分区交接、回退和恢复演练](../tasks/spec-authxly-api-migration.md#7-数据交接切流与回退)。本地工作区测试和 §5.3 的维护版安装记录不能代替这些检查。
 
 - 在目标环境验证实际数据库、隔离级别、Redis 拓扑和故障切换。仓库测试未覆盖真实 MySQL、Redis 哨兵或集群切换。
 - 上线前检查存储迁移、命名空间、签名密钥与宿主会话引用的可用性。切换引擎或恢复备份时保留撤权状态和验证旧令牌所需的公钥。详见[存储契约](SPEC.md#6-事务与存储)与[事件和恢复](SPEC.md#10-事件与恢复)。
@@ -127,7 +144,7 @@ AUTHXLY_PG=1 ./verify.sh --workspace
 ```sh
 {
   GOWORK=off go doc -all .
-  for pkg in ./resource ./providertest ./storage/memory; do
+  for pkg in ./resource ./providertest ./storetest ./storage/memory; do
     printf '\n=== %s ===\n' "$pkg"
     GOWORK=off go doc -all "$pkg"
   done

@@ -52,6 +52,10 @@ func (c *DPoPConfig) Skew() time.Duration {
 	return defaultDPoPSkew
 }
 
+func (c *DPoPConfig) accepts(issued, now time.Time) bool {
+	return !issued.After(now.Add(c.Skew())) && now.Before(issued.Add(c.ProofMaxAge()))
+}
+
 // DPoPVerifyInput contains the HTTP request context and options required to
 // verify an RFC 9449 DPoP proof JWT.
 type DPoPVerifyInput struct {
@@ -188,16 +192,9 @@ func VerifyDPoPProof(in DPoPVerifyInput) (DPoPProof, error) {
 	if now.IsZero() {
 		now = time.Now()
 	}
-	maxAge := in.MaxAge
-	if maxAge <= 0 {
-		maxAge = defaultDPoPMaxAge
-	}
-	skew := in.ClockSkew
-	if skew <= 0 {
-		skew = defaultDPoPSkew
-	}
+	window := DPoPConfig{MaxAge: in.MaxAge, ClockSkew: in.ClockSkew}
 	iat := time.Unix(claims.IAT, 0)
-	if iat.After(now.Add(skew)) || !now.Before(iat.Add(maxAge)) {
+	if !window.accepts(iat, now) {
 		return DPoPProof{}, ErrDenied
 	}
 
@@ -352,26 +349,25 @@ type dpopReplayRecord struct {
 // ConsumeDPoP verifies an RFC 9449 DPoP proof and atomically records its
 // (jkt, jti) pair in Store to prevent replay within the proof validity window.
 func (l Ledger) ConsumeDPoP(c context.Context, in DPoPVerifyInput) (DPoPProof, error) {
-	if in.Now.IsZero() {
-		in.Now = l.now()
+	now := l.now
+	if fixed := in.Now; !fixed.IsZero() {
+		now = func() time.Time { return fixed }
 	}
+	in.Now = now()
 	proof, err := VerifyDPoPProof(in)
 	if err != nil {
 		return DPoPProof{}, err
 	}
-	maxAge := in.MaxAge
-	if maxAge <= 0 {
-		maxAge = defaultDPoPMaxAge
-	}
-	skew := in.ClockSkew
-	if skew <= 0 {
-		skew = defaultDPoPSkew
-	}
+	window := DPoPConfig{MaxAge: in.MaxAge, ClockSkew: in.ClockSkew}
 	sum := sha256.Sum256([]byte(proof.Thumbprint + "\x00" + proof.JTI))
 	keyHash := hex.EncodeToString(sum[:])
 
-	err = Update(c, l.Store, func(t Tx) error {
-		exp := in.Now.Add(maxAge + skew)
+	err = l.Store.Update(c, func(t Tx) error {
+		at := now()
+		if !window.accepts(proof.IssuedAt, at) {
+			return ErrDenied
+		}
+		exp := at.Add(window.ProofMaxAge() + window.Skew())
 		if e := create(c, t, "dpop/"+keyHash, dpopReplayRecord{Expires: exp}); e != nil {
 			if errors.Is(e, ErrDuplicate) {
 				return ErrDenied

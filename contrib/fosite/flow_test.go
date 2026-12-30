@@ -50,7 +50,7 @@ type probe struct {
 	in input
 }
 
-func (p probe) BeginTx(ctx context.Context) (ax.Tx, error) {
+func (p probe) Update(ctx context.Context, fn func(ax.Tx) error) error {
 	in := p.in
 	if in.Barrier != "" {
 		must(os.WriteFile(fmt.Sprintf("%s/%d", in.Barrier, os.Getpid()), nil, 0600))
@@ -67,25 +67,13 @@ func (p probe) BeginTx(ctx context.Context) (ax.Tx, error) {
 		}
 	}
 
-	tx, e := p.Store.BeginTx(ctx)
-	if e != nil {
-		return nil, e
+	err := p.Store.Update(ctx, fn)
+	if err == nil && in.Fail == "lost" {
+		return fmt.Errorf("response lost: %w", ax.ErrCommitUnknown)
 	}
-	return lostTx{tx, in.Fail == "lost"}, nil
+	return err
 }
 
-type lostTx struct {
-	ax.Tx
-	lost bool
-}
-
-func (t lostTx) Commit() error {
-	e := t.Tx.Commit()
-	if e == nil && t.lost {
-		return fmt.Errorf("response lost")
-	}
-	return e
-}
 func exchange(in input) result {
 	db := dbopen()
 	defer db.Close()

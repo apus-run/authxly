@@ -345,7 +345,9 @@ func (c *Client) StartLogin(w http.ResponseWriter, r *http.Request, opts StartOp
 	if err != nil {
 		return err
 	}
-	if err := c.store.Set(r.Context(), stateKey(state), raw); err != nil {
+	if err := c.store.Update(r.Context(), func(tx ax.Tx) error {
+		return tx.Set(r.Context(), stateKey(state), raw)
+	}); err != nil {
 		return err
 	}
 
@@ -523,7 +525,9 @@ func (c *Client) CallbackHandler(
 				return
 			}
 			status := http.StatusBadRequest
-			if errors.Is(err, ErrInvalidState) {
+			if errors.Is(err, ax.ErrCommitUnknown) || errors.Is(err, ax.ErrConflict) {
+				status = http.StatusServiceUnavailable
+			} else if errors.Is(err, ErrInvalidState) {
 				status = http.StatusForbidden
 			}
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -537,9 +541,9 @@ func (c *Client) CallbackHandler(
 
 func (c *Client) consumeState(ctx context.Context, state, browserHash string) (stateRecord, error) {
 	key := stateKey(state)
-	nowUnix := c.now().UTC().Unix()
 	var rec stateRecord
-	err := ax.Update(ctx, c.store, func(tx ax.Tx) error {
+	err := c.store.Update(ctx, func(tx ax.Tx) error {
+		rec = stateRecord{}
 		raw, err := tx.Get(ctx, key)
 		if errors.Is(err, ax.ErrNotFound) {
 			return ErrInvalidState
@@ -557,12 +561,15 @@ func (c *Client) consumeState(ctx context.Context, state, browserHash string) (s
 			return ErrInvalidState
 		}
 		// SPEC A26: now == expires_at is immediately expired.
-		if nowUnix >= rec.ExpiresAt {
+		if c.now().Unix() >= rec.ExpiresAt {
 			return ErrInvalidState
 		}
 		return nil
 	})
-	return rec, err
+	if err != nil {
+		return stateRecord{}, err
+	}
+	return rec, nil
 }
 
 func (c *Client) checkAuthTime(rec stateRecord, authTime time.Time) error {

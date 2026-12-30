@@ -63,27 +63,27 @@ type refreshToken struct {
 	Expires time.Time
 }
 
-func (l Ledger) familyActive(c context.Context, get getter, rf refreshFamily, now time.Time) (bool, error) {
+func (l Ledger) familyActive(c context.Context, r Reader, rf refreshFamily, now time.Time) (bool, error) {
 	if rf.Revoked || !rf.Binding.Refresh || !now.Before(rf.Expires) {
 		return false, nil
 	}
-	if valid, err := l.bindingCurrent(c, get, rf.Binding); err != nil || !valid {
+	if valid, err := l.bindingCurrent(c, r, rf.Binding); err != nil || !valid {
 		return false, err
 	}
 	// Pre-upgrade grants had no family link. Their durable receipts still
 	// apply after the short-lived grant has been collected.
 	var g grant
-	if ok, err := load(c, get, "g/"+rf.Code, &g); err != nil || g.Revoked {
+	if ok, err := load(c, r, "g/"+rf.Code, &g); err != nil || g.Revoked {
 		return false, err
 	} else if !ok {
-		if revoked, err := grantRevocation(c, get, rf.Code); err != nil || revoked {
+		if revoked, err := grantRevocation(c, r, rf.Code); err != nil || revoked {
 			return false, err
 		}
 	}
 	if rf.Offline && rf.OfflineSurvivesLogout {
 		return true, nil
 	}
-	b, err := blocked(c, get, rf.Ref)
+	b, err := blocked(c, r, rf.Ref)
 	return !b && err == nil, err
 }
 
@@ -125,7 +125,8 @@ func (l Ledger) PublishWithRefresh(c context.Context, in RefreshIssue) (bool, er
 		}
 	}
 	issued := false
-	e := Update(c, l.Store, func(t Tx) error {
+	e := l.Store.Update(c, func(t Tx) error {
+		issued = false
 		now := l.now()
 		g, ok, e := l.consumeCode(c, t, codeHash, ref, now)
 		if !ok {
@@ -193,17 +194,17 @@ func (l Ledger) lookupRefresh(c context.Context, hash string) (RefreshGrant, tim
 	var out RefreshGrant
 	var expiry time.Time
 	var reused bool
-	err := view(c, l.Store, func(get func(context.Context, string) ([]byte, error)) error {
+	err := l.Store.View(c, func(r Reader) error {
 		now := l.now()
 		var rt refreshToken
-		if ok, err := load(c, get, "rt/"+hash, &rt); err != nil || !ok || !now.Before(rt.Expires) {
+		if ok, err := load(c, r, "rt/"+hash, &rt); err != nil || !ok || !now.Before(rt.Expires) {
 			return err
 		}
 		var rf refreshFamily
-		if ok, err := load(c, get, "rf/"+rt.Family, &rf); err != nil || !ok {
+		if ok, err := load(c, r, "rf/"+rt.Family, &rf); err != nil || !ok {
 			return err
 		}
-		if valid, err := l.familyActive(c, get, rf, now); !valid {
+		if valid, err := l.familyActive(c, r, rf, now); !valid {
 			return err
 		}
 		out = rf.grant(rt.Family)
@@ -252,19 +253,21 @@ func (l Ledger) RotateRefresh(c context.Context, in Rotation) (RefreshGrant, boo
 	}
 	var out RefreshGrant
 	rotated := false
-	err := Update(c, l.Store, func(t Tx) error {
+	err := l.Store.Update(c, func(t Tx) error {
+		rotated = false
+		out = RefreshGrant{}
 		now := l.now()
 		var rt refreshToken
-		ok, e := load(c, t.Get, "rt/"+oldRefreshHash, &rt)
+		ok, e := load(c, t, "rt/"+oldRefreshHash, &rt)
 		if e != nil || !ok || !now.Before(rt.Expires) {
 			return e
 		}
 		var rf refreshFamily
-		ok, e = load(c, t.Get, "rf/"+rt.Family, &rf)
+		ok, e = load(c, t, "rf/"+rt.Family, &rf)
 		if e != nil || !ok || rf.Binding.ClientID != in.ClientID || rf.Binding.Issuer != l.Issuer {
 			return e
 		}
-		if valid, err := l.familyActive(c, t.Get, rf, now); !valid {
+		if valid, err := l.familyActive(c, t, rf, now); !valid {
 			return err
 		}
 		if rt.Used || rf.Current != oldRefreshHash {
@@ -273,7 +276,7 @@ func (l Ledger) RotateRefresh(c context.Context, in Rotation) (RefreshGrant, boo
 				return e
 			}
 			var g grant
-			gok, e := load(c, t.Get, "g/"+rf.Code, &g)
+			gok, e := load(c, t, "g/"+rf.Code, &g)
 			if e != nil {
 				return e
 			}
@@ -346,15 +349,15 @@ func (l Ledger) RevokeRefreshToken(c context.Context, refreshHash string, owns f
 	if refreshHash == "" || owns == nil {
 		return ErrDenied
 	}
-	return Update(c, l.Store, func(t Tx) error {
+	return l.Store.Update(c, func(t Tx) error {
 		now := l.now()
 		var rt refreshToken
-		ok, e := load(c, t.Get, "rt/"+refreshHash, &rt)
+		ok, e := load(c, t, "rt/"+refreshHash, &rt)
 		if e != nil || !ok || !now.Before(rt.Expires) {
 			return e
 		}
 		var rf refreshFamily
-		ok, e = load(c, t.Get, "rf/"+rt.Family, &rf)
+		ok, e = load(c, t, "rf/"+rt.Family, &rf)
 		if e != nil || !ok || rf.Revoked || !now.Before(rf.Expires) || rf.Binding.Issuer != l.Issuer || !owns(rf.Binding.Grant) {
 			return e
 		}
@@ -372,9 +375,9 @@ func (l Ledger) RevokeFamily(c context.Context, familyID string) error {
 	if familyID == "" {
 		return ErrDenied
 	}
-	return Update(c, l.Store, func(t Tx) error {
+	return l.Store.Update(c, func(t Tx) error {
 		var rf refreshFamily
-		ok, e := load(c, t.Get, "rf/"+familyID, &rf)
+		ok, e := load(c, t, "rf/"+familyID, &rf)
 		if e != nil || !ok || rf.Revoked {
 			return e
 		}

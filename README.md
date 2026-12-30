@@ -2,7 +2,7 @@
 
 Authxly 是可嵌入 Go 应用的 OAuth 2.0、OpenID Connect 和 SSO 协议库。宿主提供账号、会话、授权策略和页面。根模块只使用 Go 标准库，协议引擎和持久存储按需引入。
 
-> 本地第一阶段使用新授权记录及 `ClientRegistry`，需要仓库的 `go.work` 联调。下方安装命令仍指向已发布版本，不能与本地新接口混用。迁移要求见 [SPEC §3](docs/SPEC.md#3-客户端会话与策略)。
+> `v0.2.0` 开发分支仅包含授权模型、客户端目录、授权类型白名单和[闭包式存储接口](docs/SPEC.md#6-事务与存储)，使用仓库的 `go.work` 联调。下方安装命令仍指向已发布版本，不能与本地新接口混用。迁移要求见 [SPEC §3](docs/SPEC.md#3-客户端会话与策略)。
 
 ## 安装与能力范围
 
@@ -67,4 +67,4 @@ python3 scripts/check_consumer.py --released
 
 - [协议规格](docs/SPEC.md)说明路由、交互、存储和恢复契约。[轻量接入决策](tasks/spec-authxly-kiss.md)记录参考项目与取舍。
 - [发布与验收记录](docs/RELEASE_CANDIDATE.md)列出测试证据、复跑条件、[正式版本](docs/RELEASE_CANDIDATE.md#53-正式版本安装验收)和已知限制。
-- [公开 API 快照](PUBLIC-API.txt)覆盖根包、`resource`、`providertest` 和 `storage/memory`。版本变更见 [CHANGELOG](CHANGELOG.md)。
+- [公开 API 快照](PUBLIC-API.txt)覆盖根包、`resource`、`providertest`、`storetest` 和 `storage/memory`。版本变更见 [CHANGELOG](CHANGELOG.md)。

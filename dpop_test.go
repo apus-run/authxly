@@ -15,6 +15,7 @@ import (
 
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/storage/memory"
+	"github.com/apus-run/authxly/storetest"
 )
 
 func signTestDPoP(t *testing.T, priv any, typ, alg string, jwk map[string]any, claims map[string]any) string {
@@ -106,6 +107,15 @@ func TestDPoPProofVerificationAndReplayProtection(t *testing.T) {
 		AccessToken:   tok,
 		ExpectedNonce: "srv-nonce-1",
 	}
+	t.Run("expired-on-retry", func(t *testing.T) {
+		at := now
+		retry := ax.Ledger{Store: storetest.RetryOnce(memory.New(), func() error { at = at.Add(time.Minute); return nil }), Now: func() time.Time { return at }}
+		request := in
+		request.MaxAge = time.Minute
+		if got, err := retry.ConsumeDPoP(ctx, request); !ax.IsDenied(err) || got.JTI != "" {
+			t.Fatalf("expired proof accepted on retry: %v", err)
+		}
+	})
 	got, err := l.ConsumeDPoP(ctx, in)
 	if err != nil {
 		t.Fatalf("ConsumeDPoP valid proof failed: %v", err)

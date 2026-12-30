@@ -17,28 +17,24 @@ type commitFailStore struct {
 	commitOK  bool
 }
 
-func (s *commitFailStore) BeginTx(c context.Context) (ax.Tx, error) {
-	tx, err := s.Store.BeginTx(c)
-	if err != nil {
-		return nil, err
-	}
-	return &commitFailTx{Tx: tx, parent: s}, nil
-}
-
-type commitFailTx struct {
-	ax.Tx
-	parent *commitFailStore
-}
-
-func (t *commitFailTx) Commit() error {
-	if t.parent.commitOK {
-		if err := t.Tx.Commit(); err != nil {
+func (s *commitFailStore) Update(c context.Context, fn func(ax.Tx) error) error {
+	err := s.Store.Update(c, func(tx ax.Tx) error {
+		if err := fn(tx); err != nil {
 			return err
 		}
-		return t.parent.commitErr
+		if !s.commitOK && s.commitErr != nil {
+			return errors.Join(ax.ErrCommitUnknown, s.commitErr)
+		}
+		return nil
+	})
+	if err == nil && s.commitErr != nil {
+		return errors.Join(ax.ErrCommitUnknown, s.commitErr)
 	}
-	_ = t.Tx.Rollback()
-	return t.parent.commitErr
+	return err
+}
+
+func setValue(ctx context.Context, store ax.Store, key string, value []byte) error {
+	return store.Update(ctx, func(tx ax.Tx) error { return tx.Set(ctx, key, value) })
 }
 
 func TestUpdateCommitUnknownAndUpdateOnce(t *testing.T) {
@@ -46,7 +42,7 @@ func TestUpdateCommitUnknownAndUpdateOnce(t *testing.T) {
 	base := memory.New()
 	wrapped := &commitFailStore{Store: base, commitErr: errors.New("connection reset"), commitOK: false}
 
-	err := ax.Update(c, wrapped, func(tx ax.Tx) error {
+	err := wrapped.Update(c, func(tx ax.Tx) error {
 		return tx.Set(c, "k", []byte("v"))
 	})
 	if !errors.Is(err, ax.ErrCommitUnknown) {
@@ -91,10 +87,10 @@ func TestProtectStoreAtRest(t *testing.T) {
 	}
 
 	// Plaintext is never stored in raw store.
-	if err := ps.Set(ctx, "k/1", []byte("sensitive-grant-data")); err != nil {
+	if err := setValue(ctx, ps, "k/1", []byte("sensitive-grant-data")); err != nil {
 		t.Fatalf("Set: %v", err)
 	}
-	cipherBytes, err := raw.Get(ctx, "k/1")
+	cipherBytes, err := ax.Get(ctx, raw, "k/1")
 	if err != nil {
 		t.Fatalf("raw.Get: %v", err)
 	}
@@ -105,24 +101,24 @@ func TestProtectStoreAtRest(t *testing.T) {
 		t.Fatalf("expected v1: magic prefix, got %q", cipherBytes[:3])
 	}
 
-	got, err := ps.Get(ctx, "k/1")
+	got, err := ax.Get(ctx, ps, "k/1")
 	if err != nil || string(got) != "sensitive-grant-data" {
 		t.Fatalf("ps.Get = (%q, %v)", got, err)
 	}
 
 	// Cross-key transplant must fail AAD verification.
-	if err := raw.Set(ctx, "k/2", cipherBytes); err != nil {
+	if err := setValue(ctx, raw, "k/2", cipherBytes); err != nil {
 		t.Fatalf("raw.Set transplant: %v", err)
 	}
-	if _, err := ps.Get(ctx, "k/2"); err == nil {
+	if _, err := ax.Get(ctx, ps, "k/2"); err == nil {
 		t.Fatal("expected AAD failure on transplanted ciphertext")
 	}
 
 	// Bit flip tampering must fail authentication.
 	tampered := append([]byte(nil), cipherBytes...)
 	tampered[len(tampered)-1] ^= 0xff
-	_ = raw.Set(ctx, "k/1", tampered)
-	if _, err := ps.Get(ctx, "k/1"); err == nil {
+	_ = setValue(ctx, raw, "k/1", tampered)
+	if _, err := ax.Get(ctx, ps, "k/1"); err == nil {
 		t.Fatal("expected authentication error on tampered ciphertext")
 	}
 

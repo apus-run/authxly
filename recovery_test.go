@@ -84,9 +84,9 @@ func TestMaintenance(t *testing.T) {
 	if ax.Ready(c, old, "b") == nil {
 		t.Fatal("stale snapshot")
 	}
-	must(s.Set(c, "logout/x", []byte("true")))
-	must(s.Set(c, "f/x", []byte("true")))
-	must(s.Set(c, "t/y", []byte(`{"Expires":"2020-01-01T00:00:00Z"}`)))
+	must(setValue(c, s, "logout/x", []byte("true")))
+	must(setValue(c, s, "f/x", []byte("true")))
+	must(setValue(c, s, "t/y", []byte(`{"Expires":"2020-01-01T00:00:00Z"}`)))
 	for range 2 {
 		must(l.Backfill(c, "logout", "x"))
 		must(l.Backfill(c, "t", "y"))
@@ -118,7 +118,7 @@ func TestMaintenance(t *testing.T) {
 	// Archived revocation barrier must stay enforced and not revive f/x.
 	must(l.RevokeSession(c, "x"))
 	must(l.RetryLogout(c, "x", func(context.Context, string) error { t.Fatal("revived"); return nil }))
-	if _, e := s.Get(c, "f/x"); !errors.Is(e, ax.ErrNotFound) {
+	if _, e := ax.Get(c, s, "f/x"); !errors.Is(e, ax.ErrNotFound) {
 		t.Fatal(e)
 	}
 	// Archived receipt must still prevent replay.
@@ -283,7 +283,7 @@ func TestClockBoundariesAndOrphanConfirmedCleanup(t *testing.T) {
 	if err := l.Begin(ctx, "p1", "s1", "pf1", "q=1", now); err != nil {
 		t.Fatalf("Begin: %v", err)
 	}
-	if err := l.Store.Set(ctx, "confirmed/p1", []byte("true")); err != nil {
+	if err := setValue(ctx, l.Store, "confirmed/p1", []byte("true")); err != nil {
 		t.Fatalf("set confirmed/p1: %v", err)
 	}
 	now = now.Add(10*time.Minute - time.Nanosecond)
@@ -300,7 +300,7 @@ func TestClockBoundariesAndOrphanConfirmedCleanup(t *testing.T) {
 	if err != nil || removed != 1 {
 		t.Fatalf("Cleanup = (%d, %v), want (1, nil)", removed, err)
 	}
-	if _, err := l.Store.Get(ctx, "confirmed/p1"); !errors.Is(err, ax.ErrNotFound) {
+	if _, err := ax.Get(ctx, l.Store, "confirmed/p1"); !errors.Is(err, ax.ErrNotFound) {
 		t.Fatalf("expected confirmed/p1 deleted by Cleanup, got err=%v", err)
 	}
 
@@ -396,23 +396,15 @@ type writeCountingStore struct {
 	getErr error
 }
 
-func (w *writeCountingStore) Get(c context.Context, k string) ([]byte, error) {
+func (w *writeCountingStore) View(c context.Context, fn func(ax.Reader) error) error {
 	if w.getErr != nil {
-		return nil, w.getErr
+		return w.getErr
 	}
-	return w.Store.Get(c, k)
+	return w.Store.View(c, fn)
 }
-func (w *writeCountingStore) Set(c context.Context, k string, v []byte) error {
+func (w *writeCountingStore) Update(c context.Context, fn func(ax.Tx) error) error {
 	w.writes.Add(1)
-	return w.Store.Set(c, k, v)
-}
-func (w *writeCountingStore) Delete(c context.Context, k string) error {
-	w.writes.Add(1)
-	return w.Store.Delete(c, k)
-}
-func (w *writeCountingStore) BeginTx(c context.Context) (ax.Tx, error) {
-	w.writes.Add(1)
-	return w.Store.BeginTx(c)
+	return w.Store.Update(c, fn)
 }
 
 func TestReadyAndReadyHandler(t *testing.T) {

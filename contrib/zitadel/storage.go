@@ -301,7 +301,7 @@ func (s *Storage) Confirm(c context.Context, id, csrf string) error {
 	if csrf == "" || subtle.ConstantTimeCompare([]byte(csrf), []byte(r.CSRF)) != 1 {
 		return ax.ErrDenied
 	}
-	return ax.Update(c, s.db.Store, func(t ax.Tx) error {
+	return s.db.Store.Update(c, func(t ax.Tx) error {
 		k := hash(id)
 		if _, err := t.Get(c, "p/"+k); err != nil {
 			return err
@@ -319,7 +319,7 @@ func (s *Storage) AuthRequestByID(c context.Context, id string) (op.AuthRequest,
 	if e != nil {
 		return nil, dependencyError(c, e)
 	}
-	b, e := s.db.Store.Get(c, "confirmed/"+hash(id))
+	b, e := ax.Get(c, s.db.Store, "confirmed/"+hash(id))
 	if e != nil && !errors.Is(e, ax.ErrNotFound) {
 		return nil, dependencyError(c, e)
 	}
@@ -360,7 +360,10 @@ func (s *Storage) SaveAuthCode(c context.Context, id, code string) error {
 }
 func (s *Storage) DeleteAuthRequest(c context.Context, id string) error {
 	// The OP calls this after Publish. A failed cleanup cannot undo issuance.
-	if err := s.db.Store.Delete(c, "confirmed/"+hash(id)); err != nil {
+	if err := s.db.Store.Update(c, func(t ax.Tx) error { return t.Delete(c, "confirmed/"+hash(id)) }); err != nil {
+		if errors.Is(err, ax.ErrCommitUnknown) {
+			return dependencyError(c, err)
+		}
 		return oidc.ErrServerError()
 	}
 	return nil
@@ -414,7 +417,7 @@ func (s *Storage) CreateAccessToken(c context.Context, q op.TokenRequest) (strin
 	exp := time.Now().Add(599 * time.Second)
 	ok, e := s.ledger(c).Publish(c, r.codeHash, r.Identity.SessionRef, hash(id))
 	if e != nil {
-		return "", time.Time{}, errors.New("issuance unavailable")
+		return "", time.Time{}, dependencyError(c, e)
 	}
 	if !ok {
 		return "", time.Time{}, oidc.ErrInvalidGrant()

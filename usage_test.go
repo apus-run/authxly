@@ -19,7 +19,7 @@ func ExampleUpdateOnce() {
 			panic(err)
 		}
 	}
-	v, err := inbox.Get(ctx, "invoice")
+	v, err := ax.Get(ctx, inbox, "invoice")
 	if err != nil {
 		panic(err)
 	}

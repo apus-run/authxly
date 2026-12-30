@@ -73,7 +73,7 @@ func TestOutboxRestart(t *testing.T) {
 
 			ctx := t.Context()
 			l := open(t, filepath.Join(dir, "events.db"))
-			firstID, err := l.Store.Get(ctx, "processed/first")
+			firstID, err := ax.Get(ctx, l.Store, "processed/first")
 			if err != nil || len(firstID) == 0 {
 				t.Fatalf("missing durable effect: %v", err)
 			}
@@ -105,7 +105,7 @@ func TestOutboxRestart(t *testing.T) {
 			if err != nil || n != 2 || len(seen) != 2 || seen[0] != "first" || seen[1] != "second" {
 				t.Fatalf("recovery: %v, n=%d, err=%v", seen, n, err)
 			}
-			if _, err := l.Store.Get(ctx, "processed/second"); err != nil {
+			if _, err := ax.Get(ctx, l.Store, "processed/second"); err != nil {
 				t.Fatal(err)
 			}
 			if n, err := l.DeliverEvents(ctx, 2, unexpected); n != 0 || err != nil {

@@ -79,7 +79,7 @@ func recordSessionParticipant(c context.Context, t Tx, ref, subject, clientID st
 		return nil
 	}
 	var sp sessionParticipants
-	if _, e := load(c, t.Get, "sp/"+ref, &sp); e != nil {
+	if _, e := load(c, t, "sp/"+ref, &sp); e != nil {
 		return e
 	}
 	changed := false
@@ -102,7 +102,7 @@ func (l Ledger) enqueueSessionLogoutJobs(c context.Context, t Tx, ref, subject s
 		return nil
 	}
 	var sp sessionParticipants
-	ok, e := load(c, t.Get, "sp/"+ref, &sp)
+	ok, e := load(c, t, "sp/"+ref, &sp)
 	if e != nil || !ok || len(sp.Clients) == 0 {
 		return e
 	}
@@ -110,7 +110,7 @@ func (l Ledger) enqueueSessionLogoutJobs(c context.Context, t Tx, ref, subject s
 		subject = sp.Subject
 	}
 	var tail uint64
-	if _, e := load(c, t.Get, "bcl/tail", &tail); e != nil {
+	if _, e := load(c, t, "bcl/tail", &tail); e != nil {
 		return e
 	}
 	for _, clientID := range sp.Clients {
@@ -135,12 +135,12 @@ func (l Ledger) enqueueSessionLogoutJobs(c context.Context, t Tx, ref, subject s
 // PendingLogoutJobs returns the number of queued back-channel logout jobs.
 func (l Ledger) PendingLogoutJobs(c context.Context) (int, error) {
 	var pending int
-	e := view(c, l.Store, func(get func(context.Context, string) ([]byte, error)) error {
+	e := l.Store.View(c, func(r Reader) error {
 		var head, tail uint64
-		if _, err := load(c, get, "bcl/head", &head); err != nil {
+		if _, err := load(c, r, "bcl/head", &head); err != nil {
 			return err
 		}
-		if _, err := load(c, get, "bcl/tail", &tail); err != nil {
+		if _, err := load(c, r, "bcl/tail", &tail); err != nil {
 			return err
 		}
 		if tail > head {
@@ -148,7 +148,10 @@ func (l Ledger) PendingLogoutJobs(c context.Context) (int, error) {
 		}
 		return nil
 	})
-	return pending, e
+	if e != nil {
+		return 0, e
+	}
+	return pending, nil
 }
 
 // DeliverLogoutJobs attempts to deliver up to limit queued back-channel logout jobs.
@@ -163,36 +166,19 @@ func (l Ledger) DeliverLogoutJobs(c context.Context, limit int, notify NotifyLog
 	if notify == nil {
 		return report, ErrDenied
 	}
-	var maxAttempts int
-	err := view(c, l.Store, func(get func(context.Context, string) ([]byte, error)) error {
-		var head, tail uint64
-		if _, e := load(c, get, "bcl/head", &head); e != nil {
-			return e
-		}
-		if _, e := load(c, get, "bcl/tail", &tail); e != nil {
-			return e
-		}
-		if tail > head {
-			n := int(tail - head)
-			if n > limit {
-				n = limit
-			}
-			maxAttempts = n
-		}
-		return nil
-	})
-	if err != nil || maxAttempts == 0 {
+	pending, err := l.PendingLogoutJobs(c)
+	if err != nil {
 		return report, err
 	}
-	for i := 0; i < maxAttempts; i++ {
+	for range min(limit, pending) {
 		var seq uint64
 		var job LogoutJob
 		var hasJob bool
-		err := view(c, l.Store, func(get func(context.Context, string) ([]byte, error)) error {
-			if _, e := load(c, get, "bcl/head", &seq); e != nil {
+		err := l.Store.View(c, func(r Reader) error {
+			if _, e := load(c, r, "bcl/head", &seq); e != nil {
 				return e
 			}
-			ok, e := load(c, get, "bcl/"+strconv.FormatUint(seq, 10), &job)
+			ok, e := load(c, r, "bcl/"+strconv.FormatUint(seq, 10), &job)
 			if e != nil || !ok {
 				return e
 			}
@@ -208,9 +194,10 @@ func (l Ledger) DeliverLogoutJobs(c context.Context, limit int, notify NotifyLog
 		notifyErr := notify(c, job)
 		skipped := errors.Is(notifyErr, ErrNoLogoutTarget)
 		var processed bool
-		err = Update(c, l.Store, func(t Tx) error {
+		err = l.Store.Update(c, func(t Tx) error {
+			processed = false
 			var cur uint64
-			if _, e := load(c, t.Get, "bcl/head", &cur); e != nil {
+			if _, e := load(c, t, "bcl/head", &cur); e != nil {
 				return e
 			}
 			if cur != seq {
@@ -232,7 +219,7 @@ func (l Ledger) DeliverLogoutJobs(c context.Context, limit int, notify NotifyLog
 				return l.emit(c, t, EventBackChannelLogoutSent, job.EventID, now)
 			}
 			var tail uint64
-			if _, e := load(c, t.Get, "bcl/tail", &tail); e != nil {
+			if _, e := load(c, t, "bcl/tail", &tail); e != nil {
 				return e
 			}
 			if e := put(c, t, "bcl/"+strconv.FormatUint(tail, 10), job); e != nil {

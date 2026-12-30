@@ -73,12 +73,12 @@ func (l Ledger) externalClient(ctx context.Context, id string) (Client, error) {
 	return v, nil
 }
 
-func clientAt(ctx context.Context, get getter, id string, external Client) (Client, bool, error) {
+func clientAt(ctx context.Context, r Reader, id string, external Client) (Client, bool, error) {
 	if external.ID != "" {
 		return external, true, nil
 	}
 	var v Client
-	ok, err := load(ctx, get, "client/"+id, &v)
+	ok, err := load(ctx, r, "client/"+id, &v)
 	return v, ok, err
 }
 
@@ -90,14 +90,14 @@ func (g Grant) matches(v Client) bool {
 
 // Check the selected directory exactly once: local registrations in the
 // transaction, external registrations before a write or after a read.
-func (l Ledger) registered(ctx context.Context, get getter, b binding) (bool, error) {
+func (l Ledger) registered(ctx context.Context, r Reader, b binding) (bool, error) {
 	if b.Issuer != l.Issuer || b.External != l.external() {
 		return false, nil
 	}
 	if b.External || b.Standalone {
 		return true, nil
 	}
-	v, found, err := clientAt(ctx, get, string(b.ClientID), Client{})
+	v, found, err := clientAt(ctx, r, string(b.ClientID), Client{})
 	return found && b.matches(v), err
 }
 
@@ -114,10 +114,10 @@ func (l Ledger) bind(ctx context.Context, t Tx, ref string, a Access, redirect s
 		return binding{}, false, ErrDenied
 	}
 	var sub subjectState
-	if _, err := load(ctx, t.Get, "subject/"+a.Subject, &sub); err != nil || sub.Disabled {
+	if _, err := load(ctx, t, "subject/"+a.Subject, &sub); err != nil || sub.Disabled {
 		return binding{}, false, err
 	}
-	v, found, err := clientAt(ctx, t.Get, a.ClientID, external)
+	v, found, err := clientAt(ctx, t, a.ClientID, external)
 	if err != nil {
 		return binding{}, false, err
 	}
@@ -128,7 +128,7 @@ func (l Ledger) bind(ctx context.Context, t Tx, ref string, a Access, redirect s
 		return binding{}, false, nil
 	}
 	if ref != "" {
-		if b, err := blocked(ctx, t.Get, ref); err != nil || b {
+		if b, err := blocked(ctx, t, ref); err != nil || b {
 			return binding{}, false, err
 		}
 	}
@@ -153,8 +153,8 @@ func (l Ledger) updateClient(ctx context.Context, expected Client, kind GrantTyp
 	if err != nil {
 		return err
 	}
-	return Update(ctx, l.Store, func(t Tx) error {
-		v, found, err := clientAt(ctx, t.Get, expected.ID, external)
+	return l.Store.Update(ctx, func(t Tx) error {
+		v, found, err := clientAt(ctx, t, expected.ID, external)
 		if err != nil {
 			return err
 		}

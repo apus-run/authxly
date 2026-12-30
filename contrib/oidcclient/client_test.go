@@ -21,6 +21,7 @@ import (
 
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/storage/memory"
+	"github.com/apus-run/authxly/storetest"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -300,6 +301,24 @@ func TestClientFullFlowAndSecurityBoundaries(t *testing.T) {
 		}
 		return q.Get("state"), bindCookie, q
 	}
+
+	t.Run("state_expires_between_attempts", func(t *testing.T) {
+		state, cookie, _ := startFlow(StartOptions{InteractionID: "retry"})
+		original := client.store
+		before := clock
+		defer func() { client.store = original; clock = before }()
+		client.store = storetest.RetryOnce(original, func() error { clock = clock.Add(defaultStateTTL); return nil })
+		req := httptest.NewRequest(http.MethodGet, redirectURI, nil)
+		req.AddCookie(cookie)
+		browser, ok := readBrowserCookie(req)
+		if !ok {
+			t.Fatal("missing browser cookie")
+		}
+		rec, err := client.consumeState(t.Context(), state, browser)
+		if !errors.Is(err, ErrInvalidState) || rec.InteractionID != "" {
+			t.Fatal("expired state was returned", err)
+		}
+	})
 
 	// 1. Happy path via BeginLogin adapter carrying InteractionID + UserInfo sub match.
 	t.Run("happy_path_with_interaction_id", func(t *testing.T) {

@@ -277,7 +277,7 @@ func TestRefreshGrantLifetime(t *testing.T) {
 			switch mode {
 			case "legacy", "revoke":
 				if mode == "legacy" {
-					if err := l.Store.Delete(ctx, "gf/code"); err != nil {
+					if err := l.Store.Update(ctx, func(tx ax.Tx) error { return tx.Delete(ctx, "gf/code") }); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -331,7 +331,7 @@ func TestRefreshGrantLifetime(t *testing.T) {
 			if _, err := l.Cleanup(ctx, 100); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := l.Store.Get(ctx, "gf/code"); !errors.Is(err, ax.ErrNotFound) {
+			if _, err := ax.Get(ctx, l.Store, "gf/code"); !errors.Is(err, ax.ErrNotFound) {
 				t.Fatal("family link not collected")
 			}
 		})

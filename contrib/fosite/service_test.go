@@ -3,6 +3,7 @@ package fosite_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -258,26 +259,12 @@ type uncertainStore struct {
 	commits int
 }
 
-func (s *uncertainStore) BeginTx(ctx context.Context) (ax.Tx, error) {
-	tx, err := s.Store.BeginTx(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return uncertainTx{tx, s}, nil
-}
-
-type uncertainTx struct {
-	ax.Tx
-	store *uncertainStore
-}
-
-func (tx uncertainTx) Commit() error {
-	tx.store.commits++
-	if err := tx.Tx.Commit(); err != nil {
+func (s *uncertainStore) Update(ctx context.Context, fn func(ax.Tx) error) error {
+	if err := s.Store.Update(ctx, fn); err != nil {
 		return err
 	}
-	// A storage driver can report a denial even after the data was committed.
-	return ax.ErrDenied
+	s.commits++
+	return errors.Join(ax.ErrCommitUnknown, ax.ErrDenied)
 }
 
 func TestServiceUnknownCommit(t *testing.T) {

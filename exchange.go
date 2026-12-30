@@ -165,7 +165,8 @@ func (l Ledger) PublishExchange(c context.Context, in ExchangeIssue) (bool, erro
 		return false, err
 	}
 	issued := false
-	err = Update(c, l.Store, func(t Tx) error {
+	err = l.Store.Update(c, func(t Tx) error {
+		issued = false
 		now := l.now()
 		bind, valid, e := l.bind(c, t, sessionRef, a, "", GrantTypeTokenExchange, cl)
 		if e != nil || !valid {
