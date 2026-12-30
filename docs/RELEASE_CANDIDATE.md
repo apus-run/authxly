@@ -201,7 +201,14 @@ GOPROXY=direct python3 scripts/check_consumer.py --released
 - 第九个项目使用公开 API 复跑命名端点、双引擎对照、部分授权、离线同意、上游登录、A22、内省、撤销、退出、授权扩展、重试和提交结果未知等场景。所有独立项目关闭工作区，不复制仓库的模块清单、校验文件或本地替换。
 - 仅复验指定模块可追加目录，如 `. contrib/zitadel`。候选版使用其对应源码和 `--candidate`，历史结果见 [RC.2 记录](https://github.com/apus-run/authxly/blob/2faddc30a4426bd55aae7fa0b6ef3da544fa1772/docs/RELEASE_CANDIDATE.md#54-候选版安装验收)。
 
-**验收依据**　通过 `GOPROXY=direct` 核对八个模块的 Git 来源、提交、标签、源码包及 go.mod 校验和。发布后的远端实测结果见 [main 验收记录](https://github.com/apus-run/authxly/blob/main/docs/RELEASE_CANDIDATE.md#53-正式版本安装验收)。
+**远端验收通过**　2026-12-30，macOS arm64。根模块和七个子模块的正式标签均指向 [`7787716`](https://github.com/apus-run/authxly/commit/77877162f52b2084281c0f7b69ff2fe240888128)。使用 `GOPROXY=direct` 从 GitHub 下载，逐个核对模块路径、版本、标签及提交。八个源码包和八个 `go.mod` 的校验和均与发布前隔离文件代理中的正式版本一致。
+
+| 验收项 | 结果 |
+|---|---|
+| Go 1.25.8 | 根模块独立安装通过七组存储契约测试，模块图只有宿主和 Authxly 根模块。公开 API 快照与源码一致 |
+| Go 1.27.5 | 八个空项目及第九个双引擎项目均通过。验证命名端点、自定义路径、部分授权、上游登录、管理撤权、退出重试、事件与提交结果未知的处理 |
+| 存储 | 从远端下载的 storage/db 和 storage/rdb 分别通过 SQLite 和 miniredis 竞态测试。工作区通过临时 PostgreSQL 16.15 同步主备、跨连接池撤权与双引擎共享存储测试 |
+| 仓库 | 工作区与关闭工作区的全量检查、Fosite standalone 均通过。十个项目分别通过 `go mod tidy -diff` 和 `go mod verify` |
 
 Fosite 安装仍提示 §5.4 所述 Ristretto 撤回警告。本次未更改第三方版本。以上结果不代表所有第三方代理已完成同步。
 
@@ -252,7 +259,7 @@ GOPROXY=direct python3 scripts/check_consumer.py --migration
 | 旧 Fosite 与正式版数据库模块 | 数据库依赖提升根模块，旧 Fosite 编译失败 |
 | 正式版 Fosite 与旧数据库模块 | Go 同时提升数据库和根模块到正式版本，编译通过 |
 
-**三条迁移路径**　共 48 组混装检查及三轮六步演练。可编译仅表示包级构建通过。仅更新依赖时，维护版的目录回调、v0.2.0 的 Consent 回调和 v0.3.0 的平铺 UI 字段均无法编译。按[升级顺序](../tasks/spec-authxly-api-migration.md#旧宿主升级顺序)对齐模块，更新宿主配置后复验模块校验、机器授权和 ZITADEL 退出故障用例。
+**三条路径均通过远端复验**　使用 v0.4.0 正式模块完成 48 组混装检查及三轮六步演练。每轮试用和切换分区各导入 38 条长期记录，切换写入后恢复交接 53 条。重复导入后逐键一致。每轮恢复均产生一条退出完成事件和一次业务效果。可编译仅表示包级构建通过。仅更新依赖时，维护版的目录回调、v0.2.0 的 Consent 回调和 v0.3.0 的平铺 UI 字段均无法编译。按[升级顺序](../tasks/spec-authxly-api-migration.md#旧宿主升级顺序)对齐模块，更新宿主配置后复验模块校验、机器授权和 ZITADEL 退出故障用例。
 
 **切换与恢复**　[正式版演练宿主](../scripts/testdata/migration/host_test.go)通过 Fosite HTTP 处理器发起 PKCE 授权与换码，使用合成客户端、宿主会话、上游绑定和临时 SQLite 文件。每步停止前一个进程，交接时只读来源分区。按白名单导入两次，逐键比对内容，保留客户端版本、凭据、停用状态、会话阻断、账号绑定、退出任务及原事件回执。旧记忆同意和协议凭据不继承。维护版按测试清单补齐授权类型，回退时核对后移除。v0.2.0 和 v0.3.0 的登记已包含授权类型，双向交接均原样保留。
 
