@@ -1,6 +1,6 @@
 # Authxly 破坏性 API 改版与迁移方案
 
-> **`v0.2.0` 只包含第一、二阶段，尚未发布。** 以 [main 438d787](https://github.com/apus-run/authxly/commit/438d78757e2b14ece9c23ec159b4682bd2fe2f35) 为基线，联调[授权与客户端](../docs/SPEC.md#3-客户端会话与策略)和[闭包式存储接口](../docs/SPEC.md#6-事务与存储)。第三、四阶段暂缓。候选版安装与切换演练仍须按 §7、§8 单独验收。[正式版本](../docs/RELEASE_CANDIDATE.md#53-正式版本安装验收)不变。
+> **`v0.2.0-rc.1` 只包含第一、二阶段。** 以 [main 438d787](https://github.com/apus-run/authxly/commit/438d78757e2b14ece9c23ec159b4682bd2fe2f35) 为基线，联调[授权与客户端](../docs/SPEC.md#3-客户端会话与策略)和[闭包式存储接口](../docs/SPEC.md#6-事务与存储)。第三、四阶段暂缓。[候选版安装](../docs/RELEASE_CANDIDATE.md#54-候选版安装验收)和 §7 的切换演练分开验收。[正式版本](../docs/RELEASE_CANDIDATE.md#53-正式版本安装验收)不变。
 
 ## 1. 先决定如何切换
 
@@ -21,7 +21,7 @@
 
 ## 2. 破坏范围与交付顺序
 
-根模块仅依赖标准库，子模块按需引入。`v0.1.x` 维护线保持现有契约。开发分支先用 `go.work` 联调。发布候选版前核对[公开接口快照](../PUBLIC-API.txt)、[接口契约](../contract_test.go)及宿主编译结果。
+根模块仅依赖标准库，子模块按需引入。`v0.1.x` 维护线保持现有契约。开发分支用 `go.work` 联调，候选模块独立安装时关闭工作区。升级前核对[公开接口快照](../PUBLIC-API.txt)、[接口契约](../contract_test.go)及宿主编译结果。
 
 | 阶段 | 本次安排 | 验收要求 |
 |---|---|---|
@@ -231,7 +231,7 @@ type GrantDecision struct {
 
 1. 保持现有模块路径，采用同一破坏性次版本系列。一个宿主构建中统一选择同一代根模块，不依赖两个同路径版本在同一进程共存。先发布根模块候选版，含 `resource`、`storage/memory` 和 `storetest`。
 2. 更新 `storage/db` 和 `storage/rdb` 的事务实现。更新 `contrib/oidcclient` 的状态与账号存储，核对 `contrib/authnly` 与 `contrib/authzly` 的现有接口。随后更新 `contrib/fosite` 和 `contrib/zitadel`。每个公开子模块独立打标签并引用可解析的依赖版本。
-3. 最后迁移 `examples` 和 `internal/providercheck` 的装配与依赖引用。保留其本地测试用途。扩展[独立安装脚本](../scripts/check_consumer.py)，覆盖两个引擎、静态与外部目录、旧宿主迁移示例。按依赖顺序复验候选版。
+3. 最后迁移 `examples` 和 `internal/providercheck` 的装配与依赖引用。保留其本地测试用途。使用[独立安装脚本](../scripts/check_consumer.py)的 `--candidate` 选项复验各模块、两个引擎、静态与外部目录及存储契约。
 4. 根模块正式发布前，核对旧适配器与新根模块混装的编译结果。向消费方提供整组锁定版本、升级说明和回退版本，按相同依赖顺序发布正式版，复跑空项目验收后再开放升级。
 
 ## 9. 取舍与后续范围

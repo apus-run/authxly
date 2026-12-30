@@ -3,7 +3,7 @@ module github.com/apus-run/authxly/storage/db
 go 1.27
 
 require (
-	github.com/apus-run/authxly v0.1.1
+	github.com/apus-run/authxly v0.2.0-rc.1
 	github.com/apus-run/gala/components/db v0.21.3
 	gorm.io/driver/sqlite v1.6.0
 	gorm.io/gorm v1.31.1

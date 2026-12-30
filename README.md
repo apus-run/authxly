@@ -2,7 +2,7 @@
 
 Authxly 是可嵌入 Go 应用的 OAuth 2.0、OpenID Connect 和 SSO 协议库。宿主提供账号、会话、授权策略和页面。根模块只使用 Go 标准库，协议引擎和持久存储按需引入。
 
-> `v0.2.0` 开发分支仅包含授权模型、客户端目录、授权类型白名单和[闭包式存储接口](docs/SPEC.md#6-事务与存储)，使用仓库的 `go.work` 联调。下方安装命令仍指向已发布版本，不能与本地新接口混用。迁移要求见 [SPEC §3](docs/SPEC.md#3-客户端会话与策略)。
+> **v0.2.0-rc.1 候选版**　根模块和七个公开子模块使用同一候选版本。包含强类型授权、统一客户端目录、授权类型白名单和[闭包式事务](docs/SPEC.md#6-事务与存储)。从维护版升级需[切换存储分区并重新授权](docs/SPEC.md#62-第一阶段迁移边界)。[维护版版本表](docs/RELEASE_CANDIDATE.md#53-正式版本安装验收)单独维护。
 
 ## 安装与能力范围
 
@@ -10,12 +10,12 @@ Authxly 是可嵌入 Go 应用的 OAuth 2.0、OpenID Connect 和 SSO 协议库�
 
 ```sh
 # 保护业务 API，或只使用协议核心
-go get github.com/apus-run/authxly@v0.1.3
+go get github.com/apus-run/authxly@v0.2.0-rc.1
 
 # 按需安装提供方或上游 OIDC 客户端
-go get github.com/apus-run/authxly/contrib/fosite@v0.1.3
-go get github.com/apus-run/authxly/contrib/zitadel@v0.1.1
-go get github.com/apus-run/authxly/contrib/oidcclient@v0.1.0
+go get github.com/apus-run/authxly/contrib/fosite@v0.2.0-rc.1
+go get github.com/apus-run/authxly/contrib/zitadel@v0.2.0-rc.1
+go get github.com/apus-run/authxly/contrib/oidcclient@v0.2.0-rc.1
 ```
 
 | 业务需求 | 从这里开始 |
@@ -26,7 +26,7 @@ go get github.com/apus-run/authxly/contrib/oidcclient@v0.1.0
 | 用户授权、SSO 或混合授权 | [`fosite.New`](examples/mount.go) 装配提供方，登录、同意和退出页面见[宿主示例](examples/hostui.go) |
 | 复用已有 ZITADEL OP | [`zitadel.New`](contrib/zitadel/provider.go) 保留原生路由。接入 Authxly 授权状态时，按[装配顺序](docs/SPEC.md#22-zitadel)接入存储和浏览器绑定 |
 
-使用刷新令牌、设备授权或令牌交换的项目请同步升级 Fosite。旧版访问令牌若未记录收窄后的权限，升级无法恢复该范围，切换前请先[处理存量凭据](docs/SPEC.md#10-事件与恢复)。设备批准使用 `(*fosite.Provider).ApproveDevice`。
+迁移时按[旧入口替换表](tasks/spec-authxly-api-migration.md#6-旧入口替换表)更新客户端登记和存储实现。不要在同一宿主混用维护版和候选版模块。设备批准使用 `(*fosite.Provider).ApproveDevice`。
 
 启用退出时，登录查询故障返回 503，原确认仍可使用。若 `EndSession` 失败，改由宿主[重试结束会话](docs/SPEC.md#9-撤权与退出)。
 

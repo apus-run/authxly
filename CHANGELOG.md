@@ -2,6 +2,13 @@
 
 All notable changes to `authxly` are documented in this file.
 
+## [0.2.0-rc.1] - 2026-12-30
+
+- All eight public Go modules share this release candidate. Pin each imported module explicitly.
+- Breaking changes include typed grants, a single client registry with explicit grant types, and callback-based storage transactions.
+- The new `storetest` package checks snapshot consistency, rollback, cancellation, retry and ambiguous commit handling.
+- Use a fresh storage namespace and reauthorize clients. Read the [migration guide](tasks/spec-authxly-api-migration.md) before upgrading.
+
 ## [0.1.3] - 2026-12-30
 
 - Core and Fosite keep refresh grants revoked after cleanup and enforce the actual scope of each refreshed access token.

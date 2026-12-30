@@ -2,7 +2,7 @@
 
 [正式版本表](#53-正式版本安装验收)是 `scripts/check_consumer.py --released` 的版本来源。根模块和每个公开子模块独立打标签。本文区分代码支持、自动化测试实际覆盖的场景和部署方仍需验证的条件。
 
-> **`v0.2.0` 尚未发布。** 功能范围为[第一阶段](#12-第一阶段工作区验收)和[第二阶段](#13-第二阶段存储验收)。第三、四阶段暂缓。统一交互与部分授权、命名端点中间件、管理服务和 Worker 不列入本次验收。
+> **[v0.2.0-rc.1 候选版](#54-候选版安装验收)。** 功能范围为[第一阶段](#12-第一阶段工作区验收)和[第二阶段](#13-第二阶段存储验收)。第三、四阶段暂缓。统一交互与部分授权、命名端点中间件、管理服务和 Worker 不列入本次验收。
 
 ## 1. 核心验收矩阵
 
@@ -39,7 +39,7 @@
 
 ### 1.1 刷新、设备授权、令牌交换与 DPoP 回归
 
-[§5.3 的维护版](#53-正式版本安装验收)已包含这些 P0 修复，存量凭据处理见 [SPEC §10](SPEC.md#10-事件与恢复)。下表按工作区源码复验。开发分支的改版尚未发布，切换要求见 [SPEC §6.2](SPEC.md#62-第一阶段迁移边界)。
+[§5.3 的维护版](#53-正式版本安装验收)已包含这些 P0 修复，存量凭据处理见 [SPEC §10](SPEC.md#10-事件与恢复)。下表按工作区源码复验。候选版的切换要求见 [SPEC §6.2](SPEC.md#62-第一阶段迁移边界)。
 
 | 场景 | 验收证据 |
 |---|---|
@@ -74,8 +74,6 @@
 | 租约 | [TestLeaseLost](../storage/rdb/rdb_test.go) 检查失去租约时不提交且返回冲突。[TestViewLeaseAndCancellation](../storage/rdb/rdb_test.go) 检查争用取消、快照失效及新持有者的锁仍存在。[TestLostCommitReply](../storage/rdb/rdb_test.go) 在 miniredis 写入后丢弃连接回执，确认返回提交结果未知，数据仍存在 |
 
 [TestReadDiscardsInvalidSnapshot](../retry_test.go) 验证失效的快照不会交付已读数据或把冲突误报为记录不存在。账本及双引擎通过测试包装模拟重试和回执丢失。内置适配器保留串行写入，未做吞吐承诺。
-
-**本地安装预演**　用临时文件代理打包八个公开模块，只在临时副本中统一 Authxly 依赖版本。两个空 Go 项目分别装配 Fosite 和 ZITADEL，关闭工作区且不使用 `replace`。两者均通过八个模块的版本核对、`go mod verify`、内存存储契约与退出故障测试，Fosite 另通过机器授权示例。仓库内子模块仍依赖维护版，正式候选版的独立安装和完整宿主验收见 §4。
 
 ## 2. 提供方能力矩阵
 
@@ -114,7 +112,7 @@ DPoP 校验成功后仍签发 Bearer。完整的发送方约束不在上述能�
 
 ## 4. 部署与回退检查
 
-`v0.2.0` 正式发布前还需按[迁移方案 §8](../tasks/spec-authxly-api-migration.md#8-验收与发布)对齐候选模块的依赖，在无工作区、无本地替换的独立宿主中验收两个引擎与 `storetest`，核对旧宿主升级和混装结果。切换前须完成[分区交接、回退和恢复演练](../tasks/spec-authxly-api-migration.md#7-数据交接切流与回退)。本地工作区测试和 §5.3 的维护版安装记录不能代替这些检查。
+`v0.2.0` 正式发布前按[迁移方案 §8](../tasks/spec-authxly-api-migration.md#8-验收与发布)复核旧宿主升级、跨代混装结果和正式版本依赖。切换前须完成[分区交接、回退和恢复演练](../tasks/spec-authxly-api-migration.md#7-数据交接切流与回退)。候选版安装测试不覆盖这些部署条件。
 
 - 在目标环境验证实际数据库、隔离级别、Redis 拓扑和故障切换。仓库测试未覆盖真实 MySQL、Redis 哨兵或集群切换。
 - 上线前检查存储迁移、命名空间、签名密钥与宿主会话引用的可用性。切换引擎或恢复备份时保留撤权状态和验证旧令牌所需的公钥。详见[存储契约](SPEC.md#6-事务与存储)与[事件和恢复](SPEC.md#10-事件与恢复)。
@@ -124,7 +122,7 @@ DPoP 校验成功后仍签发 Bearer。完整的发送方约束不在上述能�
 
 ### 5.1 自动化验收复跑
 
-从仓库根目录执行。普通 `go test ./...` 只遍历当前 Go 模块。[verify.sh](../verify.sh) 始终关闭工作区检查根模块零依赖。当前分支用 `--workspace` 联调子模块并逐模块运行只读 `go vet` 和竞态测试。未指定该选项时，子模块只读取各自的版本依赖，尚未包含本地新接口。全量运行需备齐对应 Go 工具链和依赖，SQLite 测试需要 CGO 与 C 编译器。
+从仓库根目录执行。普通 `go test ./...` 只遍历当前 Go 模块。[verify.sh](../verify.sh) 始终关闭工作区检查根模块零依赖。当前分支用 `--workspace` 联调子模块并逐模块运行只读 `go vet` 和竞态测试。未指定该选项时，各子模块按自己的 `go.mod` 构建。示例与内部对照项目保留本地替换，独立宿主验证见 §5.4。全量运行需备齐对应 Go 工具链和依赖，SQLite 测试需要 CGO 与 C 编译器。
 
 ```sh
 ./verify.sh --root-only
@@ -153,12 +151,12 @@ AUTHXLY_PG=1 ./verify.sh --workspace
 
 ### 5.2 子模块发布与验证
 
-下面是发布流程，须在新根模块可解析并更新适配器依赖后执行。复查 §5.3 时，脚本从该表指定的根模块 Git 标签读取机器授权示例和两个引擎的退出测试，须在本地保留该标签。工作区联调使用当前源码。
+正式版和候选版分别复验。复查 §5.3 时，脚本从根模块的正式标签读取示例与退出测试，从各适配器的正式标签读取对应的根模块版本。请保留这些本地标签。工作区联调使用当前源码。
 
 1. 对外模块只能依赖可解析的版本，不能依赖本地 `replace` 或占位版本。若多个模块同时变更，按根模块、存储模块、适配器的依赖顺序逐个执行验证和发布。
 2. 运行全量验证以准备依赖缓存。执行 `python3 scripts/check_consumer.py`，在临时文件代理中预演本地子模块。临时版本不会上传。
 3. 验证通过后发布对应模块的标签。子模块标签带完整目录前缀，例如 `contrib/fosite/vX.Y.Z`。同步 §5.3、[README 安装命令](../README.md#安装与能力范围)和仓库内示例、测试的依赖声明。[`check_consumer.py`](../scripts/check_consumer.py) 从表格前两列读取目录和版本，每个模块只保留一行。缺少或重复版本时检查失败。
-4. 执行 `GOPROXY=direct python3 scripts/check_consumer.py --released` 逐个验证根模块和七个子模块。只复验本次两个模块时，追加 `. contrib/fosite`。复查历史安装时，用 `--version vX.Y.Z contrib/fosite` 替代 `--released`，跳过当前版本的退出断言。
+4. 执行 `GOPROXY=direct python3 scripts/check_consumer.py --released` 逐个验证根模块和七个子模块。只复验上次维护版更新的两个模块时，追加 `. contrib/fosite`。复查历史安装时，用 `--version vX.Y.Z contrib/fosite` 替代 `--released`，跳过当前版本的退出断言。
 
 ### 5.3 正式版本安装验收
 
@@ -185,3 +183,18 @@ AUTHXLY_PG=1 ./verify.sh --workspace
 - `EndSession` 失败时返回 503，重复提交确认返回 403。宿主调用两次 `RetryLogout`，仅首次重新执行 `EndSession`。
 
 **已知警告**　Go 在安装 Fosite 时提示 `github.com/dgraph-io/ristretto v1.0.0` 已撤回。`go mod why -m github.com/dgraph-io/ristretto` 显示该依赖由 `github.com/ory/fosite v0.49.0` 引入。[上游撤回说明](https://github.com/dgraph-io/ristretto/blob/v1.0.1/go.mod)指出版本兼容性问题，`v1.0.1` 也已撤回。本次保留上游依赖选择，未给消费方添加 `replace`。升级时需复验 Fosite 的兼容性。
+
+### 5.4 候选版安装验收
+
+根模块与七个公开子模块统一使用 `v0.2.0-rc.1`。子模块的 Git 标签带目录前缀，例如 `storage/db/v0.2.0-rc.1`。版本号取自 Fosite 的根模块依赖。安装命令见 [README](../README.md#安装与能力范围)。
+
+在对应候选版源码根目录执行以下命令。脚本创建独立临时项目，关闭工作区，不复制仓库的模块清单、校验文件或本地替换。
+
+```sh
+GOPROXY=direct python3 scripts/check_consumer.py --candidate
+```
+
+- 每个公开模块均从空项目执行 `go get`，核对版本选择并执行只读竞态测试和 `go mod verify`。根模块另运行 [storetest](../scripts/testdata/store_test.go)，两个提供方另运行退出故障测试，Fosite 还运行机器授权示例。
+- 额外的双引擎宿主只使用公开 API，按[对照项目](../internal/providercheck/go.mod)选取测试依赖。复跑授权、登录、内省、撤销、退出、授权扩展、事务重试和提交结果未知等场景。临时 PostgreSQL 主备用例单独按 §5.1 验证。
+
+本节仅涉及候选版。§5.3 仍记录维护版。第三方模块代理的同步时间、生产数据库故障切换和租户切流需分别确认。
