@@ -163,6 +163,16 @@ GOPROXY=direct python3 scripts/check_consumer.py --released
 - 第九个项目使用公开 API 复跑双引擎对照、A22、内省、撤销、退出、授权扩展、重试和提交结果未知等场景。所有独立项目关闭工作区，不复制仓库的模块清单、校验文件或本地替换。
 - 仅复验指定模块可追加目录，如 `. contrib/zitadel`。候选版使用其对应源码和 `--candidate`，历史结果见 [RC.2 记录](https://github.com/apus-run/authxly/blob/2faddc30a4426bd55aae7fa0b6ef3da544fa1772/docs/RELEASE_CANDIDATE.md#54-候选版安装验收)。
 
+**远端验收通过**　2026-12-30，macOS arm64。根模块与七个子模块的正式标签均指向 [`b9ff4a2`](https://github.com/apus-run/authxly/commit/b9ff4a2410a98fc1d9e8fa47032420c0f75483d7)。通过 `GOPROXY=direct` 核对 Git 来源与版本，八个源码包及其 `go.mod` 校验和均与隔离预演一致。
+
+| 环境 | 结果 |
+|---|---|
+| Go 1.25.8 | 独立根模块宿主通过 `storetest.Run` 七组测试，模块列表仅包含宿主和 Authxly 根模块 |
+| Go 1.27.5 | 八个安装项目和第九个双引擎项目均通过。A22 覆盖默认能力、ZITADEL 自定义配置及原生 OP。通过退出故障、授权扩展、事务重试和提交结果未知等回归 |
+| 存储与仓库 | 正式包的 SQLite 和 miniredis 测试通过。发布前工作区与关闭工作区的全量检查均通过，包含 PostgreSQL 主备、竞态测试及 Fosite 独立模式。仓库内十个项目通过模块校验及 `go mod tidy -diff` |
+
+Fosite 安装仍提示 §5.4 所述 Ristretto 撤回警告。本次未更改第三方版本。以上结果不代表所有第三方代理已完成同步。
+
 ### 5.4 维护版迁移基线
 
 以下为升级前的 `v0.1.x` 组合。`--migration` 仅用这张表确定旧宿主依赖。
@@ -208,7 +218,7 @@ python3 scripts/check_consumer.py --migration
 | 旧 Fosite 与正式版数据库模块 | 数据库依赖提升根模块，旧 Fosite 编译失败 |
 | 正式版 Fosite 与旧数据库模块 | Go 同时提升数据库和根模块到正式版本，编译通过 |
 
-共 16 组。可编译仅表示包级构建通过。建议按[旧宿主升级顺序](../tasks/spec-authxly-api-migration.md#旧宿主升级顺序)整组对齐。旧应用只改依赖时，旧目录回调和包级事务调用无法编译。切换到 `ClientRegistry`、`Store.Update` 和显式授权类型后重新构建。两代宿主均通过模块校验、机器授权示例和 ZITADEL 退出故障用例。
+隔离预演和远端正式版复验均完成 16 组混装检查及六步回退演练。可编译仅表示包级构建通过。建议按[旧宿主升级顺序](../tasks/spec-authxly-api-migration.md#旧宿主升级顺序)整组对齐。旧应用只改依赖时，旧目录回调和包级事务调用无法编译。切换到 `ClientRegistry`、`Store.Update` 和显式授权类型后重新构建。两代宿主均通过模块校验、机器授权示例和 ZITADEL 退出故障用例。
 
 **切换与恢复**　[演练宿主](../scripts/testdata/migration/host_test.go)通过 Fosite HTTP 处理器发起 PKCE 授权与换码，使用合成客户端、宿主会话、上游绑定和临时 SQLite 文件。每步停止前一个进程，交接时只读来源分区。按白名单导入两次，逐键比对内容，保留客户端版本、凭据、停用状态、会话阻断、账号绑定、退出任务及原事件回执。旧记忆同意和协议凭据不继承。
 
@@ -218,6 +228,6 @@ python3 scripts/check_consumer.py --migration
 | 切换后运行 | 旧访问、刷新、机器令牌内省均不活跃，旧授权码、刷新凭据、设备码和 PAR 均无法兑换。有效会话重新授权成功，禁用主体不能授权。待退出会话只结束一次，后通道任务保留原 ID，事件重投未重复写入业务数据 |
 | 写入后恢复 | 原分区不能通过最新检查点。旧二进制改用从最新状态导入的新分区。两代旧凭据均失效，最新撤销和业务写入保留，新会话可以重新授权 |
 
-**退出验收**　RC.1 在管理端撤销后交给旧程序恢复，曾观察到两条不同 ID 的 `session.ended`。从 RC.2 起，验收直接检查发布模块。管理端撤销后能在交接前查到待办，旧程序恢复后恰好一条完成事件、一次业务效果。即使宿主去重成功，多发事件也会使验收失败。[TestAdminLogoutHandoff](../recovery_test.go) 和 [TestLegacyLogoutMarker](../recovery_test.go) 覆盖宿主失败、重启、重复确认及旧待办。详见 [SPEC §9](SPEC.md#9-撤权与退出)。
+**退出验收**　RC.1 在管理端撤销后交给旧程序恢复，曾观察到两条不同 ID 的 `session.ended`。本次使用正式包复验。管理端撤销后能在交接前查到待办，旧程序恢复后恰好一条完成事件、一次业务效果。即使宿主去重成功，多发事件也会使验收失败。[TestAdminLogoutHandoff](../recovery_test.go) 和 [TestLegacyLogoutMarker](../recovery_test.go) 覆盖宿主失败、重启、重复确认及旧待办。详见 [SPEC §9](SPEC.md#9-撤权与退出)。
 
 脚本只处理固定测试清单和未加密的 SQLite 测试表。它不连接生产系统，也不验证真实网关、跨库切换、密钥轮换、缓存失效或生产流量容量。
