@@ -197,6 +197,15 @@ GOPROXY=direct python3 scripts/check_consumer.py --candidate
 - 每个公开模块均从空项目执行 `go get`，核对版本选择并执行只读竞态测试和 `go mod verify`。根模块另运行 [storetest](../scripts/testdata/store_test.go)，两个提供方另运行退出故障测试，Fosite 还运行机器授权示例。
 - 额外的双引擎宿主只使用公开 API，按[对照项目](../internal/providercheck/go.mod)选取测试依赖。复跑授权、登录、内省、撤销、退出、授权扩展、事务重试和提交结果未知等场景。临时 PostgreSQL 主备用例单独按 §5.1 验证。
 
+**RC.2 远端验收通过**　2026-12-30，macOS arm64。八个附注标签均指向 [`8408a21`](https://github.com/apus-run/authxly/commit/8408a2184ff31cceeee8dc642d2f2a894a7ad827)。通过 `GOPROXY=direct` 下载，每个模块的 Git 来源、版本、源码包及 `go.mod` 的校验和均与发布前预演一致。第三方代理同步时间另行确认。
+
+| 验证环境 | 结果 |
+|---|---|
+| Go 1.25.8 独立根模块宿主 | `storetest.Run` 七组用例通过，模块列表仅含宿主与根模块 |
+| Go 1.27.5 八个独立安装项目 | 版本、模块校验、只读竞态测试、机器授权示例及两套退出故障用例通过 |
+| Go 1.27.5 双引擎宿主 | 通过授权、内省、撤销、退出、授权扩展、事务重试和回执丢失等对照测试 |
+| 退出修复与存储 | 下载后的根模块通过管理端退出交接及旧标记恢复测试，存储模块分别通过 SQLite 与 miniredis 测试。发布前关闭工作区完成全模块静态检查、竞态、PostgreSQL 主备和 Fosite 独立模式验证 |
+
 RC.1 的历史安装结果见[上一版验收记录](https://github.com/apus-run/authxly/blob/da737d56a82d58d5c6216f80ea9d84bbc3b92975/docs/RELEASE_CANDIDATE.md#54-候选版安装验收)。Fosite 仍有 §5.3 所述的 Ristretto 撤回警告，本次未调整第三方依赖。
 
 ### 5.5 旧宿主迁移与回退演练
@@ -226,6 +235,6 @@ python3 scripts/check_consumer.py --migration
 | 切换后运行 | 旧访问、刷新、机器令牌内省均不活跃，旧授权码、刷新凭据、设备码和 PAR 均无法兑换。有效会话重新授权成功，禁用主体不能授权。待退出会话只结束一次，后通道任务保留原 ID，事件重投未重复写入业务数据 |
 | 写入后恢复 | 原分区不能通过最新检查点。旧二进制改用从最新状态导入的新分区。两代旧凭据均失效，最新撤销和业务写入保留，新会话可以重新授权 |
 
-**退出验收**　RC.1 在管理端撤销后交给旧程序恢复，曾观察到两条不同 ID 的 `session.ended`。RC.2 直接使用候选模块执行同一流程，要求交接前存在退出待办，旧程序恢复后恰好一条完成事件、一次业务效果。即使宿主去重成功，多发事件也会使验收失败。[TestAdminLogoutHandoff](../recovery_test.go) 和 [TestLegacyLogoutMarker](../recovery_test.go) 覆盖宿主失败、重启、重复确认及旧待办。详见 [SPEC §9](SPEC.md#9-撤权与退出)。
+**退出验收**　RC.1 在管理端撤销后交给旧程序恢复，曾观察到两条不同 ID 的 `session.ended`。RC.2 的隔离预演和远端复验均通过全部六步。管理端撤销后能在交接前查到待办，旧程序恢复后恰好一条完成事件、一次业务效果。即使宿主去重成功，多发事件也会使验收失败。[TestAdminLogoutHandoff](../recovery_test.go) 和 [TestLegacyLogoutMarker](../recovery_test.go) 覆盖宿主失败、重启、重复确认及旧待办。详见 [SPEC §9](SPEC.md#9-撤权与退出)。
 
 脚本只处理固定测试清单和未加密的 SQLite 测试表。它不连接生产系统，也不验证真实网关、跨库切换、密钥轮换、缓存失效或生产流量容量。
