@@ -166,6 +166,11 @@ func NormalizeUserCode(raw string) string
     stripping spaces and hyphens. Returns "" if the result is not a valid 8-char
     code from the unambiguous alphabet.
 
+func ParseIssuer(raw string) (*url.URL, error)
+    ParseIssuer accepts a canonical HTTPS origin with an optional path of
+    unreserved ASCII segments. No trailing slash, escapes, query or fragment.
+    Use a separate Store namespace for every issuer.
+
 func Ready(c context.Context, s Store, expected string) error
     Ready checks an externally supplied checkpoint. A mismatch never repairs
     itself.
@@ -271,7 +276,17 @@ func (a *Admin) Client(ctx context.Context, id ClientID) (Client, error)
 func (a *Admin) Clients() ClientRegistry
     Clients returns the local registry for use by the protocol handler.
 
+func (a *Admin) DeadLetter(ctx context.Context) (DeadLetter, error)
+    DeadLetter returns the first quarantined event or ErrNotFound.
+
 func (a *Admin) LogoutPending(ctx context.Context, ref SessionRef) (bool, error)
+
+func (a *Admin) Outbox(ctx context.Context) (OutboxStatus, error)
+    Outbox reads both queue sizes from one snapshot.
+
+func (a *Admin) Requeue(ctx context.Context, id string) error
+    Requeue moves the expected dead-letter head to the live tail atomically.
+    The event ID is unchanged and its retry budget starts over.
 
 func (a *Admin) RetryLogout(ctx context.Context, ref SessionRef, end EndSession) error
 
@@ -486,6 +501,13 @@ type DPoPVerifyInput struct {
 }
     DPoPVerifyInput contains the HTTP request context and options required to
     verify an RFC 9449 DPoP proof JWT.
+
+type DeadLetter struct {
+	Event    Event
+	Attempts int
+	FailedAt time.Time
+}
+    DeadLetter omits the consumer's error, which may contain sensitive data.
 
 type Decision struct {
 	Scopes []string
@@ -917,8 +939,8 @@ func (l Ledger) LookupDeviceByUserCode(c context.Context, userCode string) (Devi
     authorization request for the host verification UI.
 
 func (l Ledger) OutboxOldest(c context.Context) (time.Time, bool, error)
-    OutboxOldest returns the timestamp of the oldest undelivered outbox event,
-    if any, for lag monitoring.
+    OutboxOldest reports the timestamp at the live queue head. With managed
+    retries, the head may be newer than a deferred event at the tail.
 
 func (l Ledger) PeekLogin(c context.Context, id, browser string) (LoginState, bool, error)
     PeekLogin reads an active login interaction matching the browser binding
@@ -1033,6 +1055,7 @@ type LoginState struct {
     interaction.
 
 type LogoutConfirmation struct {
+	Action                      string // issuer-prefixed form target without query parameters
 	ID, CSRF, ClientID, Subject string
 	PostLogoutRedirectURI       string
 	State                       string
@@ -1070,6 +1093,36 @@ type Middleware func(http.Handler) http.Handler
 
 type NotifyLogout func(context.Context, LogoutJob) error
     NotifyLogout delivers one back-channel logout notification to an RP.
+
+type Observation struct {
+	Operation string
+	Endpoint  Endpoint
+	Outcome   string
+	Status    int
+	Count     int
+	Duration  time.Duration
+}
+    Observation uses bounded labels only. It never contains request paths,
+    client or subject IDs, storage keys, event payloads, or error strings.
+
+type Observer func(context.Context, Observation)
+    Observer is called synchronously outside transactions. Implementations must
+    be fast and safe for concurrent use. Panics do not change protocol results.
+
+func LogObserver(log *slog.Logger) Observer
+    LogObserver maps observations to structured records. A nil logger disables
+    it.
+
+func (o Observer) Middleware(name Endpoint, next http.Handler) http.Handler
+    Middleware observes a named endpoint. Use it as the outermost layer to
+    include responses produced by other middleware.
+
+func (o Observer) Store(s Store) Store
+    Store wraps a backend once, outside its retry loop. Pass the same wrapped
+    instance to the provider and Admin so local registry reads share a snapshot.
+
+type OutboxStatus struct{ Pending, Dead uint64 }
+    OutboxStatus counts queued events, including leased or deferred ones.
 
 type PARConfig struct {
 	// TTL is the short lifetime of a pushed authorization request_uri
@@ -1113,6 +1166,7 @@ type Profile struct {
     provider.
 
 type Prompt struct {
+	Action                      string // issuer-prefixed form target without query parameters
 	Kind                        PromptKind
 	ID, CSRF, ClientID, Subject string
 	Scopes                      []string
@@ -1211,6 +1265,13 @@ func (rc RememberedConsent) Covers(requested []string, now time.Time) bool
 type ResourceAuth func(ctx context.Context, id, secret string) (string, error)
     ResourceAuth authenticates a resource server and returns its audience.
 
+type RetryPolicy struct {
+	MaxAttempts            int
+	InitialDelay, MaxDelay time.Duration
+}
+    RetryPolicy controls failed event delivery by Worker. MaxAttempts includes
+    the first attempt. Zero values select 5 attempts, 1 second and 1 minute.
+
 type RotatingKeySet struct {
 	// Has unexported fields.
 }
@@ -1273,14 +1334,26 @@ type SessionStatus interface {
 	Active(context.Context, string, string) (bool, error)
 }
 
+type SignFunc func(ctx context.Context, input []byte, opts crypto.SignerOpts) ([]byte, error)
+    SignFunc receives a SHA-256 digest for RS256 and ES256 or the unmodified
+    message for EdDSA. Return a PKCS#1 v1.5, ASN.1 DER ECDSA or Ed25519
+    signature, respectively. Bind the callback to the same immutable key version
+    as pub.
+
 type SigningKey struct {
 	ID        string
 	Algorithm string
-	Signer    crypto.Signer
+	Signer    crypto.Signer // nil for keys constructed by NewRemoteKey
+	// Has unexported fields.
 }
     SigningKey pairs a key identifier and JWS algorithm with a standard
     crypto.Signer (local key, KMS, or HSM). Signer.Public() must match
     Algorithm.
+
+func NewRemoteKey(pub PublicKey, sign SignFunc) (SigningKey, error)
+    NewRemoteKey pairs published key material with a context-aware KMS
+    operation. The callback must honor cancellation. No private key is required
+    locally.
 
 func ResolveSigningKey(ctx context.Context, ks KeySet) (SigningKey, error)
     ResolveSigningKey fetches and validates the active signing key from ks and
@@ -1290,10 +1363,13 @@ func ResolveSigningKey(ctx context.Context, ks KeySet) (SigningKey, error)
 func (k SigningKey) PublicKey() PublicKey
     PublicKey returns the public verification view of k.
 
+func (k SigningKey) Sign(ctx context.Context, input []byte) ([]byte, error)
+    Sign signs a JWS signing input, verifies the result with the published key
+    and returns the signature in JOSE format. No automatic retries are made.
+
 func (k SigningKey) Validate() error
     Validate checks that k has a valid key ID, supported asymmetric algorithm,
-    non-nil crypto.Signer, and a public key matching Algorithm and minimum
-    strength.
+    signing operation, and a public key matching Algorithm and minimum strength.
 
 type StaticClient struct {
 	Client
@@ -1397,6 +1473,7 @@ type WorkReport struct {
 	Sessions      int
 	Notifications LogoutDeliveryReport
 	Events        int
+	Retried, Dead int
 	Removed       int
 }
 
@@ -1416,12 +1493,15 @@ func (w *Worker) RunOnce(ctx context.Context) (WorkReport, error)
     progress after a failure. Counts include only acknowledged work.
 
 type WorkerConfig struct {
+	Observer     Observer
 	Interval     time.Duration // default one minute
 	BatchSize    int           // per queue, default 100, maximum 1000
 	EndSession   EndSession
 	NotifyLogout NotifyLogout
 	Deliver      Deliver
-	// OnError handles failed passes in Run. If nil, Run returns the error.
+	Retry        RetryPolicy
+	// OnError handles failed passes in Run. Without it, only failures
+	// already persisted as outbox retries or dead letters are nonfatal.
 	OnError func(error)
 }
     WorkerConfig enables each delivery queue by supplying its callback. Cleanup

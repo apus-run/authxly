@@ -2,6 +2,13 @@
 
 All notable changes to `authxly` are documented in this file.
 
+## Unreleased (v0.5.0)
+
+- Worker retries failed outbox events with persistent backoff and isolates dead letters. Requeue preserves the event ID. Consumers requiring strict ordering can keep Ledger.DeliverEvents.
+- Add structured endpoint, store and worker observations with a standard slog adapter.
+- Both ledger providers support context-aware remote signing and path-based HTTPS issuers. Hosts should use the provided form action paths and separate storage namespaces.
+- Add reproducible storage benchmarks for memory, SQLite, miniredis and PostgreSQL.
+
 ## [0.4.0] - 2026-12-30
 
 - **Breaking**. Upgrade the root and all imported Authxly modules to `v0.4.0` together. Both providers return HTTP handlers. Pass named endpoint middleware at construction. The old provider interfaces, method decorators and routing helpers have been removed.

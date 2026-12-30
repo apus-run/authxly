@@ -9,7 +9,8 @@ from pathlib import Path
 
 
 def run(go, env, core, stable, current):
-    previous_release = stable[core] == "v0.3.0"
+    grouped = stable[core] == "v0.4.0"
+    shared_ui = grouped or stable[core] == "v0.3.0"
     maintenance = stable[core].startswith("v0.1.")
     fixtures = Path(__file__).parent / "testdata/migration"
     with tempfile.TemporaryDirectory(prefix="authxly-migration-") as tmp:
@@ -57,9 +58,9 @@ def run(go, env, core, stable, current):
                 "contrib/oidcclient": r"undefined: ax\.LoginRequest",
                 "contrib/zitadel": r"undefined: ax\.(Consent|LoginRequest)\b",
             }
-        if previous_release:
+        if shared_ui:
             errors = {}
-        for adapter in ("contrib/fosite", "contrib/zitadel"):
+        for adapter in (() if grouped else ("contrib/fosite", "contrib/zitadel")):
             removed = (r"undefined: ax\.(Provider|Routes|Decorator)|"
                        r"has no field or method (UI|Login|Policy|Status|EndSession|Refresh|Device|PAR)\b")
             errors[adapter] = f"{errors[adapter]}|{removed}" if adapter in errors else removed
@@ -83,18 +84,18 @@ def run(go, env, core, stable, current):
             versions = {fosite: stable[fosite] if legacy else current, db: current if legacy else stable[db]}
             work = project(f"fosite-db-{legacy}", versions)
             (work / "probe.go").write_text(f'package host\nimport (_ "{fosite}"; _ "{db}")\n')
-            build(work, ["build", "-race", "-mod=mod", "."], errors["contrib/fosite"] if legacy else None)
+            build(work, ["build", "-race", "-mod=mod", "."], errors.get("contrib/fosite") if legacy else None)
             selected(work, {core: current, db: current, fosite: versions[fosite]})
             print("fosite", versions[fosite], "requested db", versions[db], "selected db and core", current)
 
-        # Compile the same application twice. Upgrading go.mod alone must
-        # expose the old callbacks before we migrate the host source.
+        # Only hosts older than v0.4 need source edits for grouped dependencies.
         host = project("host", stable)
-        previous = "current.go" if previous_release else ("legacy.go" if maintenance else "v020.go")
-        # All three previous hosts use the flat configuration from v0.3.0.
+        previous = "current.go" if shared_ui else ("legacy.go" if maintenance else "v020.go")
+        baseline = stable[core] if grouped else "v0.3.0"
+
         def fixture(name, old):
             if old:
-                return subprocess.check_output(["git", "show", f"refs/tags/v0.3.0:scripts/testdata/migration/{name}"], cwd=fixtures)
+                return subprocess.check_output(["git", "show", f"refs/tags/{baseline}:scripts/testdata/migration/{name}"], cwd=fixtures)
             return (fixtures / name).read_bytes()
 
         for legacy in (True, False):
@@ -104,7 +105,7 @@ def run(go, env, core, stable, current):
                 subprocess.run([go, "mod", "edit", *(f"-require={k}@{v}" for k, v in versions.items())],
                                cwd=host, env=env, check=True)
                 build(host, ["test", "-race", "-mod=mod", "-run", "^$", "."],
-                      r"unknown field (Login|Status|Refresh|EndSession|AllowService|GrantIssued|UI|Consent|Device|Policy)\b|h\.(UI|LookupClient|Consent) undefined|undefined: ax\.(Consent|Update)\b|too many arguments in call to fosite.NewService")
+                      None if grouped else r"unknown field (Login|Status|Refresh|EndSession|AllowService|GrantIssued|UI|Consent|Device|Policy)\b|h\.(UI|LookupClient|Consent) undefined|undefined: ax\.(Consent|Update)\b|too many arguments in call to fosite.NewService")
             name = "old" if legacy else "new"
             (host / "host_test.go").write_bytes(fixture("host_test.go", legacy))
             (host / "directory.go").write_bytes(fixture(previous if legacy else "current.go", legacy))

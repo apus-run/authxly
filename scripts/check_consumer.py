@@ -13,7 +13,7 @@ parser.add_argument("--preview", action="store_true", help="assemble all local m
 source = parser.add_mutually_exclusive_group()
 source.add_argument("--released", action="store_true", help="test the coordinated stable release pinned by the adapters")
 source.add_argument("--candidate", action="store_true", help="test the coordinated RC pinned by the adapters, including storetest and both engines")
-source.add_argument("--migration", action="store_true", help="check mixed versions and rehearse migration from v0.1.x, v0.2.0 and v0.3.0")
+source.add_argument("--migration", action="store_true", help="check mixed versions and rehearse migration from v0.1.x through v0.4.0")
 source.add_argument("--version", help="override the version for all selected modules")
 parser.add_argument("modules", nargs="*", help="module directories (default: all public modules, submodules only for --version)")
 args = parser.parse_args()
@@ -63,8 +63,8 @@ elif coordinated or args.migration:
                   if dep["Path"] == core_name)
     if not re.fullmatch(r"v\d+\.\d+\.\d+(-rc\.\d+)?", target):
         parser.error("expected a stable or RC root version in contrib/fosite")
-    if target.startswith("v0.3."):
-        parser.error("this checkout uses v0.4 interfaces; use --preview or run the v0.3.0 checks at that tag")
+    if target.startswith(("v0.3.", "v0.4.")):
+        parser.error("this checkout uses v0.5 interfaces. Use --preview or run release checks at the corresponding tag")
     if coordinated and args.candidate != ("-rc." in target):
         parser.error("choose --candidate for an RC or --released for a stable version")
 
@@ -81,7 +81,7 @@ def migrations():
         if len(versions) != 1:
             parser.error(f"expected one maintenance version for {path}")
         legacy[manifest_at(mod.parent)["Module"]["Path"]] = versions[0]
-    for baseline in (dict.fromkeys(legacy, "v0.3.0"), dict.fromkeys(legacy, "v0.2.0"), legacy):
+    for baseline in (dict.fromkeys(legacy, "v0.4.0"), dict.fromkeys(legacy, "v0.3.0"), dict.fromkeys(legacy, "v0.2.0"), legacy):
         print("Migration", baseline[core_name], "->", target, flush=True)
         run(go, base, core_name, baseline, target)
 
@@ -170,7 +170,7 @@ if coordinated and not args.modules:
         # Populate sums for packages used only by the host's tests.
         subprocess.run([go, "list", "-mod=mod", "-deps", "-test", "."], cwd=work, env=base,
                        stdout=subprocess.DEVNULL, check=True)
-        verify(work, base, expected, ["TestNamedEndpoints", "TestCompare", "TestPartialConsent", "TestSSOM14", "TestDiscoveryCapabilities", "TestDependencyOutages",
+        verify(work, base, expected, ["TestRemoteSigning", "TestNamedEndpoints", "TestCompare", "TestPartialConsent", "TestSSOM14", "TestDiscoveryCapabilities", "TestDependencyOutages",
                "TestOfflineConsentSelection", "TestP2M3UpstreamOIDCFederation",
                "TestRegistryLogoutRecheck", "TestP1M2FositeEndToEnd", "TestP2RFCExtensionsFositeEndToEnd"])
 

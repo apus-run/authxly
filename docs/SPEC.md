@@ -2,7 +2,7 @@
 
 本文说明当前实现的输入、状态变化和失败语义。[README](../README.md)提供安装与示例，[轻量接入决策](../tasks/spec-authxly-kiss.md)记录取舍，[发布记录](RELEASE_CANDIDATE.md)维护版本、引擎差异和测试证据。公开签名以 [Go 源码](../provider.go) 和[根模块 API 快照](../PUBLIC-API.txt)为准。
 
-> **v0.4.0** 采用按用途分组的依赖、HTTP 处理器和独立的管理与任务接口。请按[第四阶段迁移表](../tasks/spec-authxly-api-migration.md#第四阶段必改项)从 [v0.3.0](https://github.com/apus-run/authxly/blob/v0.3.0/docs/SPEC.md) 升级。
+> **v0.5.0 开发规格。** 当前正式版为 [v0.4.0](https://github.com/apus-run/authxly/blob/v0.4.0/docs/SPEC.md)。使用本分支时同步引入根模块及所需子模块。
 
 ## 1. 角色与扩展
 
@@ -22,7 +22,7 @@
 
 ### 2.1 Fosite
 
-两个入口都要求固定 HTTPS origin、非空受众和存储。静态 Clients 和动态 ClientRegistry 选其一。origin 不带路径、查询串或片段。
+两个入口都要求固定 HTTPS issuer、非空受众和存储。静态 Clients 和动态 ClientRegistry 选其一。允许规范的租户路径，规则见 §12.1。
 
 | 入口 | 必需输入 | 可选项 |
 |---|---|---|
@@ -36,7 +36,7 @@
 [`zitadel.New`](../contrib/zitadel/provider.go) 保留原生 OP 的端点配置。使用其他原生存储时，仍传入宿主的 `/login/` 处理器。使用 [Authxly 存储](../contrib/zitadel/storage.go) 时按以下顺序装配。
 
 1. 准备原生 `op.Storage`，需要扩充验证密钥时使用 `WithVerificationKeys` 或 `WithKeySet`。
-2. 调用 `zitadel.NewStorage(base, deps, audience)`，提供 `Store`、`ClientRegistry` 和与 Fosite 相同的 `Browser`。此适配器拒绝 AllowService、Refresh、Extensions 和根模块 KeySet。[原生客户端](../contrib/zitadel/client.go)由同一目录生成。仅支持 Basic 机密客户端。静态目录含公共客户端时构造失败，宿主目录在查询时检查。
+2. 调用 `zitadel.NewStorage(base, deps, audience)`，提供 `Store`、`ClientRegistry` 和与 Fosite 相同的 `Browser`。此适配器拒绝 AllowService、Refresh 和 Extensions。配置 Dependencies.KeySet 后，签名和公钥发布均使用该密钥集。[原生客户端](../contrib/zitadel/client.go)由同一目录生成。仅支持 Basic 机密客户端。静态目录含公共客户端时构造失败，宿主目录在查询时检查。
 3. 将存储传给原生 OP，配置授权码、S256 和不透明访问令牌。调用 `zitadel.New(p, nil)`，按需传入端点中间件。适配器在授权和回调端点内部绑定浏览器请求，按原生端点生成回调。见[双引擎装配测试](../internal/providercheck/compare_test.go)。
 
 **发现文档**　使用 `*zitadel.Storage` 时，仅声明 `authorization_code`、`code` 和 `client_secret_basic`，保留已配置的 S256 与自定义路径。过滤 `offline_access`，保留其他已配置的 scope。移除设备授权地址、请求对象、客户端签名算法和后通道退出声明。内省与撤销仍由 `ResourceAuth` 控制，浏览器退出由 `EndSession` 控制。使用其他原生存储时不改写 OP 的发现文档。
@@ -223,11 +223,28 @@ err := store.Update(ctx, func(tx authxly.Tx) error {
 
 [`ResolveSigningKey`](../keys.go) 要求活跃签名密钥在已发布集合中有匹配的 ID、算法和公钥。核心 `KeySet` 接受 `crypto.Signer`，支持 RS256、ES256 和 EdDSA。适配器有额外约束。
 
-- Fosite 的静态签名密钥是至少 2048 位的 PKCS#1 DER RSA 私钥。`VerificationKeys` 接收额外的 PKCS#1 DER RSA 公钥。使用动态 `KeySet` 时，当前 ID Token 签发路径要求活跃签名器为 `*rsa.PrivateKey`。
-- ZITADEL 的 `WithVerificationKeys` 补充 RS256 验证公钥，`WithKeySet` 动态提供 JWKS，签名仍由原生存储负责。
+- Fosite 的静态签名密钥是至少 2048 位的 PKCS#1 DER RSA 私钥。`VerificationKeys` 接收额外的 PKCS#1 DER RSA 公钥。动态 `KeySet` 与静态配置互斥。动态 ID Token 和后通道退出共用上下文签名入口。
+- ZITADEL 的 `WithVerificationKeys` 补充 RS256 验证公钥，`WithKeySet` 动态提供 JWKS，未配置 `Dependencies.KeySet` 时签名仍由原生存储负责。配置后优先使用该密钥集的签名器、算法与 JWKS，发现时查询密钥失败返回 503 和 no-store。
 - 轮换时先 `PrePublish`，待验证方刷新缓存后 `Switch(next, true)`，保留旧公钥直到旧令牌有效期、时钟偏差及缓存窗口都已过去，再 `Retire`。Fosite 发现文档和 JWKS 的缓存上限为 300 秒。
 
 用 `Dependencies.Claims` 注册一个来源。可以直接传 `ReadProfile` 或用 `ChainClaims` 组合多个来源。标准资料映射只在授权 `profile` 时提供姓名，在授权 `email` 时提供邮箱和验证状态。[`ClaimsSource`](../claims.go) 根据客户端、受众、已授范围和目标返回扩展声明，宿主自行控制业务字段的披露。`ChainClaims` 按顺序合并，后面的来源可覆盖同名扩展字段。协议保留字段由 `ReservedClaims()` 列出并过滤。
+
+### 7.1 接入 KMS
+
+`NewRemoteKey(pub, sign)` 接收带 ID、算法和验证公钥的 PublicKey。回调绑定同一密钥版本并传递调用上下文。RS256 输入 SHA-256 摘要，返回 PKCS#1 v1.5 签名。ES256 输入 SHA-256 摘要，返回 ASN.1 DER 签名。EdDSA 输入原始签名消息，返回 Ed25519 签名。避免在远端对已传入的摘要重复散列。库用公钥复验结果，转换 ECDSA 输出为 JOSE 格式。远程密钥的 Signer 字段为空，统一调用 SigningKey.Sign。
+
+```go
+key, err := ax.NewRemoteKey(pub, sign)
+if err != nil {
+    return err
+}
+deps.KeySet, err = ax.NewRotatingKeySet(key)
+if err != nil {
+    return err
+}
+```
+
+使用宿主 SDK 实现 `sign(ctx context.Context, input []byte, opts crypto.SignerOpts) ([]byte, error)`，在回调中设置超时，传递取消。签名服务失败时不返回令牌。Fosite 在兑换事务前签名，凭据仍有效时可重新提交。ZITADEL 原生签名发生在兑换提交之后，失败时重新授权。业务日志不得直接输出回调的内部错误。双引擎验证见[远程签名测试](../internal/providercheck/remote_test.go)。
 
 ## 8. 错误与提交结果
 
@@ -277,7 +294,7 @@ Fosite 的[后通道退出](../contrib/fosite/logout.go)由宿主通过 `fosite.
 
 宿主可以逐项调度下表任务，也可以通过 `admin.Worker(cfg)` 统一运行。构造函数不启动 goroutine。每次 `RunOnce(ctx)` 依次处理会话结束、后通道通知、事件投递和过期清理。前三项仅在配置相应回调时启用。默认每个队列最多处理 100 条，允许范围为 1 到 1000。单项失败时继续处理其他队列，返回 `WorkReport` 和合并错误。后通道投递失败的条目重新入队，同时计入错误。
 
-`Run(ctx)` 立即执行一轮，完成后等待 Interval（默认一分钟）。无 OnError 时遇到错误返回，设置 OnError 时由宿主记录并等待下轮。取消后返回 context.Cause(ctx)。任务回调须响应取消并支持幂等。每个租户、签发方与引擎使用独立存储分区，不能依靠 issuer 字段隔离共享的队列。
+`Run(ctx)` 立即执行一轮，完成后等待 Interval（默认一分钟）。已持久化重试或死信的事件错误不会单独终止调度。其他错误在未设置 OnError 时终止调度。配置 OnError 后，宿主收到本轮错误并等待下轮。取消后返回 context.Cause(ctx)。任务回调须响应取消并支持幂等。每个租户、签发方与引擎使用独立存储分区，不能依靠 issuer 字段隔离共享的队列。
 
 | 调用 | 处理规则 |
 |---|---|
@@ -299,6 +316,18 @@ Fosite 的[后通道退出](../contrib/fosite/logout.go)由宿主通过 `fosite.
 
 迁移时，`Backfill` 按宿主提供的已知旧记录 ID 离线补索引。全部读端升级后，`Reclaim` 才可按保留期限归档去重凭据或会话阻断记录。跨引擎切换应隔离状态并安排旧交互结束，不假定存储格式互通。
 
+### 10.1 失败隔离和死信
+
+Worker 对每轮开始时的队列按 BatchSize 限制扫描条数。租约仍为 30 秒，消费超时为 25 秒。消费者失败后，同一事务更新失败次数和下次可投递时间，将记录移到队尾。默认首次失败后等待 1 秒，之后逐次翻倍，最长 1 分钟。RetryPolicy.MaxAttempts 默认 5，包含首次投递。实际再次投递受轮询间隔和队列长度影响。崩溃或确认结果未知不会在本轮自动重放。
+
+到达上限后原子移入死信队列。RunOnce 同时返回 WorkReport 和错误，Events、Retried、Dead 分别统计本轮已确认的成功、重排与死信数量。Admin.Outbox 查看待投递和死信数量，Admin.DeadLetter 查看首条死信及失败时间。修复消费端后，用 Admin.Requeue 提交预期事件 ID，重置该记录的重试预算。队首已变化返回 ErrConflict，空队列返回 ErrNotFound。死信不写入错误文本。存储键位于 work/ 下，随长期队列一起迁移。回退旧程序前先处理或单独封存死信与延期事件，旧版本不会遵守这些重试期限。
+
+失败隔离允许后续事件先完成。必须按顺序处理时继续使用 Ledger.DeliverEvents，并为其分配独立队列。两种方式不要混用。OutboxOldest 读取当前队首时间，重排后不保证它是全部事件中最早的时间。
+
+### 10.2 观测接口
+
+Observer 同步接收 Observation，支持并发调用。端点记录名称、状态、结果和耗时。存储包装只在一次 View 或 Update 整体完成后上报，后端回调重试不重复记录。Worker 记录各任务的确认数量和每轮耗时。LogObserver 使用标准库 slog，内置属性不包含 URL、令牌、用户标识、存储键、事件内容或原始错误。回调 panic 不改变操作结果。回调应快速返回，避免在回调中访问同一被观测存储。观测不承担可靠业务投递。
+
 ## 11. 验收
 
 [A01 至 A26 的证据与限制](RELEASE_CANDIDATE.md#1-核心验收矩阵)集中维护在发布记录。A26 要求按具体记录的有效期验证精确边界。第三方实现可用 [`providertest.Run`](../providertest/suite.go) 检查实际 HTTP 处理器的协议行为。示例和测试命令见[复跑说明](RELEASE_CANDIDATE.md#51-自动化验收复跑)。
@@ -307,7 +336,9 @@ Fosite 的[后通道退出](../contrib/fosite/logout.go)由宿主通过 `fosite.
 
 ### 12.1 多租户
 
-[多 issuer 示例](../examples/multi_issuer.go)按预先配置的 HTTPS 主机名分派，未知主机返回 404。宿主负责配置可信代理、域名、密钥和存储分区，禁止用未验证的请求参数选择租户。
+[多 issuer 示例](../examples/multi_issuer.go)按预先配置的主机名和完整路径段匹配。未知租户返回 404，选择处理器后保留原始路径。ParseIssuer 要求 HTTPS，路径由非空的 ASCII 非保留字符段组成，不带尾斜杠、查询串、用户信息、片段、点段或转义。保留 /.well-known 前缀。Origin 只匹配浏览器序列化的源，交互记录与令牌仍使用完整 issuer。表单应使用 Prompt.Action 或 LogoutConfirmation.Action 作为提交地址。
+
+以 `https://id.example/t/acme` 为例，[OIDC Discovery](https://openid.net/specs/openid-connect-discovery-1_0.html#ProviderConfigurationRequest) 地址为 `/t/acme/.well-known/openid-configuration`，[RFC 8414 §3](https://www.rfc-editor.org/rfc/rfc8414.html#section-3) 元数据地址为 `/.well-known/oauth-authorization-server/t/acme`。浏览器提供方在这两个地址提供发现文档，机器入口仅提供后者。协议端点和宿主交互路径置于 `/t/acme` 下。ZITADEL 使用固定 issuer 的账本模式，其他原生 OP 仍按自身约定。宿主负责可信主机与代理配置，为每个 issuer、引擎分配独立命名空间，禁止从查询参数选择租户。
 
 ### 12.2 共享会话
 

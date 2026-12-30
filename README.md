@@ -2,7 +2,7 @@
 
 Authxly 是可嵌入 Go 应用的 OAuth 2.0、OpenID Connect 和 SSO 协议库。宿主提供账号、会话、授权策略和页面。根模块只使用 Go 标准库，协议引擎和持久存储按需引入。
 
-> **v0.4.0 是破坏性升级。** 请同时升级根模块和所有使用的子模块。两个提供方现在直接返回 `http.Handler`。旧版 Fosite 和 ZITADEL 无法与新版根模块混用。请按[第四阶段迁移表](tasks/spec-authxly-api-migration.md#第四阶段必改项)调整配置、中间件和后台任务。
+> **v0.5.0 开发分支**　此分支新增事件退避与死信、可观测性、远程签名和路径型 issuer。使用仓库 `go.work` 联调。下方安装命令对应 [v0.4.0 正式版](https://github.com/apus-run/authxly/tree/v0.4.0)，暂不能用于构建开发版示例。
 
 Fosite 和 ZITADEL 账本适配器共用 [Interactions](interaction.go) 和[同一套宿主页](examples/hostui.go)。策略先裁剪可选范围，用户再选择批准范围。记忆同意和离线授权均需显式选择。
 
@@ -76,13 +76,20 @@ mux.Handle("/", h)
 
 管理员调用 `admin.RevokeSession(ctx, ref)` 时，库先阻断会话并登记待办。用同一实例的 `admin.Worker(ax.WorkerConfig{EndSession: browser.EndSession})` 构造任务。已有调度器可调用 `RunOnce(ctx)`，否则由宿主启动 `Run(ctx)`。构造时不会启动 goroutine。详见[管理与任务示例](usage_test.go)及[重试约定](docs/SPEC.md#10-事件与恢复)。
 
+## v0.5.0 运行与集成
+
+- **事件投递**　`admin.Worker` 自动退避，多次失败后转入死信队列。`admin.Outbox(ctx)` 查看积压，`admin.DeadLetter(ctx)` 查看队首，修复消费端后调用 `admin.Requeue(ctx, letter.Event.ID)`。重投保留原事件 ID。需要严格先进先出时使用 `Ledger.DeliverEvents`。[调度与迁移](docs/SPEC.md#10-事件与恢复)
+- **观测**　使用 `obs := ax.LogObserver(logger)` 或自定义 `ax.Observer`。用 `obs.Store(store)` 包装存储一次并复用，把 `obs.Middleware` 放在端点中间件最外层，把 `obs` 传给 `WorkerConfig.Observer`。[示例](observe_test.go)
+- **远程签名**　用 `ax.NewRemoteKey` 绑定版本化公钥和带上下文的回调，交给 `ax.NewRotatingKeySet`。两个引擎都通过 `deps.KeySet` 使用。参见[签名约定](docs/SPEC.md#7-签名密钥与声明)。
+- **多租户**　可配置 `https://id.example/t/acme`。挂载完整路径，给每个 issuer 分配单独的存储命名空间。参见[按主机与路径分派](examples/multi_issuer.go)和[发现地址](docs/SPEC.md#121-多租户)。
+- **存储基准**　运行 `scripts/bench.sh`，或用 `AUTHXLY_PG=1 scripts/bench.sh` 增加临时 PostgreSQL 同步主备。[查看 48 组吞吐和尾延迟数据](docs/STORAGE_BENCHMARKS.md)
+
 ## 验证与参考
 
 ```sh
 ./verify.sh --root-only
 ./verify.sh --workspace
-GOPROXY=direct python3 scripts/check_consumer.py --released
-GOPROXY=direct python3 scripts/check_consumer.py --migration
+python3 scripts/check_consumer.py --preview
 ```
 
 - [协议规格](docs/SPEC.md)说明路由、交互、存储和恢复契约。[轻量接入决策](tasks/spec-authxly-kiss.md)记录参考项目与取舍。
