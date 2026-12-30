@@ -35,3 +35,37 @@ func ExampleCheck() {
 	fmt.Println(err == nil)
 	// Output: true
 }
+
+// Run one maintenance pass from an existing scheduler.
+func ExampleAdmin_Worker() {
+	ctx := context.Background()
+	admin, err := ax.NewAdmin("https://id.example", memory.New())
+	if err != nil {
+		panic(err)
+	}
+	worker, err := admin.Worker(ax.WorkerConfig{
+		EndSession: func(_ context.Context, ref string) error {
+			// Replace this with an idempotent call to the host session store.
+			fmt.Println("end", ref)
+			return nil
+		},
+		Deliver: func(_ context.Context, e ax.Event) error {
+			// A real consumer deduplicates by e.ID.
+			fmt.Println(e.Kind)
+			return nil
+		},
+	})
+	if err != nil {
+		panic(err)
+	}
+	if err := admin.RevokeSession(ctx, "session-1"); err != nil {
+		panic(err)
+	}
+	if _, err := worker.RunOnce(ctx); err != nil {
+		panic(err)
+	}
+	// Output:
+	// end session-1
+	// session.logout_pending
+	// session.ended
+}

@@ -6,29 +6,33 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
-import zipfile
 
 root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--preview", action="store_true", help="assemble all local modules in an isolated file proxy and rehearse upgrades")
 source = parser.add_mutually_exclusive_group()
 source.add_argument("--released", action="store_true", help="test the coordinated stable release pinned by the adapters")
 source.add_argument("--candidate", action="store_true", help="test the coordinated RC pinned by the adapters, including storetest and both engines")
-source.add_argument("--migration", action="store_true", help="check mixed versions and rehearse migration from v0.1.x and v0.2.0")
+source.add_argument("--migration", action="store_true", help="check mixed versions and rehearse migration from v0.1.x, v0.2.0 and v0.3.0")
 source.add_argument("--version", help="override the version for all selected modules")
-parser.add_argument("modules", nargs="*", help="module directories (default: all submodules, plus the root for --released or --candidate)")
+parser.add_argument("modules", nargs="*", help="module directories (default: all public modules, submodules only for --version)")
 args = parser.parse_args()
 modules = sorted(root.glob("contrib/*/go.mod")) + sorted(root.glob("storage/*/go.mod"))
 core = root / "go.mod"
 core_name = core.read_text().split()[1]
-coordinated = args.released or args.candidate
+if args.preview and (args.released or args.candidate or args.version or args.modules):
+    parser.error("--preview uses all local modules")
+use_local = args.preview or not (args.released or args.candidate or args.migration or args.version)
+coordinated = args.released or args.candidate or use_local
+public_modules = [core, *modules]
 if (args.migration or args.candidate) and args.modules:
     parser.error("--candidate and --migration validate all public modules together")
 if args.modules:
     modules = [root / name / "go.mod" for name in args.modules]
 elif coordinated or args.migration:
     modules.insert(0, core)
-if core in modules and not (coordinated or args.version or args.migration):
-    parser.error("the root module requires --released, --candidate or --version")
+if use_local and any(mod not in public_modules for mod in modules):
+    parser.error("select a public module directory")
 
 settings = json.loads(subprocess.check_output(
     [os.environ.get("GO_BIN", "go"), "env", "-json", "GOMODCACHE", "GOROOT"],
@@ -43,15 +47,29 @@ def manifest_at(directory):
 
 
 target = args.version
-if coordinated or args.migration:
+if use_local:
+    import preview as local
+
+    # Keep this alive until all subprocesses and temporary projects exit.
+    sandbox = tempfile.TemporaryDirectory(prefix="authxly-preview-")
+    base.update(local.prepare(root, public_modules, core_name, cache, Path(sandbox.name)))
+    target = local.VERSION
+    # Preload exact module paths. A package query alone may resolve the
+    # root module before a nested module with the same prerelease version.
+    paths = [f"{m.read_text().split()[1]}@{target}" for m in public_modules]
+    subprocess.run([go, "mod", "download", *paths], cwd=sandbox.name, env=base, check=True)
+elif coordinated or args.migration:
     target = next(dep["Version"] for dep in manifest_at(root / "contrib/fosite")["Require"]
                   if dep["Path"] == core_name)
     if not re.fullmatch(r"v\d+\.\d+\.\d+(-rc\.\d+)?", target):
         parser.error("expected a stable or RC root version in contrib/fosite")
+    if target.startswith("v0.3."):
+        parser.error("this checkout uses v0.4 interfaces; use --preview or run the v0.3.0 checks at that tag")
     if coordinated and args.candidate != ("-rc." in target):
         parser.error("choose --candidate for an RC or --released for a stable version")
 
-if args.migration:
+
+def migrations():
     from migration import run
 
     # The maintenance line used per-module versions. The next release was coordinated.
@@ -63,32 +81,18 @@ if args.migration:
         if len(versions) != 1:
             parser.error(f"expected one maintenance version for {path}")
         legacy[manifest_at(mod.parent)["Module"]["Path"]] = versions[0]
-    for baseline in (legacy, dict.fromkeys(legacy, "v0.2.0")):
+    for baseline in (dict.fromkeys(legacy, "v0.3.0"), dict.fromkeys(legacy, "v0.2.0"), legacy):
         print("Migration", baseline[core_name], "->", target, flush=True)
         run(go, base, core_name, baseline, target)
+
+
+if args.migration:
+    migrations()
     raise SystemExit(0)
 
 
-def preview(mod, name, work, env):
-    version = "v0.0.0-preview.1"
-    proxy = work / "proxy"
-    dest = proxy / name / "@v"
-    dest.mkdir(parents=True)
-    (dest / f"{version}.info").write_text(json.dumps({"Version": version, "Time": "2026-01-01T00:00:00Z"}))
-    (dest / f"{version}.mod").write_bytes(mod.read_bytes())
-    with zipfile.ZipFile(dest / f"{version}.zip", "w") as archive:
-        for path in [mod, *mod.parent.glob("*.go")]:
-            archive.write(path, f"{name}@{version}/{path.name}")
-    # Never put locally built previews in the user's module cache.
-    env.update(GOMODCACHE=str(work / "mod"), GOFLAGS="-modcacherw -trimpath",
-               GOPROXY=f"{proxy.as_uri()},{cache.as_uri()}", GONOPROXY="none", GONOSUMDB=name)
-    (work / "go.sum").write_bytes(mod.with_suffix(".sum").read_bytes())
-    subprocess.run([go, "mod", "edit", f"-require={name}@{version}"], cwd=work, env=env, check=True)
-    return version
-
-
-def verify(work, env, mode, expected, tests):
-    result = subprocess.run([go, "test", mode, *(["-race"] if coordinated else []), "-count=1", "-v", "."],
+def verify(work, env, expected, tests):
+    result = subprocess.run([go, "test", "-mod=readonly", *(["-race"] if coordinated else []), "-count=1", "-v", "."],
                             cwd=work, env=env, text=True, stdout=subprocess.PIPE)
     if result.returncode:
         raise SystemExit(result.stdout or f"{work.name}: go test failed")
@@ -115,11 +119,7 @@ for mod in modules:
         env = base.copy()
         subprocess.run([go, "mod", "init", "example.org/consumer"], cwd=work, env=env, check=True)
         version = target
-        mode = "-mod=readonly" if version else "-mod=mod"
-        if version:
-            subprocess.run([go, "get", f"{name}@{version}"], cwd=work, env=env, check=True)
-        else:
-            version = preview(mod, name, work, env)
+        subprocess.run([go, "get", f"{name}@{version}"], cwd=work, env=env, check=True)
         imports = f'package consumer\nimport _ "{name}"\n'
         if mod == core:
             imports += f'import _ "{name}/resource"\n'
@@ -129,7 +129,7 @@ for mod in modules:
         if coordinated:
             for dep in manifest.get("Require") or []:
                 if dep["Path"] == core_name or dep["Path"].startswith(core_name + "/"):
-                    if dep["Version"] != version:
+                    if not use_local and dep["Version"] != version:
                         raise SystemExit(f"{name}: unexpected dependency {dep}")
                     expected[dep["Path"]] = version
             if mod == core:
@@ -147,7 +147,7 @@ for mod in modules:
                 (work / src.name).write_bytes(src.read_bytes())
             tests.append("TestLogoutFailure")
 
-        verify(work, env, mode, expected, tests)
+        verify(work, env, expected, tests)
 
 
 if coordinated and not args.modules:
@@ -160,6 +160,8 @@ if coordinated and not args.modules:
             (work / src.name).write_bytes(src.read_bytes())
         deps = {d["Path"]: d["Version"] for d in manifest_at(suite)["Require"] if not d.get("Indirect")}
         expected = {name: target for name in deps if name == core_name or name.startswith(core_name + "/")}
+        if use_local:
+            deps.update(expected)
         if any(deps[name] != target for name in expected):
             raise SystemExit("providercheck must pin the same target as the public modules")
         subprocess.run([go, "mod", "init", "example.org/engines"], cwd=work, env=base, check=True)
@@ -168,6 +170,9 @@ if coordinated and not args.modules:
         # Populate sums for packages used only by the host's tests.
         subprocess.run([go, "list", "-mod=mod", "-deps", "-test", "."], cwd=work, env=base,
                        stdout=subprocess.DEVNULL, check=True)
-        verify(work, base, "-mod=readonly", expected, ["TestCompare", "TestPartialConsent", "TestSSOM14", "TestDiscoveryCapabilities", "TestDependencyOutages",
+        verify(work, base, expected, ["TestNamedEndpoints", "TestCompare", "TestPartialConsent", "TestSSOM14", "TestDiscoveryCapabilities", "TestDependencyOutages",
                "TestOfflineConsentSelection", "TestP2M3UpstreamOIDCFederation",
                "TestRegistryLogoutRecheck", "TestP1M2FositeEndToEnd", "TestP2RFCExtensionsFositeEndToEnd"])
+
+if args.preview:
+    migrations()

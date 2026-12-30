@@ -121,3 +121,43 @@ func TestNamedEndpoints(t *testing.T) {
 		})
 	}
 }
+
+func TestAssemblyRejectsUnsupportedFeatures(t *testing.T) {
+	const issuer = "https://op.example"
+	host := makeHost()
+	deps := ax.Dependencies{
+		Store: memory.New(), ClientRegistry: testClients(t, strings.Repeat("s", 32)),
+		Browser: ax.Browser{Login: host.login, Status: host, Policy: host.policy, UI: testUI(nil)},
+	}
+	base := s.NewStorage(s.NewUserStore(issuer))
+	for _, bad := range []func(*ax.Dependencies){
+		func(d *ax.Dependencies) { d.Browser.ConsentTTL = -1 },
+		func(d *ax.Dependencies) { d.Browser.ConsentTTL = 1 },
+		func(d *ax.Dependencies) {
+			d.Browser.Logout = func(http.ResponseWriter, *http.Request, ax.LogoutConfirmation) {}
+		},
+		func(d *ax.Dependencies) { d.Claims = ax.ReadProfile(nil) },
+	} {
+		d := deps
+		bad(&d)
+		if _, err := z.NewStorage(base, d, "api"); err == nil {
+			t.Fatal("accepted incomplete browser configuration")
+		}
+		if _, err := f.New(f.Config{Issuer: issuer, Audience: "api", Secret: strings.Repeat("s", 32)}, d); err == nil || !strings.Contains(err.Error(), "authxly:") {
+			t.Fatalf("expected validation before signing key setup, got %v", err)
+		}
+	}
+	for _, bad := range []func(*ax.Dependencies){
+		func(d *ax.Dependencies) { d.Tokens.Refresh = &ax.RefreshConfig{} },
+		func(d *ax.Dependencies) {
+			d.Tokens.AllowService = func(context.Context, ax.ServiceIdentity) (bool, error) { return true, nil }
+		},
+		func(d *ax.Dependencies) { d.Extensions.PAR = &ax.PARConfig{} },
+	} {
+		d := deps
+		bad(&d)
+		if _, err := z.NewStorage(base, d, "api"); err == nil {
+			t.Fatal("accepted unsupported service configuration")
+		}
+	}
+}

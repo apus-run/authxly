@@ -1,7 +1,6 @@
 """Release checks invoked by check_consumer.py --migration. Only uses disposable projects."""
 import json
 import re
-import shutil
 import sqlite3
 import subprocess
 import tempfile
@@ -10,6 +9,7 @@ from pathlib import Path
 
 
 def run(go, env, core, stable, current):
+    previous_release = stable[core] == "v0.3.0"
     maintenance = stable[core].startswith("v0.1.")
     fixtures = Path(__file__).parent / "testdata/migration"
     with tempfile.TemporaryDirectory(prefix="authxly-migration-") as tmp:
@@ -57,6 +57,12 @@ def run(go, env, core, stable, current):
                 "contrib/oidcclient": r"undefined: ax\.LoginRequest",
                 "contrib/zitadel": r"undefined: ax\.(Consent|LoginRequest)\b",
             }
+        if previous_release:
+            errors = {}
+        for adapter in ("contrib/fosite", "contrib/zitadel"):
+            removed = (r"undefined: ax\.(Provider|Routes|Decorator)|"
+                       r"has no field or method (UI|Login|Policy|Status|EndSession|Refresh|Device|PAR)\b")
+            errors[adapter] = f"{errors[adapter]}|{removed}" if adapter in errors else removed
         for module, old in stable.items():
             if module == core:
                 continue
@@ -84,9 +90,13 @@ def run(go, env, core, stable, current):
         # Compile the same application twice. Upgrading go.mod alone must
         # expose the old callbacks before we migrate the host source.
         host = project("host", stable)
-        for src in fixtures.glob("*_test.go"):
-            shutil.copy(src, host)
-        previous = "legacy.go" if maintenance else "v020.go"
+        previous = "current.go" if previous_release else ("legacy.go" if maintenance else "v020.go")
+        # All three previous hosts use the flat configuration from v0.3.0.
+        def fixture(name, old):
+            if old:
+                return subprocess.check_output(["git", "show", f"refs/tags/v0.3.0:scripts/testdata/migration/{name}"], cwd=fixtures)
+            return (fixtures / name).read_bytes()
+
         for legacy in (True, False):
             tag = stable[core] if legacy else current
             versions = stable if legacy else dict.fromkeys(stable, current)
@@ -94,12 +104,12 @@ def run(go, env, core, stable, current):
                 subprocess.run([go, "mod", "edit", *(f"-require={k}@{v}" for k, v in versions.items())],
                                cwd=host, env=env, check=True)
                 build(host, ["test", "-race", "-mod=mod", "-run", "^$", "."],
-                      r"unknown field (ID|Secret|Scopes)|h\.LookupClient undefined|undefined: ax\.Update"
-                      if maintenance else r"unknown field Consent|undefined: ax\.Consent\b|h\.Consent undefined")
+                      r"unknown field (Login|Status|Refresh|EndSession|AllowService|GrantIssued|UI|Consent|Device|Policy)\b|h\.(UI|LookupClient|Consent) undefined|undefined: ax\.(Consent|Update)\b|too many arguments in call to fosite.NewService")
             name = "old" if legacy else "new"
-            shutil.copy(fixtures / (previous if legacy else "current.go"), host / "directory.go")
+            (host / "host_test.go").write_bytes(fixture("host_test.go", legacy))
+            (host / "directory.go").write_bytes(fixture(previous if legacy else "current.go", legacy))
             if not legacy or not maintenance:
-                shutil.copy(fixtures / "registration.go", host)
+                (host / "registration.go").write_bytes(fixture("registration.go", legacy))
             for path in ("examples/service_test.go", "scripts/testdata/logout_test.go",
                          "scripts/testdata/zitadel/provider_test.go"):
                 # Only the legacy examples need the old API. The current
