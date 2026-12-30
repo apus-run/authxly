@@ -197,4 +197,13 @@ GOPROXY=direct python3 scripts/check_consumer.py --candidate
 - 每个公开模块均从空项目执行 `go get`，核对版本选择并执行只读竞态测试和 `go mod verify`。根模块另运行 [storetest](../scripts/testdata/store_test.go)，两个提供方另运行退出故障测试，Fosite 还运行机器授权示例。
 - 额外的双引擎宿主只使用公开 API，按[对照项目](../internal/providercheck/go.mod)选取测试依赖。复跑授权、登录、内省、撤销、退出、授权扩展、事务重试和提交结果未知等场景。临时 PostgreSQL 主备用例单独按 §5.1 验证。
 
-本节仅涉及候选版。§5.3 仍记录维护版。第三方模块代理的同步时间、生产数据库故障切换和租户切流需分别确认。
+**远端验收通过**　2026-12-30，macOS arm64。八个附注标签均指向 [`47bb602`](https://github.com/apus-run/authxly/commit/47bb602a498f8bcbc5ab5805ee2a590681af6c95)。通过 `GOPROXY=direct` 下载，逐项核对 Git 来源、模块校验和及 `go.mod` 校验和，均与发布前的隔离预演一致。
+
+| 验证环境 | 结果 |
+|---|---|
+| Go 1.25.8 独立根模块宿主 | `storetest.Run` 七组用例通过，模块列表只有宿主和 Authxly 根模块 |
+| Go 1.27.5 八个独立安装项目 | 安装、版本核对、只读竞态测试及模块校验全部通过，包含存储契约、机器授权示例和两套退出故障测试 |
+| Go 1.27.5 独立双引擎宿主 | 对照项目的内存存储测试通过，覆盖静态和外部目录、授权码、刷新、设备授权、令牌交换、内省、撤销、退出和异常恢复 |
+| 存储与仓库 | 从远端下载的 `storage/db` 和 `storage/rdb` 分别通过 SQLite 与 miniredis 测试。发布前关闭工作区完成全模块 `go vet`、竞态、PostgreSQL 主备及 Fosite 独立模式验证 |
+
+Fosite 安装仍有 §5.3 所述 Ristretto 撤回警告，未调整第三方依赖。第三方模块代理的同步时间、生产数据库故障切换和租户切流需分别确认。
