@@ -49,7 +49,7 @@ python3 scripts/check_consumer.py --preview
 
 [独立宿主验证](../scripts/check_consumer.py)关闭工作区，检查实际选版、模块校验和及执行结果。`--preview` 在临时文件代理中使用待发布版本，覆盖独立安装和全量迁移。rc.2、rc.1 和 v0.10.x 宿主先只升级依赖，用旧宿主源码编译并运行授权、机器授权示例及退出测试，然后在另一个临时目录完成正式切换和回退。旧版本缺少的交接探针由本仓库提供。
 
-在 `v1.0.0` 标签的检出目录执行以下命令，从 GitHub 验证正式版的独立安装、迁移与回退。
+在 `v1.0.0` 标签的检出目录执行以下命令，从 GitHub 验证正式版的独立安装、迁移与回退。 结果见[正式版远端验收](RELEASE_CANDIDATE.md#v100-远端验收)。
 
 ```sh
 GOPROXY=direct python3 scripts/check_consumer.py --released

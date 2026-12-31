@@ -2,6 +2,28 @@
 
 v1.0.0 已发布，八个模块使用相同版本号。安装与验证命令见[接口冻结约定](API_FREEZE.md#验证)。升级前请阅读[切换与回退方案](../tasks/spec-authxly-api-migration.md#v0100-升级与回退)。历史稳定版复验见 [v0.10.2 验收报告](https://github.com/apus-run/authxly/blob/1ec639c5ef072bfd5d24000392c2f3046259ec78/docs/RELEASE_CANDIDATE.md)。
 
+## v1.0.0 远端验收
+
+2026-12-31，macOS arm64。根模块及七个子模块的注释标签都指向 [221020b](https://github.com/apus-run/authxly/commit/221020b9f36d2ce3e4d0e2169c6e7f65b517390d)。[发布提交的 GitHub Actions](https://github.com/apus-run/authxly/actions/runs/52944126079) 已通过。
+
+分别使用空模块缓存从 GitHub 直连与公共 Go 代理下载。两个来源的八份模块清单、归档中每个文件和 16 个校验和均与发布预演一致。直连下载核对了 Git 仓库、标签和提交。公共代理上的八个 `@latest` 均解析到 `v1.0.0`。
+
+```sh
+GOPROXY=direct python3 scripts/check_consumer.py --released
+GOPROXY=direct python3 scripts/check_consumer.py --migration
+```
+
+| 验收项 | 结果 |
+|---|---|
+| 独立安装 | Go 1.27.5 下，八个独立项目及双引擎宿主关闭工作区、不使用本地替换，通过实际选版、只读竞态测试与模块校验 |
+| 根模块 | Go 1.25.8 的空项目仅依赖正式版根模块，通过 16 项存储契约、宿主接口和跨包错误契约 |
+| 旧宿主源码 | rc.2、rc.1 和三个 v0.10.x 版本的宿主仅升级依赖，原样运行授权、内省、退出故障及机器授权示例。五套基线的 80 组模块搭配全部可编译 |
+| 迁移回退 | 15 条路径均通过。240 组跨版本搭配中 160 组可编译，较早版本的 80 组已知接口差异按预期拒绝 |
+
+SQLite 上，七套基线完成同库切换及回退，八套更早的基线完成隔离交接与重复导入。16 次含延期任务或死信的降级均在导入前被拦截。15 次恢复各验证一条退出完成事件及一次业务效果。旧版本和第三方依赖可复用已下载的模块缓存。
+
+使用从远端安装的 rc.2 和 v1.0.0 构建交接探针。在 SQLite、MySQL、Redis 单机和三主节点集群上，由 rc.2 写入和领取任务、v1.0.0 接管并写入新任务、rc.2 再次接管。四种后端均保留状态、租约、队列顺序和到期边界。交接使用临时实例与合成数据。
+
 ## v1.0.0 发布前验收
 
 以 [rc.2 发布提交](https://github.com/apus-run/authxly/commit/4394251676d784e6573fa58ae3c881d033e49346) 为直接基线，继续执行[接口冻结约定](API_FREEZE.md)。下列命令在包含历史标签及所需依赖缓存的开发副本中运行，`--preview` 使用隔离文件代理。正式版远端验收应在八个标签发布后从对应提交执行 `--released` 和 `--migration`。
