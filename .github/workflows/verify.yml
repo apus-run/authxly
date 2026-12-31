@@ -7,12 +7,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.work
           cache-dependency-path: '**/go.sum'
       - run: ./verify.sh --workspace
-      - run: go run scripts/public_api.go | diff -u PUBLIC-API.txt -
+      - run: python3 scripts/check_api.py
       - run: python3 scripts/test_dependencies.py
       - run: python3 scripts/dependencies.py
       - run: SOAK_SECONDS=3 RACE=1 ./scripts/soak.sh

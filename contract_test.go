@@ -11,72 +11,24 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/internal/ledger"
 	"github.com/apus-run/authxly/internal/protocol"
-	"github.com/apus-run/authxly/model"
-	port "github.com/apus-run/authxly/store"
 )
 
 const rootModule = "github.com/apus-run/authxly"
 
-// Test both directions: consumers and third-party implementations must still compile.
-type registryContract interface {
-	Client(context.Context, ax.ClientID) (ax.Client, error)
-	VerifySecret(context.Context, ax.ClientID, string) error
+var rootPackages = []string{
+	rootModule, rootModule + "/model", rootModule + "/store", rootModule + "/storage/kv",
+	rootModule + "/storage/memory", rootModule + "/resource", rootModule + "/providertest", rootModule + "/storetest",
 }
 
 func TestClientDirectoryContract(t *testing.T) {
-	var _ registryContract = ledger.Ledger{}
-	var _ registryContract = (*ax.StaticClients)(nil)
-	var _ ax.ClientRegistry = registryContract(nil)
-}
-
-type readerContract interface {
-	port.QueueReader
-	Grant(context.Context, ax.GrantID) (ax.Grant, error)
-	GrantByFamily(context.Context, ax.FamilyID) (ax.Grant, error)
-	Token(context.Context, model.Digest) (model.Token, error)
-	Interaction(context.Context, ax.InteractionID) (model.Interaction, error)
-	Grants(context.Context, ax.GrantQuery) (ax.GrantPage, error)
-	State() port.StateReader
-}
-type txContract interface {
-	port.QueueTx
-	readerContract
-	CreateGrant(context.Context, ax.Grant) error
-	ActivateGrant(context.Context, model.Activation) error
-	RevokeGrant(context.Context, model.GrantRevocation) error
-	CreateToken(context.Context, model.Token) error
-	ConsumeToken(context.Context, model.Digest, time.Time) error
-	RevokeToken(context.Context, model.Digest, time.Time) error
-	PutInteraction(context.Context, model.Interaction) error
-	DeleteInteraction(context.Context, ax.InteractionID) error
-	AppendEvent(context.Context, ax.Event) error
-	StateTx() port.StateTx
-}
-type storeContract interface {
-	DeleteExpired(context.Context, time.Time, int) (int, error)
-	View(context.Context, func(ax.Reader) error) error
-	Update(context.Context, func(ax.Tx) error) error
-}
-
-func TestStoreContracts(t *testing.T) {
-	for _, pair := range [][2]reflect.Type{
-		{reflect.TypeFor[ax.Reader](), reflect.TypeFor[readerContract]()},
-		{reflect.TypeFor[ax.Store](), reflect.TypeFor[storeContract]()},
-		{reflect.TypeFor[ax.Tx](), reflect.TypeFor[txContract]()},
-	} {
-		got, want := pair[0], pair[1]
-		if got.Kind() != reflect.Interface || !got.Implements(want) || !want.Implements(got) {
-			t.Errorf("%v: method set differs from %v", got, want)
-		}
-	}
+	var _ ax.ClientRegistry = ledger.Ledger{}
+	var _ ax.ClientRegistry = (*ax.StaticClients)(nil)
 }
 
 func goListExport(t *testing.T, args ...string) []struct{ ImportPath, Export string } {
@@ -158,15 +110,14 @@ func collectForeignTypes(t types.Type, seen map[types.Type]bool, found map[strin
 // TestPublicAPIHasNoThirdPartyTypes guards the root module boundary so no
 // third-party named type can leak into exported declarations.
 func TestPublicAPIHasNoThirdPartyTypes(t *testing.T) {
-	targets := []string{rootModule, rootModule + "/resource", rootModule + "/providertest", rootModule + "/storage/memory", rootModule + "/storetest"}
 	exports := map[string]string{}
-	for _, p := range goListExport(t, append([]string{"-export", "-deps"}, targets...)...) {
+	for _, p := range goListExport(t, append([]string{"-export", "-deps"}, rootPackages...)...) {
 		exports[p.ImportPath] = p.Export
 	}
 	imp := importer.ForCompiler(token.NewFileSet(), "gc", func(path string) (io.ReadCloser, error) {
 		return os.Open(exports[path])
 	})
-	for _, pkgPath := range targets {
+	for _, pkgPath := range rootPackages {
 		pkg, err := imp.Import(pkgPath)
 		if err != nil {
 			t.Fatal(pkgPath, err)
@@ -186,7 +137,7 @@ func TestPublicAPIHasNoThirdPartyTypes(t *testing.T) {
 
 // TestCoreDependencies enforces zero third-party transitive dependencies in the root module.
 func TestCoreDependencies(t *testing.T) {
-	for _, target := range []string{rootModule, rootModule + "/resource", rootModule + "/providertest", rootModule + "/storage/memory", rootModule + "/storetest"} {
+	for _, target := range rootPackages {
 		for _, p := range goListExport(t, "-deps", target) {
 			if first, _, _ := strings.Cut(p.ImportPath, "/"); strings.Contains(first, ".") &&
 				p.ImportPath != rootModule && !strings.HasPrefix(p.ImportPath, rootModule+"/") {

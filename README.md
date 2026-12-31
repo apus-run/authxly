@@ -6,6 +6,8 @@ Authxly 是可嵌入 Go 应用的 OAuth 2.0、OpenID Connect 和 SSO 协议库�
 
 Fosite 和 ZITADEL 账本适配器共用 [Interactions](interactions.go) 和[同一套宿主页](examples/hostui.go)。策略先裁剪可选范围，用户再选择批准范围。记忆同意和离线授权均需显式选择。
 
+**v1.0.0-rc.1 开发进度**　[公开接口已冻结](docs/API_FREEZE.md)，沿用 v0.10.2 的模块路径、宿主接口和存储布局。下方安装命令仍指向最新正式版。
+
 ## 安装与能力范围
 
 按需选择下列模块。根模块要求 Go 1.25.0，子模块的最低版本见[模块清单](docs/RELEASE_CANDIDATE.md#3-模块与依赖)。
@@ -135,7 +137,7 @@ for {
 ```sh
 ./verify.sh --root-only
 ./verify.sh --workspace
-go run scripts/public_api.go | diff -u PUBLIC-API.txt -
+python3 scripts/check_api.py
 GOPROXY=direct python3 scripts/check_consumer.py --released
 GOPROXY=direct python3 scripts/check_consumer.py --migration
 ```

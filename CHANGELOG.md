@@ -2,6 +2,12 @@
 
 All notable changes to `authxly` are documented in this file.
 
+## [1.0.0-rc.1] - Unreleased
+
+- Freeze the public Go API of all eight modules at v0.10.2. Module paths, minimum Go versions and storage layouts are unchanged.
+- Compare the release snapshot and compiler exports against a pinned baseline. Check both callers and implementers in an independent Go project.
+- Run unchanged v0.10.x host code with the candidate dependencies before rehearsing cutover and rollback. See the [freeze policy](docs/API_FREEZE.md).
+
 ## [0.10.2] - 2026-12-31
 
 - After a small backward clock step, close the read snapshot and wait up to 100 ms before rechecking a user access or refresh token once. Preserve revocation on reuse of a consumed refresh token.

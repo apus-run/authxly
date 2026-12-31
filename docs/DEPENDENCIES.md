@@ -7,7 +7,7 @@
 ```sh
 python3 scripts/test_dependencies.py
 python3 scripts/dependencies.py
-go run scripts/public_api.go | diff -u PUBLIC-API.txt -
+python3 scripts/check_api.py
 ```
 
 [依赖检查](../scripts/dependencies.py)使用工作区工具链，逐个关闭工作区，核对模块清单、替换目标、排除项和 Authxly 版本。每个项目运行 `go mod tidy -diff`、`go mod verify` 和包含测试的 `go list -deps`。按模块路径和版本去重后，在空目录查询 `go list -m -retracted`。任何入选版本被撤回、查询结果缺失或重复都会导致失败。离线检查也拒绝清单及实际依赖图中选用 Ristretto v1.0.0 和 v1.0.1。

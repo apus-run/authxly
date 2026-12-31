@@ -10,8 +10,8 @@ from pathlib import Path
 
 
 def run(go, env, core, stable, current):
-    patch = stable[core] in ("v0.10.0", "v0.10.1")
-    previous_release = patch or stable[core] == "v0.9.0"
+    source_compatible = stable[core] in ("v0.10.0", "v0.10.1", "v0.10.2")
+    previous_release = source_compatible or stable[core] == "v0.9.0"
     in_place = previous_release or stable[core] == "v0.8.0"
     domain_api = in_place or stable[core] in ("v0.6.0", "v0.6.1", "v0.7.0")
     grouped = domain_api or stable[core] in ("v0.4.0", "v0.5.0")
@@ -98,7 +98,7 @@ def run(go, env, core, stable, current):
         for adapter in ("contrib/authnly", "contrib/authzly", "contrib/oidcclient",
                         "contrib/fosite", "contrib/zitadel", "storage/db", "storage/rdb"):
             errors[adapter] = f"{errors[adapter]}|{changed_id}" if adapter in errors else changed_id
-        if patch:
+        if source_compatible:
             # Every v0.10.x pairing must build. Never classify a failed
             # build as expected merely because an older baseline rejects it.
             errors.clear()
@@ -136,19 +136,36 @@ def run(go, env, core, stable, current):
                 return subprocess.check_output(["git", "show", f"refs/tags/{baseline}:scripts/testdata/migration/{name}"], cwd=fixtures)
             return (fixtures / name).read_bytes()
 
+        def previous_host(phase, binary="old", work=root):
+            result = subprocess.run([root / binary, "-test.run=^(TestPreviousHost|TestLogoutFailure|Example_service)$",
+                                     "-test.v", "-test.timeout=45s"], cwd=work, env=dict(env, AX_PHASE=phase),
+                                    text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            if result.returncode or any(f"--- PASS: {case} " not in result.stdout
+                                        for case in ("TestPreviousHost","TestLogoutFailure","Example_service")):
+                raise SystemExit(f"{stable[core]} {phase} failed\n{result.stdout}")
+            if phase == "recover":
+                print(next(line.strip() for line in result.stdout.splitlines() if "administrative logout:" in line))
+            print("PASS", binary, phase, flush=True)
+
         for legacy in (True, False):
             tag = stable[core] if legacy else current
             versions = stable if legacy else dict.fromkeys(stable, current)
             if not legacy:
                 subprocess.run([go, "mod", "edit", *(f"-require={k}@{v}" for k, v in versions.items())],
                                cwd=host, env=env, check=True)
-                build(host, ["test", "-race", "-mod=mod", "-run", "^$", "."],
-                      None if patch else r"undefined: (?:ax|authxly)\.(?:Ledger|ClientView|Consent|Update|Namespace|ProtectStore|Dependencies|Extensions)|"
-                      r"undefined: (?:f|fosite)\.Client|assignment mismatch: 1 variable but db.New returns 2 values|cannot use .*Prompt|unknown field (?:Login|Status|Refresh|EndSession|AllowService|GrantIssued|UI|Consent|Device|Policy)\b|"
-                      r"has no field or method (?:Set|Get|Delete|UI|LookupClient|Consent)\b|too many arguments in call to fosite.NewService")
-                if patch:
+                if source_compatible:
+                    # Run the unchanged host with only its dependencies upgraded.
+                    # Keep its database and handoff file apart from the real cutover.
+                    build(host, ["test", "-race", "-mod=mod", "-c", "-o", str(root / "unchanged"), "."])
                     selected(host, versions)
+                    previous_host("seed", "unchanged", host)
+                    previous_host("before", "unchanged", host)
                     print("PASS", stable[core], "host source unchanged", flush=True)
+                else:
+                    build(host, ["test", "-race", "-mod=mod", "-run", "^$", "."],
+                          r"undefined: (?:ax|authxly)\.(?:Ledger|ClientView|Consent|Update|Namespace|ProtectStore|Dependencies|Extensions)|"
+                          r"undefined: (?:f|fosite)\.Client|assignment mismatch: 1 variable but db.New returns 2 values|cannot use .*Prompt|unknown field (?:Login|Status|Refresh|EndSession|AllowService|GrantIssued|UI|Consent|Device|Policy)\b|"
+                          r"has no field or method (?:Set|Get|Delete|UI|LookupClient|Consent)\b|too many arguments in call to fosite.NewService")
             name = "old" if legacy else "new"
             (host / "host_test.go").write_bytes(fixture("host_test.go", legacy))
             (host / "directory.go").write_bytes(fixture(previous if legacy else "current.go", legacy))
@@ -157,10 +174,12 @@ def run(go, env, core, stable, current):
             if in_place:
                 files = ["rollback08_test.go"]
                 if previous_release:
-                    files = ["previous_test.go", "rollback10_test.go" if patch else "rollback09_test.go"]
+                    files = ["previous_test.go", "rollback10_test.go" if source_compatible else "rollback09_test.go"]
                 for file in files:
                     if legacy:
-                        (host / file).write_bytes((fixtures / file).read_bytes())
+                        # The v0.10.1+ tags include their own handoff probes.
+                        has_probe = stable[core] in ("v0.10.1", "v0.10.2")
+                        (host / file).write_bytes(fixture(file, has_probe))
                     else:
                         (host / file).unlink()
             for path in ("examples/service_test.go", "scripts/testdata/logout_test.go",
@@ -189,17 +208,6 @@ def run(go, env, core, stable, current):
             print("PASS", binary, phase, flush=True)
 
         if previous_release:
-            def previous_host(phase):
-                result = subprocess.run([root / "old", "-test.run=^(TestPreviousHost|TestLogoutFailure|Example_service)$",
-                                         "-test.v", "-test.timeout=45s"], cwd=root, env=dict(env, AX_PHASE=phase),
-                                        text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-                if result.returncode or any(f"--- PASS: {case} " not in result.stdout
-                                            for case in ("TestPreviousHost","TestLogoutFailure","Example_service")):
-                    raise SystemExit(f"{stable[core]} {phase} failed\n{result.stdout}")
-                if phase == "recover":
-                    print(next(line.strip() for line in result.stdout.splitlines() if "administrative logout:" in line))
-                print("PASS old", phase, flush=True)
-
             previous_host("seed")
             frozen = (root / "old.db").read_bytes()
             exercise("new", "old", "trial09")

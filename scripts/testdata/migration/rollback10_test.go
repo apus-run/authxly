@@ -1,4 +1,4 @@
-// Compiled only with the v0.10.0 host and its pinned modules.
+// API bindings for the v0.10.x host and its upgraded binary.
 package consumer
 
 import (
