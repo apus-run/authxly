@@ -2,11 +2,11 @@
 
 Authxly 是可嵌入 Go 应用的 OAuth 2.0、OpenID Connect 和 SSO 协议库。宿主提供账号、会话、授权策略和页面。根模块只使用 Go 标准库，协议引擎和持久存储按需引入。
 
-> **v0.10.2 已发布。** 从 v0.10.0 或 v0.10.1 升级无需修改宿主接口或存储布局。请同步升级所用模块。使用 Authority 统一装配，领域类型和存储端口分别由 [model](model) 和 [store](store) 定义。从 v0.9.0、v0.8.0 升级可沿用原分区，更早版本需要隔离迁移。见[升级与回退](tasks/spec-authxly-api-migration.md#v0100-升级与回退)。
+> **v1.0.0-rc.1 候选版已发布。** 从 v0.10.x 升级无需修改宿主接口或存储布局。请同步升级所用模块。使用 Authority 统一装配，领域类型和存储端口分别由 [model](model) 和 [store](store) 定义。从 v0.9.0、v0.8.0 升级可沿用原分区，更早版本需要隔离迁移。见[升级与回退](tasks/spec-authxly-api-migration.md#v0100-升级与回退)。
 
 Fosite 和 ZITADEL 账本适配器共用 [Interactions](interactions.go) 和[同一套宿主页](examples/hostui.go)。策略先裁剪可选范围，用户再选择批准范围。记忆同意和离线授权均需显式选择。
 
-**v1.0.0-rc.1 开发进度**　[公开接口已冻结](docs/API_FREEZE.md)，沿用 v0.10.2 的模块路径、宿主接口和存储布局。下方安装命令仍指向最新正式版。
+[公开接口已冻结](docs/API_FREEZE.md)。以下命令显式选择候选版。需要稳定版时，请统一使用 [v0.10.2](https://github.com/apus-run/authxly/tree/v0.10.2)。
 
 ## 安装与能力范围
 
@@ -14,12 +14,12 @@ Fosite 和 ZITADEL 账本适配器共用 [Interactions](interactions.go) 和[同
 
 ```sh
 # 保护业务 API，或只使用协议核心
-go get github.com/apus-run/authxly@v0.10.2
+go get github.com/apus-run/authxly@v1.0.0-rc.1
 
 # 按需安装提供方或上游 OIDC 客户端
-go get github.com/apus-run/authxly/contrib/fosite@v0.10.2
-go get github.com/apus-run/authxly/contrib/zitadel@v0.10.2
-go get github.com/apus-run/authxly/contrib/oidcclient@v0.10.2
+go get github.com/apus-run/authxly/contrib/fosite@v1.0.0-rc.1
+go get github.com/apus-run/authxly/contrib/zitadel@v1.0.0-rc.1
+go get github.com/apus-run/authxly/contrib/oidcclient@v1.0.0-rc.1
 ```
 
 | 业务需求 | 从这里开始 |
@@ -138,7 +138,7 @@ for {
 ./verify.sh --root-only
 ./verify.sh --workspace
 python3 scripts/check_api.py
-GOPROXY=direct python3 scripts/check_consumer.py --released
+GOPROXY=direct python3 scripts/check_consumer.py --candidate
 GOPROXY=direct python3 scripts/check_consumer.py --migration
 ```
 

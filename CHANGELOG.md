@@ -2,7 +2,7 @@
 
 All notable changes to `authxly` are documented in this file.
 
-## [1.0.0-rc.1] - Unreleased
+## [1.0.0-rc.1] - 2026-12-31
 
 - Freeze the public Go API of all eight modules at v0.10.2. Module paths, minimum Go versions and storage layouts are unchanged.
 - Compare the release snapshot and compiler exports against a pinned baseline. Check both callers and implementers in an independent Go project.

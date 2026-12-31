@@ -1,10 +1,20 @@
 # Authxly 发布与验收记录
 
-[v0.10.2](#53-正式版本安装验收) 修复短时回拨引起的内省异常，更新 Fosite 间接依赖。升级前请阅读[切换与回退方案](../tasks/spec-authxly-api-migration.md#v0100-升级与回退)。上一版见 [v0.10.1 验收报告](https://github.com/apus-run/authxly/blob/ca27db62098f26551d4e00312c0cc0ce789aa6f9/docs/RELEASE_CANDIDATE.md)。
+[v1.0.0-rc.1](#v100-rc1-候选版验收) 已发布，沿用 [v0.10.2](#53-正式版本安装验收) 的公开接口和存储布局。升级前请阅读[切换与回退方案](../tasks/spec-authxly-api-migration.md#v0100-升级与回退)。稳定版复验见 [v0.10.2 验收报告](https://github.com/apus-run/authxly/blob/1ec639c5ef072bfd5d24000392c2f3046259ec78/docs/RELEASE_CANDIDATE.md)。
+
+## v1.0.0-rc.1 候选版验收
+
+根模块和七个子模块使用同一候选版本。根标签为 `v1.0.0-rc.1`，子模块标签带目录前缀，例如 `storage/db/v1.0.0-rc.1`。在候选标签的检出目录运行以下命令。`--candidate` 检查八个模块和双引擎宿主，`--migration` 还会从 v0.10.2 开始逐版验证旧宿主。
+
+```sh
+python3 scripts/check_api.py
+GOPROXY=direct python3 scripts/check_consumer.py --candidate
+GOPROXY=direct python3 scripts/check_consumer.py --migration
+```
 
 ## v1.0.0-rc.1 本地冻结验收
 
-2026-12-31，macOS arm64。基线为 [v0.10.2 发布提交](https://github.com/apus-run/authxly/commit/97c515d42a0226d628de2e8b6d131e23dd610856)。本轮保留全部生产 Go 源码、公开快照、模块路径、工具链下限和存储布局。变更集中在[冻结检查](API_FREEZE.md)、测试、CI 和文档。尚未推送候选版标签。
+2026-12-31，macOS arm64。基线为 [v0.10.2 发布提交](https://github.com/apus-run/authxly/commit/97c515d42a0226d628de2e8b6d131e23dd610856)。本轮保留全部生产 Go 源码、公开快照、模块路径、工具链下限和存储布局。变更集中在[冻结检查](API_FREEZE.md)、测试、CI 和文档。本节记录标签发布前的本地预演。
 
 | 检查 | 结果 |
 |---|---|
@@ -344,7 +354,7 @@ python3 scripts/check_api.py
 
 ### 5.3 正式版本安装验收
 
-以下 §5.3 至 §5.5 对应 v0.10.2。复跑使用该标签下的脚本和示例。
+以下 §5.3 至 §5.5 对应稳定版 v0.10.2。复跑使用该标签下的脚本和示例。当前候选版请使用[候选版命令](#v100-rc1-候选版验收)。
 
 根模块与七个公开子模块统一使用 `v0.10.2`，例如数据库适配器标签为 `storage/db/v0.10.2`。脚本从 [Fosite 清单](../contrib/fosite/go.mod)读取目标版本并检查各模块的内部依赖。
 

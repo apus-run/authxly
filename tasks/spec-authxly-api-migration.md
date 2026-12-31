@@ -1,6 +1,6 @@
 # Authxly 破坏性 API 改版与迁移方案
 
-> **v0.10.2 已发布。** 从 v0.10.0 或 v0.10.1 升级可沿用宿主源码和原存储分区。切换或回退时先停写，交接检查点并核对在途任务。以下 v0.10.0 接口迁移步骤同样适用于从 v0.9.0 升级到 v0.10.2。历史接口见对应 Git 标签。参见[独立安装](../docs/RELEASE_CANDIDATE.md#53-正式版本安装验收)及[迁移回退演练](../docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)。
+> **v1.0.0-rc.1 候选版已发布。** 从 v0.10.x 升级可沿用宿主源码和原存储分区。切换或回退时先停写，交接检查点并核对在途任务。以下 v0.10.0 接口迁移步骤同样适用于从 v0.9.0 升级到 v1.0.0-rc.1。历史接口见对应 Git 标签。参见[独立安装](../docs/RELEASE_CANDIDATE.md#53-正式版本安装验收)及[迁移回退演练](../docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)。
 
 ## v0.10.0 升级与回退
 
@@ -38,7 +38,7 @@
 1. 从 v0.8.0 升级可沿用原数据库和队列，使用相同的 issuer、引擎、命名空间和密钥。自定义存储必须支持在同一事务删除旧交互并写入新 ID，完整保存 `Resume`、登录约束和确认摘要。按[存储契约](../store.go)复测。
 2. 为 `/interaction/resume` 预留路由，路径型 issuer 加上原路径前缀。更新中间件和日志脱敏，停止新交互，排空或等待在途登录、确认与恢复链接过期。旧版和新版不可混跑同一分区。
 3. 停写并停止 Worker，核对回执，记录检查点。新版先只读核对登记、凭据、会话、同意和任务，再恢复写入。需要回退时同样先排空交互并停写。旧版使用包含最新撤销和回执的原分区，禁止恢复过时快照。
-4. 从 v0.7.0 及更早版本升级仍需按下一节隔离迁移并重新授权。`python3 scripts/check_consumer.py --preview` 使用临时测试数据。正式版复验应在对应标签运行 `--released` 和 `--migration`。
+4. 从 v0.7.0 及更早版本升级仍需按下一节隔离迁移并重新授权。`python3 scripts/check_consumer.py --preview` 使用临时测试数据。在候选标签运行 `--candidate` 和 `--migration`，在稳定标签运行 `--released` 和 `--migration`。
 
 ## v0.8.0 存储升级与回退
 
@@ -244,7 +244,7 @@ type Store interface {
 
 ```sh
 export GOWORK=off
-version=v0.10.2
+version=v1.0.0-rc.1
 base=github.com/apus-run/authxly
 go get "$base@$version" "$base/storage/db@$version" "$base/storage/rdb@$version" \
   "$base/contrib/authnly@$version" "$base/contrib/authzly@$version" \
@@ -327,13 +327,13 @@ go test -mod=readonly -race ./...
 
 ### 演练结果与复跑
 
-开发分支执行 `python3 scripts/check_consumer.py --preview`，正式版在对应标签执行 `GOPROXY=direct python3 scripts/check_consumer.py --migration`。v0.8.0、v0.9.0、v0.10.0 和 v0.10.1 各在同一份 SQLite 数据库试运行和回退，旧宿主复核新版撤销、会话阻断和一次性退出效果。脚本关闭工作区，不使用本地替换。维护线至 v0.7.0 的八套宿主均使用隔离分区。迁移时按旧队列有效范围重建新队列，核对重复导入结果，写入后回退必须用最新状态建立恢复分区。结果、依赖条件和边界见[验收记录 §5.5](../docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)。演练仅操作临时测试数据。生产环境必须单独确认数据清单、密钥、检查点和切流授权。
+开发分支执行 `python3 scripts/check_consumer.py --preview`，正式版在对应标签执行 `GOPROXY=direct python3 scripts/check_consumer.py --migration`。v0.8.0、v0.9.0、v0.10.0、v0.10.1 和 v0.10.2 各在同一份 SQLite 数据库试运行和回退，旧宿主复核新版撤销、会话阻断和一次性退出效果。脚本关闭工作区，不使用本地替换。维护线至 v0.7.0 的八套宿主均使用隔离分区。迁移时按旧队列有效范围重建新队列，核对重复导入结果，写入后回退必须用最新状态建立恢复分区。结果、依赖条件和边界见[验收记录 §5.5](../docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)。演练仅操作临时测试数据。生产环境必须单独确认数据清单、密钥、检查点和切流授权。
 
 ### 模块发布顺序
 
 1. 保持现有模块路径，采用同一破坏性次版本系列。一个宿主构建中统一选择同一代根模块，不依赖两个同路径版本在同一进程共存。先发布根模块，含 `resource`、`storage/kv`、`storage/memory` 和 `storetest`。
 2. 更新 `storage/db` 和 `storage/rdb` 的事务实现。更新 `contrib/oidcclient` 的状态与账号存储，核对 `contrib/authnly` 与 `contrib/authzly` 的现有接口。随后更新 `contrib/fosite` 和 `contrib/zitadel`。每个公开子模块独立打标签并引用可解析的依赖版本。
-3. 最后迁移 `examples` 和 `internal/providercheck` 的装配与依赖引用。保留其本地测试用途。使用[独立安装脚本](../scripts/check_consumer.py)的 `--released` 选项复验各模块、两个引擎、静态与外部目录及存储契约。
+3. 最后迁移 `examples` 和 `internal/providercheck` 的装配与依赖引用。保留其本地测试用途。使用[独立安装脚本](../scripts/check_consumer.py)的 `--candidate`（候选版）或 `--released`（稳定版）选项复验各模块、两个引擎、静态与外部目录及存储契约。
 4. 使用 `--migration` 复验维护版、v0.2.0、v0.3.0、v0.4.0、v0.5.0、v0.6.0、v0.6.1、v0.7.0、v0.8.0 和 v0.9.0 分别与目标版本的混装、宿主升级及回退。确认远端标签和校验和与预演相符，向消费方提供整组锁定版本、升级说明和回退边界。
 
 ## 9. 取舍与后续范围
