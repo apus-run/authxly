@@ -8,6 +8,7 @@ import (
 
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/internal/endpoints"
+	"github.com/apus-run/authxly/internal/ledger"
 	"github.com/apus-run/authxly/internal/ssohttp"
 )
 
@@ -20,7 +21,7 @@ func (c Config) redirectAccessError(w http.ResponseWriter, r *http.Request, q ur
 	ssohttp.RedirectError(w, r, q.Get("redirect_uri"), code, q.Get("state"), c.Issuer)
 }
 
-func interaction(mux *endpoints.Router, db ax.Ledger, h Dependencies, c Config) error {
+func interaction(mux *endpoints.Router, db ledger.Ledger, h Dependencies, c Config) error {
 	flow := &ssohttp.Flow{Host: h, Audience: c.Audience, Issuer: func(context.Context) string { return c.Issuer }}
 	flow.IssueCode = func(ctx context.Context, a ssohttp.Approval) (string, error) { return c.authorize(ctx, flow, a) }
 

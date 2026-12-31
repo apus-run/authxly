@@ -17,6 +17,7 @@ import (
 	"time"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/ledger"
 )
 
 const rootModule = "github.com/apus-run/authxly"
@@ -28,7 +29,7 @@ type registryContract interface {
 }
 
 func TestClientDirectoryContract(t *testing.T) {
-	var _ registryContract = ax.Ledger{}
+	var _ registryContract = ledger.Ledger{}
 	var _ registryContract = (*ax.StaticClients)(nil)
 	var _ ax.ClientRegistry = registryContract(nil)
 }

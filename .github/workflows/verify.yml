@@ -1,0 +1,15 @@
+name: Verify
+on: [pull_request, push]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.work
+          cache-dependency-path: '**/go.sum'
+      - run: ./verify.sh --workspace
+      - run: python3 scripts/public_api.py | diff -u PUBLIC-API.txt -

@@ -15,13 +15,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coreos/go-oidc/v3/oidc"
+	"golang.org/x/oauth2"
+
 	ax "github.com/apus-run/authxly"
 	f "github.com/apus-run/authxly/contrib/fosite"
 	"github.com/apus-run/authxly/contrib/oidcclient"
 	"github.com/apus-run/authxly/storage/kv"
 	"github.com/apus-run/authxly/storage/memory"
-	"github.com/coreos/go-oidc/v3/oidc"
-	"golang.org/x/oauth2"
 )
 
 type testSession struct {
@@ -172,7 +173,7 @@ func TestP2M3UpstreamOIDCFederation(t *testing.T) {
 			Login:  downSessions,
 			Status: downSessions,
 			Policy: ax.PolicyFunc(func(_ context.Context, a ax.Access) (bool, error) { return a.Subject == "local-alice", nil }),
-			UI: testUI(func(w http.ResponseWriter, r *http.Request, p ax.Prompt) {
+			UI: testUI(func(w http.ResponseWriter, r *http.Request, p ax.FormPrompt) {
 				if p.Kind != ax.PromptConsent {
 					if _, err := r.Cookie("down_op"); err != nil {
 						upClient.BeginLogin()(w, r, p)
@@ -269,7 +270,7 @@ func TestP2M3UpstreamOIDCFederation(t *testing.T) {
 		r2, err := browser.Get(upAuthURL)
 		check(t, err)
 		r2 = follow(t, browser, r2)
-		var upConsent ax.Prompt
+		var upConsent ax.FormPrompt
 		check(t, json.NewDecoder(r2.Body).Decode(&upConsent))
 		r2.Body.Close()
 
@@ -304,11 +305,11 @@ func TestP2M3UpstreamOIDCFederation(t *testing.T) {
 		// 5. Browser follows /choose -> downstream consent JSON for local-alice.
 		r5, err := browser.Get(resumeURL)
 		check(t, err)
-		var login ax.Prompt
+		var login ax.FormPrompt
 		check(t, json.NewDecoder(r5.Body).Decode(&login))
 		r5.Body.Close()
 		r5 = resume(t, browser, downIssuer, login, "/choose")
-		var downConsent ax.Prompt
+		var downConsent ax.FormPrompt
 		check(t, json.NewDecoder(r5.Body).Decode(&downConsent))
 		r5.Body.Close()
 		if downConsent.Subject != "local-alice" {
@@ -364,7 +365,7 @@ func TestP2M3UpstreamOIDCFederation(t *testing.T) {
 		r2, err := browser.Get(r1.Header.Get("Location"))
 		check(t, err)
 		r2 = follow(t, browser, r2)
-		var upConsent ax.Prompt
+		var upConsent ax.FormPrompt
 		check(t, json.NewDecoder(r2.Body).Decode(&upConsent))
 		r2.Body.Close()
 

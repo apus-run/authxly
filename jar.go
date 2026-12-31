@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/apus-run/authxly/internal/ledger"
 )
 
 const (
@@ -114,7 +116,7 @@ func VerifyRequestObject(in JARVerifyInput) (url.Values, error) {
 		if hdr.Kid != "" && k.ID != hdr.Kid {
 			continue
 		}
-		if verifyDPoPSignature(hdr.Alg, k.Public, signingInput, sigBytes) {
+		if ledger.VerifySignature(hdr.Alg, k.Public, signingInput, sigBytes) {
 			verified = true
 			break
 		}

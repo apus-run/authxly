@@ -9,20 +9,22 @@ import (
 	"slices"
 	"strings"
 
+	jose "github.com/go-jose/go-jose/v4"
+
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/internal/check"
 	"github.com/apus-run/authxly/internal/endpoints"
+	"github.com/apus-run/authxly/internal/ledger"
 	"github.com/apus-run/authxly/internal/ssohttp"
-	jose "github.com/go-jose/go-jose/v4"
 )
 
-func (c Config) checkBinding(ctx context.Context, db ax.Ledger, h Dependencies, hash string, userInfo bool) (ax.AccessToken, error) {
+func (c Config) checkBinding(ctx context.Context, db ledger.Ledger, h Dependencies, hash string, userInfo bool) (ledger.AccessToken, error) {
 	token, err := db.InspectAccessToken(ctx, hash)
 	if err != nil {
-		return ax.AccessToken{}, err
+		return ledger.AccessToken{}, err
 	}
 	if token.ID == "" || userInfo && (!slices.Contains(token.Scopes, "openid") || token.Audience != c.Audience) {
-		return ax.AccessToken{}, ax.ErrDenied
+		return ledger.AccessToken{}, ax.ErrDenied
 	}
 	a := token.Access()
 	ref := string(token.SessionRef)
@@ -72,7 +74,7 @@ func New(c Config, h Dependencies, layers ...ax.EndpointMiddleware) (http.Handle
 	if err := c.prepareClients(&h); err != nil {
 		return nil, err
 	}
-	db := ax.Ledger{Store: h.Store, Issuer: c.Issuer, Registry: h.ClientRegistry}
+	db := ledger.Ledger{Store: h.Store, Issuer: c.Issuer, Registry: h.ClientRegistry}
 	keys, err := c.signingKeys(h.KeySet)
 	if err != nil {
 		return nil, err

@@ -8,12 +8,13 @@ import (
 	"slices"
 	"testing"
 
-	ax "github.com/apus-run/authxly"
-	z "github.com/apus-run/authxly/contrib/zitadel"
-	"github.com/apus-run/authxly/storage/memory"
 	s "github.com/zitadel/oidc/v3/example/server/storage"
 	"github.com/zitadel/oidc/v3/pkg/oidc"
 	"github.com/zitadel/oidc/v3/pkg/op"
+
+	ax "github.com/apus-run/authxly"
+	z "github.com/apus-run/authxly/contrib/zitadel"
+	"github.com/apus-run/authxly/storage/memory"
 )
 
 // A22: the same confidential, code-only setup must advertise the same flows.
@@ -27,7 +28,7 @@ func TestDiscoveryCapabilities(t *testing.T) {
 			Login:  host.login,
 			Status: host,
 			Policy: host.policy,
-			UI:     testUI(func(http.ResponseWriter, *http.Request, ax.Prompt) { t.Fatal("unexpected consent") }),
+			UI:     testUI(func(http.ResponseWriter, *http.Request, ax.FormPrompt) { t.Fatal("unexpected consent") }),
 		},
 	}
 	read := func(t *testing.T, handler http.Handler) oidc.DiscoveryConfiguration {

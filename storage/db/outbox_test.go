@@ -10,6 +10,7 @@ import (
 	"time"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/ledger"
 )
 
 // The child commits the consumer's effect, then fails before acknowledging
@@ -18,9 +19,9 @@ func TestOutboxRestart(t *testing.T) {
 	const crashExit = 42
 	const modeEnv = "AUTHXLY_OUTBOX_CHILD"
 	start := time.Unix(1700000000, 0).UTC()
-	open := func(t *testing.T, path string) ax.Ledger {
+	open := func(t *testing.T, path string) ledger.Ledger {
 		store, _ := openSQLiteStore(t, path)
-		return ax.Ledger{Store: store, Issuer: "https://op.example", Now: func() time.Time { return start }}
+		return ledger.Ledger{Store: store, Issuer: "https://op.example", Now: func() time.Time { return start }}
 	}
 	if mode := os.Getenv(modeEnv); mode != "" {
 		ctx := t.Context()

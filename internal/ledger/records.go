@@ -1,6 +1,9 @@
-package authxly
+package ledger
 
-import "time"
+import (
+	"slices"
+	"time"
+)
 
 // Digest is a storage identifier supplied by the protocol adapter, never a
 // bearer credential. All credential kinds share the same identifier space.
@@ -32,9 +35,18 @@ type Token struct {
 	External                              bool
 }
 
-// Interaction holds exactly one pending browser step. Its identifier
-// and deadline remain stable through a provider confirmation.
+// Continuation is a short-lived decision waiting for the originating browser.
+type Continuation struct {
+	AuthTime            time.Time
+	Subject, SessionRef string
+	Deny                bool
+	Decision            GrantDecision
+}
+
+// Interaction holds exactly one browser step. A trusted decision rotates
+// its identifier and preserves the deadline. Provider confirmation is in place.
 type Interaction struct {
+	Resume               *Continuation `json:",omitempty"`
 	ID                   InteractionID
 	CreatedAt, ExpiresAt time.Time
 	Login                *LoginState   `json:",omitempty"`
@@ -54,6 +66,17 @@ func (i Interaction) Validate() error {
 	if i.ID == "" || i.CreatedAt.IsZero() || !i.ExpiresAt.After(i.CreatedAt) {
 		return ErrInvalid
 	}
+	if c := i.Resume; c != nil {
+		if c.Subject == "" || c.SessionRef == "" || i.Logout != nil {
+			return ErrInvalid
+		}
+		if i.Login != nil && (c.AuthTime.IsZero() || c.Deny || len(c.Decision.Scopes) != 0) {
+			return ErrInvalid
+		}
+		if p := i.Consent; p != nil && (c.Subject != string(p.Grant.Subject) || c.SessionRef != string(p.Grant.SessionRef) || !c.Deny && !c.Decision.ValidFor(p.Grant.Scopes)) {
+			return ErrInvalid
+		}
+	}
 	switch {
 	case i.Login != nil && i.Consent == nil && i.Logout == nil && i.Login.At.Equal(i.CreatedAt):
 	case i.Logout != nil && i.Consent == nil && i.Login == nil && i.Logout.At.Equal(i.CreatedAt):
@@ -66,6 +89,7 @@ func (i Interaction) Validate() error {
 
 // Confirmation binds one native provider callback to the approved session.
 type Confirmation struct {
+	Verifier   Digest
 	SessionRef SessionRef
 	Decision   GrantDecision
 }
@@ -102,4 +126,19 @@ type GrantPage struct {
 func (q GrantQuery) Match(g Grant) bool {
 	return (q.Subject != "" || q.ClientID != "" || q.SessionRef != "") &&
 		(q.Issuer == "" || q.Issuer == g.Issuer) && (q.Subject == "" || q.Subject == g.Subject) && (q.ClientID == "" || q.ClientID == g.ClientID) && (q.SessionRef == "" || q.SessionRef == g.SessionRef)
+}
+
+// GrantDecision requires an explicit, nonempty selection.
+type GrantDecision struct {
+	Scopes            []string
+	Remember, Offline bool
+}
+
+func validSelection(scopes, offered []string) bool {
+	return ScopeSubset(scopes, offered) && (!slices.Contains(offered, "openid") || slices.Contains(scopes, "openid"))
+}
+
+// ValidFor checks the selected scopes and separate offline consent against the offer.
+func (d GrantDecision) ValidFor(offered []string) bool {
+	return validSelection(d.Scopes, offered) && d.Offline == slices.Contains(d.Scopes, "offline_access")
 }

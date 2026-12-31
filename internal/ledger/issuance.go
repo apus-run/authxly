@@ -1,4 +1,4 @@
-package authxly
+package ledger
 
 import (
 	"context"
@@ -197,7 +197,7 @@ func (l Ledger) resolveAccess(ctx context.Context, r Reader, id Digest, now time
 		}
 		t, owner, err := l.resolve(ctx, r, p.TokenHash, KindAccess, now)
 		if err != nil || owner.ID != p.GrantID || owner.FamilyID != p.FamilyID || owner.Parent.Depth != p.Depth-1 ||
-			owner.Subject != g.Subject || owner.SessionRef != g.SessionRef || tok.ExpiresAt.After(t.ExpiresAt) || !scopeSubset(tok.Scopes, t.Scopes) {
+			owner.Subject != g.Subject || owner.SessionRef != g.SessionRef || tok.ExpiresAt.After(t.ExpiresAt) || !ScopeSubset(tok.Scopes, t.Scopes) {
 			return AccessToken{}, nil, err
 		}
 		if p.ActorSubject != "" {

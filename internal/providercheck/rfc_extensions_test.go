@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -22,12 +23,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coreos/go-oidc/v3/oidc"
+	"golang.org/x/oauth2"
+
 	ax "github.com/apus-run/authxly"
 	f "github.com/apus-run/authxly/contrib/fosite"
 	"github.com/apus-run/authxly/storage/kv"
 	"github.com/apus-run/authxly/storage/memory"
-	"github.com/coreos/go-oidc/v3/oidc"
-	"golang.org/x/oauth2"
 )
 
 func signES256JWT(t *testing.T, priv *ecdsa.PrivateKey, header, claims map[string]any) string {
@@ -86,7 +88,6 @@ func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 	issuer := "https://" + srv.Listener.Addr().String()
 	store := &ackStore{Store: kv.Namespace(memory.New(), issuer)}
 	scopedStore := store
-	ledger := ax.Ledger{Store: scopedStore, Issuer: issuer}
 
 	opKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	check(t, err)
@@ -98,7 +99,7 @@ func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 	fapiSecret := oauth2.GenerateVerifier()
 	deviceSecret := oauth2.GenerateVerifier()
 
-	var denyDevice atomic.Bool
+	var denyDevice, limited atomic.Bool
 	config := f.Config{
 		Issuer:   issuer,
 		Audience: "api",
@@ -115,7 +116,7 @@ func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 				ID:           "tv",
 				RedirectURIs: []string{callback},
 
-				Scopes: []string{"read"},
+				Scopes: []string{"read", "write"},
 			}},
 		},
 	}
@@ -142,9 +143,15 @@ func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 		Extensions: ax.Extensions{
 			Device: &ax.DeviceConfig{
 				VerificationURI: issuer + "/device",
-				TTL:             5 * time.Minute,
-				Interval:        5 * time.Second,
-				AccessTTL:       5 * time.Minute,
+				AllowLookup: func(context.Context) error {
+					if limited.Load() {
+						return ax.ErrDenied
+					}
+					return nil
+				},
+				TTL:       5 * time.Minute,
+				Interval:  5 * time.Second,
+				AccessTTL: 5 * time.Minute,
 			},
 			Exchange: &ax.ExchangeConfig{
 				AllowDelegation: true,
@@ -400,7 +407,7 @@ func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 		res, err := browser.Get(authURL)
 		check(t, err)
 		res = follow(t, browser, res)
-		var consent ax.Prompt
+		var consent ax.FormPrompt
 		check(t, json.NewDecoder(res.Body).Decode(&consent))
 		res.Body.Close()
 		if res.StatusCode != http.StatusOK || consent.ID == "" {
@@ -613,7 +620,7 @@ func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 	{
 		store.failAt.Store(1)
 		unknownCommit(postForm("/device/authorize", "tv", deviceSecret, "", url.Values{"scope": {"read"}}))
-		status, body := postForm("/device/authorize", "tv", deviceSecret, "", url.Values{"scope": {"read"}})
+		status, body := postForm("/device/authorize", "tv", deviceSecret, "", url.Values{"scope": {"read write"}})
 		if status != http.StatusOK {
 			t.Fatalf("POST /device/authorize failed: status=%d body=%s", status, body)
 		}
@@ -651,10 +658,38 @@ func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 		}
 
 		// The provider builds the device record from the stored request.
-		approved, err := devices.Approve(t.Context(), f.DeviceApproval{UserCode: devResp.UserCode, Subject: "alice", Session: ax.SessionRef(sessionRef)})
+		offer, ok, err := devices.Lookup(t.Context(), devResp.UserCode)
 		check(t, err)
-		if !approved {
-			t.Fatal("ApproveDevice returned approved=false")
+		if !ok || offer.RequestID == "" || strings.Join(offer.Scopes, " ") != "read write" {
+			t.Fatal("bad device offer")
+		}
+		if err := devices.Deny(t.Context(), devResp.UserCode, "stale"); !ax.IsDenied(err) {
+			t.Fatal("stale device denial")
+		}
+		decision := f.DeviceDecision{UserCode: devResp.UserCode, RequestID: offer.RequestID, Identity: ax.Identity{Subject: "alice", SessionRef: sessionRef, AuthTime: time.Now()}}
+		limited.Store(true)
+		if _, _, err := devices.Lookup(t.Context(), "bad"); !ax.IsDenied(err) {
+			t.Fatalf("lookup not limited: %v", err)
+		}
+		if err := devices.Deny(t.Context(), devResp.UserCode, offer.RequestID); !ax.IsDenied(err) {
+			t.Fatalf("denial not limited: %v", err)
+		}
+		limited.Store(false)
+		for _, invalid := range [][]string{nil, {"read", "read"}, {"admin"}} {
+			decision.Scopes = invalid
+			if err := devices.Approve(t.Context(), decision); !ax.IsDenied(err) {
+				t.Fatalf("invalid scopes %v: %v", invalid, err)
+			}
+		}
+		decision.Scopes = []string{"read"}
+		denyDevice.Store(true)
+		if err := devices.Approve(t.Context(), decision); !ax.IsDenied(err) {
+			t.Fatalf("policy denial: %v", err)
+		}
+		denyDevice.Store(false)
+		check(t, devices.Approve(t.Context(), decision))
+		if err := devices.Approve(t.Context(), decision); !ax.IsDenied(err) {
+			t.Fatalf("decision replay: %v", err)
 		}
 
 		denyDevice.Store(true)
@@ -663,7 +698,10 @@ func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 		if status != 400 || !strings.Contains(string(body), "access_denied") {
 			t.Fatalf("device policy denial: %d", status)
 		}
-		if ok, err := ledger.Committed(t.Context(), "grant", fmt.Sprintf("%x", sha256.Sum256([]byte(devResp.DeviceCode)))); err != nil || ok {
+		if err := scopedStore.View(t.Context(), func(r ax.Reader) error {
+			_, err := r.Grant(t.Context(), ax.GrantID(fmt.Sprintf("%x", sha256.Sum256([]byte(devResp.DeviceCode)))))
+			return err
+		}); !errors.Is(err, ax.ErrNotFound) {
 			t.Fatal("grant committed before policy approval")
 		}
 
@@ -725,8 +763,7 @@ func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 	// Keep one unrevoked sibling as a control: only Cleanup sees the
 	// advanced clock. The HTTP handler still uses the real clock.
 	inspect(userAccessToken, "api", "fapi", "openid read")
-	ledger.Now = func() time.Time { return time.Now().Add(2 * time.Hour) }
-	removed, err := ledger.Cleanup(t.Context(), 100)
+	removed, err := scopedStore.DeleteExpired(t.Context(), time.Now().Add(2*time.Hour), 100)
 	if err != nil || removed == 0 {
 		t.Fatalf("cleanup: %d, %v", removed, err)
 	}

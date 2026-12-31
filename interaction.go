@@ -5,54 +5,26 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"time"
 
 	"github.com/apus-run/authxly/internal/browser"
 )
 
 // UI is called once at assembly. Return a local path and its GET/POST handler.
-type UI func(Interactions) (string, http.Handler)
+type UI func(FormInteractions) (string, http.Handler)
 
-// Interactions uses the request context and interaction ID captured by Bind.
+// FormInteractions uses the request context and interaction ID captured by Bind.
 // Use Get on GET and one of Resume, Approve or Deny on POST.
-type Interactions interface {
-	Get(Binding) (Prompt, error)
+type FormInteractions interface {
+	Get(Binding) (FormPrompt, error)
 	Resume(Binding) (Redirect, error)
 	Approve(Binding, GrantDecision) (Redirect, error)
 	Deny(Binding) (Redirect, error)
 }
 
-type PromptKind string
-
-const (
-	PromptLogin          PromptKind = "login"
-	PromptReauthenticate PromptKind = "reauthenticate"
-	PromptConsent        PromptKind = "consent"
-)
-
-// Prompt contains only display data and one-use form values.
-type Prompt struct {
-	Action                      string // issuer-prefixed form target without query parameters
-	Kind                        PromptKind
-	ID, CSRF, ClientID, Subject string
-	Scopes                      []string
-	Force                       bool
-	MaxAge                      *time.Duration
-}
-
-// GrantDecision requires an explicit, nonempty selection.
-type GrantDecision struct {
-	Scopes            []string
-	Remember, Offline bool
-}
-
-func validSelection(scopes, offered []string) bool {
-	return scopeSubset(scopes, offered) && (!slices.Contains(offered, "openid") || slices.Contains(scopes, "openid"))
-}
-
-// ValidFor checks the selected scopes and separate offline consent against the offer.
-func (d GrantDecision) ValidFor(offered []string) bool {
-	return validSelection(d.Scopes, offered) && d.Offline == slices.Contains(d.Scopes, "offline_access")
+// FormPrompt adds the HTTP form target and CSRF token to a protocol prompt.
+type FormPrompt struct {
+	Prompt
+	Action, CSRF string
 }
 
 // Binding is opaque and valid only for the incoming interaction request.
@@ -97,11 +69,11 @@ func Bind(r *http.Request) (Binding, error) {
 // approve. Approval uses repeated scope fields and optional remember=yes and
 // offline=yes checkboxes. Only the separate offline checkbox adds offline_access.
 // For a custom form protocol, implement UI directly.
-func FormUI(path string, render func(http.ResponseWriter, *http.Request, Prompt)) UI {
+func FormUI(path string, render func(http.ResponseWriter, *http.Request, FormPrompt)) UI {
 	if render == nil {
 		return nil
 	}
-	return func(ui Interactions) (string, http.Handler) {
+	return func(ui FormInteractions) (string, http.Handler) {
 		return path, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			b, err := Bind(r)
 			if err != nil {
@@ -135,7 +107,7 @@ func interactionError(w http.ResponseWriter, err error) {
 	w.WriteHeader(http.StatusServiceUnavailable)
 }
 
-func submitInteraction(ui Interactions, b Binding, form url.Values) (Redirect, error) {
+func submitInteraction(ui FormInteractions, b Binding, form url.Values) (Redirect, error) {
 	if len(form["decision"]) != 1 {
 		return Redirect{}, ErrDenied
 	}

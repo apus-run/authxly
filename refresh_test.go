@@ -10,10 +10,11 @@ import (
 	"time"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/ledger"
 	"github.com/apus-run/authxly/storage/memory"
 )
 
-func seedGrant(t *testing.T, ctx context.Context, l ax.Ledger, id, code, ref, sub, clientID string, now time.Time) []byte {
+func seedGrant(t *testing.T, ctx context.Context, l ledger.Ledger, id, code, ref, sub, clientID string, now time.Time) []byte {
 	t.Helper()
 	registerTestClient(t, l, clientID, ax.GrantTypeAuthorizationCode, ax.GrantTypeRefreshToken)
 	payload, _ := json.Marshal(ax.Access{Subject: sub, ClientID: clientID, Audience: "api", Scopes: []string{"case.read", "offline_access"}})
@@ -30,10 +31,10 @@ func seedGrant(t *testing.T, ctx context.Context, l ax.Ledger, id, code, ref, su
 func TestRefreshRotationAndReuseRevokesFamily(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
-	l := ax.Ledger{Store: memory.New(), Issuer: "https://id.example.org", Now: func() time.Time { return now }}
+	l := ledger.Ledger{Store: memory.New(), Issuer: "https://id.example.org", Now: func() time.Time { return now }}
 	seedGrant(t, ctx, l, "p1", "code1", "sess1", "u1", "app-a", now)
 
-	ok, err := l.PublishWithRefresh(ctx, ax.RefreshIssue{GrantID: "code1", SessionRef: "sess1", AccessHash: "at1", FamilyID: "fam1", RefreshHash: "rt1", TTL: 24 * time.Hour})
+	ok, err := l.PublishWithRefresh(ctx, ledger.RefreshIssue{GrantID: "code1", SessionRef: "sess1", AccessHash: "at1", FamilyID: "fam1", RefreshHash: "rt1", TTL: 24 * time.Hour})
 	if err != nil || !ok {
 		t.Fatalf("PublishWithRefresh: ok=%v err=%v", ok, err)
 	}
@@ -45,13 +46,13 @@ func TestRefreshRotationAndReuseRevokesFamily(t *testing.T) {
 	}
 
 	// Single-use rotation: rt1 -> rt2, at2.
-	rg, rotated, err := l.RotateRefresh(ctx, ax.Rotation{RefreshHash: "rt1", NextRefreshHash: "rt2", AccessHash: "at2", TTL: 24 * time.Hour, ClientID: "app-a"})
+	rg, rotated, err := l.RotateRefresh(ctx, ledger.Rotation{RefreshHash: "rt1", NextRefreshHash: "rt2", AccessHash: "at2", TTL: 24 * time.Hour, ClientID: "app-a"})
 	if err != nil || !rotated || rg.FamilyID != "fam1" {
 		t.Fatalf("RotateRefresh(rt1): rg=%+v rotated=%v err=%v", rg, rotated, err)
 	}
 
 	// Non-owning client presenting used rt1 must NOT revoke app-a's family.
-	if _, rotated, err := l.RotateRefresh(ctx, ax.Rotation{RefreshHash: "rt1", NextRefreshHash: "rtX", AccessHash: "atX", TTL: 24 * time.Hour, ClientID: "app-b"}); err != nil || rotated {
+	if _, rotated, err := l.RotateRefresh(ctx, ledger.Rotation{RefreshHash: "rt1", NextRefreshHash: "rtX", AccessHash: "atX", TTL: 24 * time.Hour, ClientID: "app-b"}); err != nil || rotated {
 		t.Fatalf("non-owner replay must not rotate: rotated=%v err=%v", rotated, err)
 	}
 	if rg, _, err := l.InspectRefreshToken(ctx, "rt2"); err != nil || rg.FamilyID != "fam1" {
@@ -63,7 +64,7 @@ func TestRefreshRotationAndReuseRevokesFamily(t *testing.T) {
 		t.Fatalf("PeekRefresh(rt1) expected reused=true found=true, got reused=%v found=%v err=%v", reused, found, err)
 	}
 	for range 2 {
-		if _, rotated, err := l.RotateRefresh(ctx, ax.Rotation{RefreshHash: "rt1", NextRefreshHash: "rt3", AccessHash: "at3", TTL: 24 * time.Hour, ClientID: "app-a"}); err != nil || rotated {
+		if _, rotated, err := l.RotateRefresh(ctx, ledger.Rotation{RefreshHash: "rt1", NextRefreshHash: "rt3", AccessHash: "at3", TTL: 24 * time.Hour, ClientID: "app-a"}); err != nil || rotated {
 			t.Fatalf("replay must fail rotation: rotated=%v err=%v", rotated, err)
 		}
 	}
@@ -92,9 +93,9 @@ func TestRefreshRotationAndReuseRevokesFamily(t *testing.T) {
 func TestRefreshConcurrentRotationTriggersReuse(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
-	l := ax.Ledger{Store: memory.New(), Now: func() time.Time { return now }}
+	l := ledger.Ledger{Store: memory.New(), Now: func() time.Time { return now }}
 	seedGrant(t, ctx, l, "p1", "code1", "sess1", "u1", "app-a", now)
-	if ok, err := l.PublishWithRefresh(ctx, ax.RefreshIssue{GrantID: "code1", SessionRef: "sess1", AccessHash: "at1", FamilyID: "fam1", RefreshHash: "rt1", TTL: time.Hour}); err != nil || !ok {
+	if ok, err := l.PublishWithRefresh(ctx, ledger.RefreshIssue{GrantID: "code1", SessionRef: "sess1", AccessHash: "at1", FamilyID: "fam1", RefreshHash: "rt1", TTL: time.Hour}); err != nil || !ok {
 		t.Fatalf("PublishWithRefresh: ok=%v err=%v", ok, err)
 	}
 
@@ -104,7 +105,7 @@ func TestRefreshConcurrentRotationTriggersReuse(t *testing.T) {
 		wg.Add(1)
 		go func(idx int, s string) {
 			defer wg.Done()
-			_, ok, err := l.RotateRefresh(ctx, ax.Rotation{RefreshHash: "rt1", NextRefreshHash: "rt-" + s, AccessHash: "at-" + s, TTL: time.Hour, ClientID: "app-a"})
+			_, ok, err := l.RotateRefresh(ctx, ledger.Rotation{RefreshHash: "rt1", NextRefreshHash: "rt-" + s, AccessHash: "at-" + s, TTL: time.Hour, ClientID: "app-a"})
 			if err != nil {
 				t.Errorf("goroutine %d error: %v", idx, err)
 			}
@@ -135,21 +136,21 @@ func TestRefreshConcurrentRotationTriggersReuse(t *testing.T) {
 func TestRefreshOnlineVsOfflineCentralLogout(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
-	l := ax.Ledger{Store: memory.New(), Now: func() time.Time { return now }}
+	l := ledger.Ledger{Store: memory.New(), Now: func() time.Time { return now }}
 
 	// 1. Online family.
 	seedGrant(t, ctx, l, "p-on", "c-on", "sess1", "u1", "app-a", now)
-	if ok, err := l.PublishWithRefresh(ctx, ax.RefreshIssue{GrantID: "c-on", SessionRef: "sess1", AccessHash: "at-on", FamilyID: "fam-on", RefreshHash: "rt-on", TTL: 24 * time.Hour}); err != nil || !ok {
+	if ok, err := l.PublishWithRefresh(ctx, ledger.RefreshIssue{GrantID: "c-on", SessionRef: "sess1", AccessHash: "at-on", FamilyID: "fam-on", RefreshHash: "rt-on", TTL: 24 * time.Hour}); err != nil || !ok {
 		t.Fatalf("PublishWithRefresh online: ok=%v err=%v", ok, err)
 	}
 	// 2. Offline family NOT surviving logout.
 	seedGrant(t, ctx, l, "p-off-no", "c-off-no", "sess1", "u1", "app-a", now)
-	if ok, err := l.PublishWithRefresh(ctx, ax.RefreshIssue{GrantID: "c-off-no", SessionRef: "sess1", AccessHash: "at-off-no", FamilyID: "fam-off-no", RefreshHash: "rt-off-no", TTL: 24 * time.Hour, Offline: true}); err != nil || !ok {
+	if ok, err := l.PublishWithRefresh(ctx, ledger.RefreshIssue{GrantID: "c-off-no", SessionRef: "sess1", AccessHash: "at-off-no", FamilyID: "fam-off-no", RefreshHash: "rt-off-no", TTL: 24 * time.Hour, Offline: true}); err != nil || !ok {
 		t.Fatalf("PublishWithRefresh offline(no): ok=%v err=%v", ok, err)
 	}
 	// 3. Offline family surviving logout.
 	seedGrant(t, ctx, l, "p-off-yes", "c-off-yes", "sess1", "u1", "app-a", now)
-	if ok, err := l.PublishWithRefresh(ctx, ax.RefreshIssue{GrantID: "c-off-yes", SessionRef: "sess1", AccessHash: "at-off-yes", FamilyID: "fam-off-yes", RefreshHash: "rt-off-yes", TTL: 24 * time.Hour, Offline: true, OfflineSurvivesLogout: true}); err != nil || !ok {
+	if ok, err := l.PublishWithRefresh(ctx, ledger.RefreshIssue{GrantID: "c-off-yes", SessionRef: "sess1", AccessHash: "at-off-yes", FamilyID: "fam-off-yes", RefreshHash: "rt-off-yes", TTL: 24 * time.Hour, Offline: true, OfflineSurvivesLogout: true}); err != nil || !ok {
 		t.Fatalf("PublishWithRefresh offline(yes): ok=%v err=%v", ok, err)
 	}
 
@@ -175,7 +176,7 @@ func TestRefreshOnlineVsOfflineCentralLogout(t *testing.T) {
 	if err != nil || !survives.OfflineSurvivesLogout {
 		t.Fatalf("offline(yes) access token must report offlineSurvives=true, err=%v", err)
 	}
-	if _, rotated, err := l.RotateRefresh(ctx, ax.Rotation{RefreshHash: "rt-off-yes", NextRefreshHash: "rt-off-yes-2", AccessHash: "at-off-yes-2", TTL: 24 * time.Hour, ClientID: "app-a"}); err != nil || !rotated {
+	if _, rotated, err := l.RotateRefresh(ctx, ledger.Rotation{RefreshHash: "rt-off-yes", NextRefreshHash: "rt-off-yes-2", AccessHash: "at-off-yes-2", TTL: 24 * time.Hour, ClientID: "app-a"}); err != nil || !rotated {
 		t.Fatalf("offline(yes) rotation must succeed after central logout: rotated=%v err=%v", rotated, err)
 	}
 
@@ -211,9 +212,9 @@ func TestRefreshOnlineVsOfflineCentralLogout(t *testing.T) {
 func TestRefreshRevocationAndExpiryCleanup(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
-	l := ax.Ledger{Store: memory.New(), Now: func() time.Time { return now }}
+	l := ledger.Ledger{Store: memory.New(), Now: func() time.Time { return now }}
 	seedGrant(t, ctx, l, "p1", "c1", "sess1", "u1", "app-a", now)
-	if ok, err := l.PublishWithRefresh(ctx, ax.RefreshIssue{GrantID: "c1", SessionRef: "sess1", AccessHash: "at1", FamilyID: "fam1", RefreshHash: "rt1", TTL: 30 * time.Minute}); err != nil || !ok {
+	if ok, err := l.PublishWithRefresh(ctx, ledger.RefreshIssue{GrantID: "c1", SessionRef: "sess1", AccessHash: "at1", FamilyID: "fam1", RefreshHash: "rt1", TTL: 30 * time.Minute}); err != nil || !ok {
 		t.Fatalf("PublishWithRefresh: ok=%v err=%v", ok, err)
 	}
 
@@ -229,7 +230,7 @@ func TestRefreshRevocationAndExpiryCleanup(t *testing.T) {
 	}
 
 	// Rotate to get at2 & rt2, then revoke refresh token -> revokes entire family including at2.
-	if _, rotated, err := l.RotateRefresh(ctx, ax.Rotation{RefreshHash: "rt1", NextRefreshHash: "rt2", AccessHash: "at2", TTL: 30 * time.Minute, ClientID: "app-a"}); err != nil || !rotated {
+	if _, rotated, err := l.RotateRefresh(ctx, ledger.Rotation{RefreshHash: "rt1", NextRefreshHash: "rt2", AccessHash: "at2", TTL: 30 * time.Minute, ClientID: "app-a"}); err != nil || !rotated {
 		t.Fatalf("RotateRefresh: rotated=%v err=%v", rotated, err)
 	}
 	if err := l.RevokeRefreshToken(ctx, "rt2", func(ax.Grant) bool { return true }); err != nil {
@@ -259,13 +260,13 @@ func TestRefreshGrantLifetime(t *testing.T) {
 			ctx := t.Context()
 			start := time.Unix(1700000000, 0)
 			now := start
-			l := ax.Ledger{Store: memory.New(), Now: func() time.Time { return now }}
+			l := ledger.Ledger{Store: memory.New(), Now: func() time.Time { return now }}
 			seedGrant(t, ctx, l, "pending", "code", "sid", "alice", "app", now)
-			if ok, err := l.PublishWithRefresh(ctx, ax.RefreshIssue{GrantID: "code", SessionRef: "sid", AccessHash: "access", FamilyID: "family", RefreshHash: "refresh", TTL: time.Hour, Offline: true, OfflineSurvivesLogout: true}); err != nil || !ok {
+			if ok, err := l.PublishWithRefresh(ctx, ledger.RefreshIssue{GrantID: "code", SessionRef: "sid", AccessHash: "access", FamilyID: "family", RefreshHash: "refresh", TTL: time.Hour, Offline: true, OfflineSurvivesLogout: true}); err != nil || !ok {
 				t.Fatalf("publish: %v %v", ok, err)
 			}
 			full := []string{"case.read", "offline_access"}
-			if _, ok, err := l.RotateRefresh(ctx, ax.Rotation{RefreshHash: "refresh", NextRefreshHash: "next", AccessHash: "limited", TTL: time.Hour, ClientID: "app", Scopes: []string{"case.read"}}); err != nil || !ok {
+			if _, ok, err := l.RotateRefresh(ctx, ledger.Rotation{RefreshHash: "refresh", NextRefreshHash: "next", AccessHash: "limited", TTL: time.Hour, ClientID: "app", Scopes: []string{"case.read"}}); err != nil || !ok {
 				t.Fatal(err)
 			}
 			for key, want := range map[string][]string{"access": full, "limited": {"case.read"}} {
@@ -286,12 +287,12 @@ func TestRefreshGrantLifetime(t *testing.T) {
 					t.Fatalf("reuse: %v %v", ok, err)
 				}
 			case "reuse-with-refresh":
-				if ok, err := l.PublishWithRefresh(ctx, ax.RefreshIssue{GrantID: "code", SessionRef: "sid", AccessHash: "unused", FamilyID: "other", RefreshHash: "never", TTL: time.Hour}); err != nil || ok {
+				if ok, err := l.PublishWithRefresh(ctx, ledger.RefreshIssue{GrantID: "code", SessionRef: "sid", AccessHash: "unused", FamilyID: "other", RefreshHash: "never", TTL: time.Hour}); err != nil || ok {
 					t.Fatalf("reuse: %v %v", ok, err)
 				}
 			case "revoke-after-cleanup":
 				now = start.Add(10 * time.Minute)
-				if _, ok, err := l.RotateRefresh(ctx, ax.Rotation{RefreshHash: "next", NextRefreshHash: "later", AccessHash: "fresh", TTL: time.Hour, ClientID: "app"}); err != nil || !ok {
+				if _, ok, err := l.RotateRefresh(ctx, ledger.Rotation{RefreshHash: "next", NextRefreshHash: "later", AccessHash: "fresh", TTL: time.Hour, ClientID: "app"}); err != nil || !ok {
 					t.Fatalf("late rotation: %v %v", ok, err)
 				}
 			}
@@ -324,7 +325,7 @@ func TestRefreshGrantLifetime(t *testing.T) {
 			if rg, _, err := l.InspectRefreshToken(ctx, current); err != nil || rg.FamilyID != "" {
 				t.Fatal("revoked family active")
 			}
-			if _, ok, err := l.RotateRefresh(ctx, ax.Rotation{RefreshHash: current, NextRefreshHash: "again", AccessHash: "unused", TTL: time.Hour, ClientID: "app"}); err != nil || ok {
+			if _, ok, err := l.RotateRefresh(ctx, ledger.Rotation{RefreshHash: current, NextRefreshHash: "again", AccessHash: "unused", TTL: time.Hour, ClientID: "app"}); err != nil || ok {
 				t.Fatalf("revoked rotation: %v %v", ok, err)
 			}
 			now = start.Add(time.Hour)
@@ -341,15 +342,15 @@ func TestRefreshGrantLifetime(t *testing.T) {
 func TestExpiredRefreshHasNoEffectBeforeCleanup(t *testing.T) {
 	ctx := t.Context()
 	now := time.Unix(1700000000, 0)
-	l := ax.Ledger{Store: memory.New(), Issuer: "https://op.example", Now: func() time.Time { return now }}
+	l := ledger.Ledger{Store: memory.New(), Issuer: "https://op.example", Now: func() time.Time { return now }}
 	seedGrant(t, ctx, l, "pending", "code", "sid", "alice", "web", now)
-	if ok, err := l.PublishWithRefresh(ctx, ax.RefreshIssue{GrantID: "code", SessionRef: "sid", AccessHash: "access", FamilyID: "family", RefreshHash: "first", TTL: time.Hour}); err != nil || !ok {
+	if ok, err := l.PublishWithRefresh(ctx, ledger.RefreshIssue{GrantID: "code", SessionRef: "sid", AccessHash: "access", FamilyID: "family", RefreshHash: "first", TTL: time.Hour}); err != nil || !ok {
 		t.Fatal("publish", err)
 	}
 
 	rotate := func(old, next string, ttl time.Duration) {
 		t.Helper()
-		if _, ok, err := l.RotateRefresh(ctx, ax.Rotation{RefreshHash: old, NextRefreshHash: next, AccessHash: "at-" + next, TTL: ttl, ClientID: "web"}); err != nil || !ok {
+		if _, ok, err := l.RotateRefresh(ctx, ledger.Rotation{RefreshHash: old, NextRefreshHash: next, AccessHash: "at-" + next, TTL: ttl, ClientID: "web"}); err != nil || !ok {
 			t.Fatal("rotate", err)
 		}
 	}
@@ -362,7 +363,7 @@ func TestExpiredRefreshHasNoEffectBeforeCleanup(t *testing.T) {
 	if err := l.RevokeRefreshToken(ctx, "short", func(g ax.Grant) bool { return g.ClientID == "web" }); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, err := l.RotateRefresh(ctx, ax.Rotation{RefreshHash: "short", NextRefreshHash: "unused", AccessHash: "unused", TTL: time.Hour, ClientID: "web"}); err != nil || ok {
+	if _, ok, err := l.RotateRefresh(ctx, ledger.Rotation{RefreshHash: "short", NextRefreshHash: "unused", AccessHash: "unused", TTL: time.Hour, ClientID: "web"}); err != nil || ok {
 		t.Fatal("expired rotation", err)
 	}
 	if rg, _, err := l.InspectRefreshToken(ctx, "current"); err != nil || rg.FamilyID != "family" {
@@ -372,14 +373,14 @@ func TestExpiredRefreshHasNoEffectBeforeCleanup(t *testing.T) {
 
 func TestRefreshUnknownCommit(t *testing.T) {
 	ctx := t.Context()
-	l := ax.Ledger{Store: memory.New()}
+	l := ledger.Ledger{Store: memory.New()}
 	seedGrant(t, ctx, l, "pending", "code", "sid", "alice", "app", time.Now())
-	if ok, err := l.PublishWithRefresh(ctx, ax.RefreshIssue{GrantID: "code", SessionRef: "sid", AccessHash: "access", FamilyID: "family", RefreshHash: "old", TTL: time.Hour}); err != nil || !ok {
+	if ok, err := l.PublishWithRefresh(ctx, ledger.RefreshIssue{GrantID: "code", SessionRef: "sid", AccessHash: "access", FamilyID: "family", RefreshHash: "old", TTL: time.Hour}); err != nil || !ok {
 		t.Fatal("publish", err)
 	}
 	driver := l
 	driver.Store = &commitFailStore{Store: l.Store, commitOK: true, commitErr: ax.ErrDenied}
-	grant, ok, err := driver.RotateRefresh(ctx, ax.Rotation{RefreshHash: "old", NextRefreshHash: "next", AccessHash: "fresh", TTL: time.Hour, ClientID: "app"})
+	grant, ok, err := driver.RotateRefresh(ctx, ledger.Rotation{RefreshHash: "old", NextRefreshHash: "next", AccessHash: "fresh", TTL: time.Hour, ClientID: "app"})
 	if ok || !errors.Is(err, ax.ErrCommitUnknown) || grant.FamilyID != "" || grant.Scopes != nil {
 		t.Fatal("unknown rotation exposed a grant", err)
 	}

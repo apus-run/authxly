@@ -1,4 +1,4 @@
-package authxly
+package ledger
 
 import (
 	"context"
@@ -13,7 +13,7 @@ import (
 // Cleanup always runs. Callbacks must be idempotent and honor cancellation.
 // Run may invoke callbacks for different queues concurrently.
 type WorkerConfig struct {
-	Observer     Observer
+	Observer     func(context.Context, Observation)
 	Interval     time.Duration // idle interval and base delay, default one minute
 	MaxBackoff   time.Duration // caps every failure delay, default five minutes
 	BatchSize    int           // per queue, default 100, maximum 1000
@@ -35,8 +35,8 @@ type Worker struct {
 }
 
 // Worker creates an independent scheduler. Use Run or schedule RunOnce yourself.
-func (a *Admin) Worker(cfg WorkerConfig) (*Worker, error) {
-	if a == nil || a.ledger.Store == nil || cfg.BatchSize < 0 || cfg.BatchSize > 1000 || cfg.Interval < 0 || cfg.MaxBackoff < 0 {
+func (a Ledger) Worker(cfg WorkerConfig) (*Worker, error) {
+	if a.Store == nil || cfg.BatchSize < 0 || cfg.BatchSize > 1000 || cfg.Interval < 0 || cfg.MaxBackoff < 0 {
 		return nil, ErrInvalid
 	}
 	if err := cfg.Retry.defaults(); err != nil {
@@ -51,7 +51,7 @@ func (a *Admin) Worker(cfg WorkerConfig) (*Worker, error) {
 	if cfg.MaxBackoff == 0 {
 		cfg.MaxBackoff = 5 * time.Minute
 	}
-	return &Worker{ledger: a.ledger, cfg: cfg}, nil
+	return &Worker{ledger: a, cfg: cfg}, nil
 }
 
 type WorkReport struct {
@@ -113,7 +113,7 @@ func (w *Worker) process(ctx context.Context, q workerQueue, r *WorkReport) (err
 	handled := q == eventQueue && err == nil && len(b.failures) > 0
 	if err = errors.Join(err, errors.Join(b.failures...)); err != nil {
 		if cfg.OnError == nil && cfg.Observer == nil && ctx.Err() == nil {
-			logObserver(slog.Default(), slog.LevelError).record(ctx, Observation{Operation: "worker." + string(q), Outcome: outcome(err), Count: 1})
+			logObserver(slog.Default(), slog.LevelError).Record(ctx, Observation{Operation: "worker." + string(q), Outcome: outcome(err), Count: 1})
 		}
 		return fmt.Errorf("%s: %w", q, err), handled
 	}
@@ -143,7 +143,7 @@ func (w *Worker) RunOnce(ctx context.Context) (WorkReport, error) {
 }
 
 func (w *Worker) observe(ctx context.Context, r WorkReport, start time.Time, err error) {
-	if o := w.cfg.Observer; o != nil {
+	if o := Observer(w.cfg.Observer); o != nil {
 		elapsed := time.Since(start)
 		for _, item := range []struct {
 			name string
@@ -153,10 +153,10 @@ func (w *Worker) observe(ctx context.Context, r WorkReport, start time.Time, err
 			{"logout.end", r.Sessions}, {"logout.deliver", r.Notifications.Delivered}, {"logout.skip", r.Notifications.Skipped}, {"logout.retry", r.Notifications.Failed}, {"cleanup.remove", r.Removed},
 		} {
 			if item.n > 0 {
-				o.record(ctx, Observation{Operation: item.name, Count: item.n, Outcome: "ok"})
+				o.Record(ctx, Observation{Operation: item.name, Count: item.n, Outcome: "ok"})
 			}
 		}
-		o.record(ctx, Observation{Operation: "worker.run", Outcome: outcome(err), Count: 1, Duration: elapsed})
+		o.Record(ctx, Observation{Operation: "worker.run", Outcome: outcome(err), Count: 1, Duration: elapsed})
 	}
 }
 

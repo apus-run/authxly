@@ -1,4 +1,4 @@
-package authxly
+package ledger
 
 import (
 	"context"
@@ -162,7 +162,7 @@ func VerifyDPoPProof(in DPoPVerifyInput) (DPoPProof, error) {
 		return DPoPProof{}, ErrDenied
 	}
 	signingInput := []byte(parts[0] + "." + parts[1])
-	if !verifyDPoPSignature(hdr.Alg, pub, signingInput, sigBytes) {
+	if !VerifySignature(hdr.Alg, pub, signingInput, sigBytes) {
 		return DPoPProof{}, ErrDenied
 	}
 	jkt, err := DPoPThumbprint(pub)
@@ -296,7 +296,7 @@ func parseDPoPPublicJWK(alg string, raw map[string]json.RawMessage) (crypto.Publ
 	}
 }
 
-func verifyDPoPSignature(alg string, pub crypto.PublicKey, signingInput, sig []byte) bool {
+func VerifySignature(alg string, pub crypto.PublicKey, signingInput, sig []byte) bool {
 	switch alg {
 	case AlgES256:
 		ecPub, ok := pub.(*ecdsa.PublicKey)
@@ -381,3 +381,9 @@ func (l Ledger) ConsumeDPoP(c context.Context, in DPoPVerifyInput) (DPoPProof, e
 	}
 	return proof, nil
 }
+
+const (
+	AlgRS256 = "RS256"
+	AlgES256 = "ES256"
+	AlgEdDSA = "EdDSA"
+)

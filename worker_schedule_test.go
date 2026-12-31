@@ -12,6 +12,7 @@ import (
 	"time"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/ledger"
 	"github.com/apus-run/authxly/storage/memory"
 )
 
@@ -56,7 +57,7 @@ func TestWorkerIndependentQueues(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		l := ax.Ledger{Store: memory.New(), Issuer: "https://op.example"}
+		l := ledger.Ledger{Store: memory.New(), Issuer: "https://op.example"}
 		admin, _ := ax.NewAdmin(l.Issuer, l.Store)
 		seedGrant(t, ctx, l, "pending", "code", "sid", "alice", "web", time.Now())
 		if err := admin.RevokeSession(ctx, "sid"); err != nil {

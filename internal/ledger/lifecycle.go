@@ -1,4 +1,4 @@
-package authxly
+package ledger
 
 import (
 	"slices"
@@ -27,7 +27,7 @@ func (g Grant) ValidateCreation() error {
 	} else if g.Parent != (ParentRef{}) {
 		return ErrInvalid
 	}
-	if !g.Standalone && (g.Subject == "" || g.ClientID == "" || g.GrantType == "" || g.Audience == "" || !scopeSubset(g.Scopes, g.Scopes)) {
+	if !g.Standalone && (g.Subject == "" || g.ClientID == "" || g.GrantType == "" || g.Audience == "" || !ScopeSubset(g.Scopes, g.Scopes)) {
 		return ErrInvalid
 	}
 	if g.ID == "" || g.CreatedAt.IsZero() || !g.Deadline().After(g.CreatedAt) || !g.RevokedAt.IsZero() || g.FamilyID != "" || g.RevokeReason != "" || g.Offline || g.OfflineSurvivesLogout {

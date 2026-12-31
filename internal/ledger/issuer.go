@@ -1,4 +1,4 @@
-package authxly
+package ledger
 
 import (
 	"net/url"

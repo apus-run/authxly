@@ -34,7 +34,7 @@ CASES: list[AblationCase] = [
     AblationCase(
         name="a26_secret_expiry_boundary",
         description="A26 exact expiry boundary on ClientSecret overlap rotation (now == ExpiresAt must expire)",
-        rel_file="client.go",
+        rel_file="internal/ledger/client.go",
         old="if !c.ExpiresAt.IsZero() && !now.Before(c.ExpiresAt) {",
         new="if !c.ExpiresAt.IsZero() && now.After(c.ExpiresAt) {",
         pkg=".",
@@ -43,7 +43,7 @@ CASES: list[AblationCase] = [
     AblationCase(
         name="client_secret_hmac_verify",
         description="Constant-time HMAC-SHA256 verification of confidential client secrets",
-        rel_file="client.go",
+        rel_file="internal/ledger/client.go",
         old="return subtle.ConstantTimeCompare(mac.Sum(nil), expected) == 1",
         new="return true // ablated",
         pkg=".",
@@ -52,7 +52,7 @@ CASES: list[AblationCase] = [
     AblationCase(
         name="client_disabled_blocks_secret_auth",
         description="Disabled or public ClientView must block confidential secret authentication",
-        rel_file="client.go",
+        rel_file="internal/ledger/client.go",
         old="if foundView && (!v.Enabled || v.Public) {",
         new="if false && foundView && (!v.Enabled || v.Public) {",
         pkg=".",
@@ -79,7 +79,7 @@ CASES: list[AblationCase] = [
     AblationCase(
         name="public_client_non_loopback_http",
         description="RFC 8252: non-loopback http:// redirect URIs must be rejected",
-        rel_file="client.go",
+        rel_file="internal/ledger/client.go",
         old="return isLoopbackLiteral(u)",
         new='return u.Host != "" // ablated',
         pkg=".",
@@ -88,7 +88,7 @@ CASES: list[AblationCase] = [
     AblationCase(
         name="refresh_reuse_family_revocation",
         description="OAuth 2.1 refresh token reuse must atomically revoke entire token family",
-        rel_file="refresh.go",
+        rel_file="internal/ledger/refresh.go",
         old="if rt.Used || rf.Current != oldRefreshHash {",
         new="if false && (rt.Used || rf.Current != oldRefreshHash) {",
         pkg=".",
@@ -106,7 +106,7 @@ CASES: list[AblationCase] = [
     AblationCase(
         name="device_slow_down_rate_limit",
         description="RFC 8628 §3.5: rapid device polling must trigger slow_down and increase interval",
-        rel_file="device.go",
+        rel_file="internal/ledger/device.go",
         old="if !rec.LastPoll.IsZero() && now.Before(rec.LastPoll.Add(rec.Interval)) {",
         new="if false && !rec.LastPoll.IsZero() && now.Before(rec.LastPoll.Add(rec.Interval)) {",
         pkg=".",
@@ -115,7 +115,7 @@ CASES: list[AblationCase] = [
     AblationCase(
         name="exchange_scope_escalation_guard",
         description="RFC 8693: AuthorizeExchange must block policy scope escalation beyond RequestedScopes",
-        rel_file="exchange.go",
+        rel_file="provider.go",
         old="if len(req.RequestedScopes) > 0 && !slices.Contains(req.RequestedScopes, sc) {",
         new="if false && len(req.RequestedScopes) > 0 && !slices.Contains(req.RequestedScopes, sc) {",
         pkg=".",
@@ -124,7 +124,7 @@ CASES: list[AblationCase] = [
     AblationCase(
         name="par_client_binding_guard",
         description="RFC 9126 §4: ConsumeAuthRequest must bind request_uri strictly to its pushing client_id",
-        rel_file="par.go",
+        rel_file="internal/ledger/par.go",
         old="if rec.ClientID != clientID {",
         new="if false && rec.ClientID != clientID {",
         pkg=".",
@@ -133,7 +133,7 @@ CASES: list[AblationCase] = [
     AblationCase(
         name="dpop_reject_private_jwk",
         description="RFC 9449 §4.2: DPoP proof header JWK must reject embedded private key parameters",
-        rel_file="dpop.go",
+        rel_file="internal/ledger/dpop.go",
         old='for _, privKey := range []string{"d", "p", "q", "dp", "dq", "qi", "oth", "k"} {',
         new="for _, privKey := range []string{} {",
         pkg=".",

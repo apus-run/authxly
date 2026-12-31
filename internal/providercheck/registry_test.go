@@ -10,9 +10,10 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/oauth2"
+
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/storage/memory"
-	"golang.org/x/oauth2"
 )
 
 func TestRegistryLogoutRecheck(t *testing.T) {
@@ -25,13 +26,13 @@ func TestRegistryLogoutRecheck(t *testing.T) {
 				// consulted as a backup for the selected directory.
 				store := memory.New()
 				client := ax.Client{ID: "web", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode}, Audiences: []string{"api"}, Scopes: []string{"openid"}, RedirectURIs: []string{callback}, LogoutRedirectURIs: []string{target}}
-				_, err := (ax.Ledger{Store: store}).SaveClient(t.Context(), client)
+				_, err := (newAdmin(t, store)).SaveClient(t.Context(), client)
 				check(t, err)
-				directory := ax.Ledger{Store: memory.New()}
+				directory := newAdmin(t, memory.New())
 				client, err = directory.SaveClient(t.Context(), client)
 				check(t, err)
 				secret := oauth2.GenerateVerifier()
-				reg := &hostRegistry{ClientRegistry: directory}
+				reg := &hostRegistry{ClientRegistry: directory.Clients()}
 				if mode == "static" {
 					reg.ClientRegistry, err = ax.NewStaticClients(ax.StaticClient{Client: client, Secret: secret})
 					check(t, err)
@@ -47,7 +48,7 @@ func TestRegistryLogoutRecheck(t *testing.T) {
 						}),
 						Status:     ax.StatusFunc(func(context.Context, string, string) (bool, error) { return true, nil }),
 						Policy:     ax.PolicyFunc(func(context.Context, ax.Access) (bool, error) { return true, nil }),
-						UI:         testUI(func(http.ResponseWriter, *http.Request, ax.Prompt) { t.Fatal("unexpected consent") }),
+						UI:         testUI(func(http.ResponseWriter, *http.Request, ax.FormPrompt) { t.Fatal("unexpected consent") }),
 						EndSession: func(context.Context, string) error { ended++; return nil },
 						Logout:     func(_ http.ResponseWriter, _ *http.Request, v ax.LogoutConfirmation) { confirm = v },
 					},

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/ledger"
 	"github.com/apus-run/authxly/storage/memory"
 )
 
@@ -34,11 +35,11 @@ func TestSessionIDPairwiseIsolation(t *testing.T) {
 	}
 }
 
-func TestClientViewBackChannelLogoutURIValidation(t *testing.T) {
+func TestClientBackChannelLogoutURIValidation(t *testing.T) {
 	ctx := context.Background()
-	l := ax.Ledger{Store: memory.New(), Issuer: "https://id.example"}
+	l := ledger.Ledger{Store: memory.New(), Issuer: "https://id.example"}
 
-	_, err := l.SaveClient(ctx, ax.ClientView{GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode},
+	_, err := l.SaveClient(ctx, ax.Client{GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode},
 		ID:                   "rp-insecure",
 		Enabled:              true,
 		BackChannelLogoutURI: "http://rp.example/logout",
@@ -50,7 +51,7 @@ func TestClientViewBackChannelLogoutURIValidation(t *testing.T) {
 		t.Fatalf("expected ErrDenied for non-HTTPS BackChannelLogoutURI, got %v", err)
 	}
 
-	saved, err := l.SaveClient(ctx, ax.ClientView{GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode},
+	saved, err := l.SaveClient(ctx, ax.Client{GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode},
 		ID:                   "rp-https",
 		Enabled:              true,
 		BackChannelLogoutURI: "https://rp.example/backchannel-logout",
@@ -70,7 +71,7 @@ func TestClientViewBackChannelLogoutURIValidation(t *testing.T) {
 func TestBackChannelLogoutMultiRPNonBlockingAndIdempotentRetry(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
-	l := ax.Ledger{
+	l := ledger.Ledger{
 		Store:  memory.New(),
 		Issuer: "https://id.example",
 		Now:    func() time.Time { return now },
@@ -78,7 +79,7 @@ func TestBackChannelLogoutMultiRPNonBlockingAndIdempotentRetry(t *testing.T) {
 
 	// Register two RPs.
 	for _, id := range []string{"rp-a", "rp-b"} {
-		if _, err := l.SaveClient(ctx, ax.ClientView{GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode},
+		if _, err := l.SaveClient(ctx, ax.Client{GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode},
 			ID:                   id,
 			Enabled:              true,
 			BackChannelLogoutURI: "https://" + id + ".example/bcl",
@@ -196,7 +197,7 @@ func TestBackChannelLogoutMultiRPNonBlockingAndIdempotentRetry(t *testing.T) {
 func TestRevokeSessionEnqueuesBackChannelLogoutJobs(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 27, 11, 0, 0, 0, time.UTC)
-	l := ax.Ledger{
+	l := ledger.Ledger{
 		Store:  memory.New(),
 		Issuer: "https://id.example",
 		Now:    func() time.Time { return now },

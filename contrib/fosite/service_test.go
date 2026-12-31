@@ -13,6 +13,7 @@ import (
 
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/contrib/fosite"
+	"github.com/apus-run/authxly/internal/ledger"
 	"github.com/apus-run/authxly/storage/memory"
 )
 
@@ -109,8 +110,8 @@ func TestServiceOnly(t *testing.T) {
 		t.Fatal("expected a live service identity")
 	}
 	// A registration in a different directory must not affect this token.
-	ledger := ax.Ledger{Store: cfg.Store, Issuer: issuer}
-	_, err = ledger.SaveClient(t.Context(), ax.ClientView{
+	book := ledger.Ledger{Store: cfg.Store, Issuer: issuer}
+	_, err = book.SaveClient(t.Context(), ax.Client{
 		ID: "worker", GrantTypes: []ax.GrantType{ax.GrantTypeClientCredentials}, Enabled: true, Scopes: []string{"read"}, Audiences: []string{"orders"},
 	})
 	if err != nil {
@@ -120,20 +121,20 @@ func TestServiceOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ledger.SaveClientSecrets(t.Context(), "worker", []ax.ClientSecret{{ID: "current", Hash: hash}}); err != nil {
+	if err := book.SaveClientSecrets(t.Context(), "worker", []ax.ClientSecret{{ID: "current", Hash: hash}}); err != nil {
 		t.Fatal(err)
 	}
 	if request("/introspect", "api", check, 200)["active"] != true {
 		t.Fatal("unrelated ledger registration overrode static directory")
 	}
 	lookups := 0
-	cfg.ClientRegistry = testRegistry{lookup: func(ctx context.Context, id string) (ax.ClientView, bool, error) {
+	cfg.ClientRegistry = testRegistry{lookup: func(ctx context.Context, id string) (ax.Client, bool, error) {
 		lookups++
 		if ctx.Value(requestKey{}) != "service" {
 			t.Error("client lookup lost request context")
 		}
-		return ledger.LookupClient(ctx, id)
-	}, verify: ledger.VerifyClientSecret}
+		return book.LookupClient(ctx, id)
+	}, verify: book.VerifyClientSecret}
 	cfg.Clients = nil
 	h, err = fosite.NewService(cfg)
 	if err != nil {
@@ -188,7 +189,7 @@ func TestServiceRequirements(t *testing.T) {
 func TestDynamicServiceClient(t *testing.T) {
 	cfg := fosite.ServiceConfig{Issuer: "https://issuer.example", Audience: "orders"}
 	var updateDuringPolicy bool
-	view := ax.ClientView{ID: "batch", Revision: "v1", GrantTypes: []ax.GrantType{ax.GrantTypeClientCredentials}, Enabled: true, Scopes: []string{"read"}, Audiences: []string{"orders"}}
+	view := ax.Client{ID: "batch", Revision: "v1", GrantTypes: []ax.GrantType{ax.GrantTypeClientCredentials}, Enabled: true, Scopes: []string{"read"}, Audiences: []string{"orders"}}
 	cfg.Store = memory.New()
 	cfg.Allow = func(_ context.Context, svc ax.ServiceIdentity) (bool, error) {
 		if updateDuringPolicy {
@@ -196,8 +197,8 @@ func TestDynamicServiceClient(t *testing.T) {
 		}
 		return svc.ClientID == "batch", nil
 	}
-	if _, err := fosite.NewService(cfg); err == nil {
-		t.Fatal("dynamic clients require separate authentication")
+	if _, err := fosite.NewService(cfg); err != nil {
+		t.Fatalf("default local directory: %v", err)
 	}
 	cfg.ClientRegistry = testRegistry{lookup: func(_ context.Context, id string) (ax.Client, bool, error) { return view, id == "batch", nil }, verify: func(_ context.Context, id, secret string) error {
 		if id != "batch" || secret != "fixture" {

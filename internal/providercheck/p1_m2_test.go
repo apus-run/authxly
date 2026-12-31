@@ -22,12 +22,13 @@ import (
 	"time"
 
 	n "github.com/apus-run/authnly/core"
+	"github.com/coreos/go-oidc/v3/oidc"
+	"golang.org/x/oauth2"
+
 	ax "github.com/apus-run/authxly"
 	f "github.com/apus-run/authxly/contrib/fosite"
 	"github.com/apus-run/authxly/storage/kv"
 	"github.com/apus-run/authxly/storage/memory"
-	"github.com/coreos/go-oidc/v3/oidc"
-	"golang.org/x/oauth2"
 )
 
 type p1DiscoveryMeta struct {
@@ -88,7 +89,7 @@ func TestP1M2FositeEndToEnd(t *testing.T) {
 
 	srv := httptest.NewUnstartedServer(nil)
 	issuer := "https://" + srv.Listener.Addr().String()
-	admin := ax.Ledger{Store: store, Issuer: issuer}
+	admin := newAdmin(t, store, issuer)
 
 	webSecret := oauth2.GenerateVerifier()
 	svcSecret := oauth2.GenerateVerifier()
@@ -111,8 +112,8 @@ func TestP1M2FositeEndToEnd(t *testing.T) {
 				}
 				return h.policy.Decide(ctx, a)
 			}),
-			Consents: admin.ConsentStore(),
-			UI: testUI(func(w http.ResponseWriter, _ *http.Request, v ax.Prompt) {
+			Consents: admin.Consents(),
+			UI: testUI(func(w http.ResponseWriter, _ *http.Request, v ax.FormPrompt) {
 				consentCalls.Add(1)
 				_ = json.NewEncoder(w).Encode(v)
 			}),
@@ -143,7 +144,7 @@ func TestP1M2FositeEndToEnd(t *testing.T) {
 	privKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	check(t, err)
 	// Only the host directory contains these registrations.
-	directory := ax.Ledger{Store: memory.New()}
+	directory := newAdmin(t, memory.New())
 	logoutURI := callback + "/signed-out"
 	for _, client := range []ax.Client{
 		{ID: "web", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode, ax.GrantTypeRefreshToken}, Audiences: []string{"api"}, RedirectURIs: []string{callback}, LogoutRedirectURIs: []string{logoutURI}, BackChannelLogoutURI: bclURI, Scopes: []string{"openid", "profile", "offline_access"}},
@@ -155,7 +156,7 @@ func TestP1M2FositeEndToEnd(t *testing.T) {
 	}
 	registerSecret(t, directory, "web", webSecret)
 	registerSecret(t, directory, "svc", svcSecret)
-	registry := &hostRegistry{ClientRegistry: directory}
+	registry := &hostRegistry{ClientRegistry: directory.Clients()}
 	deps.ClientRegistry = registry
 	cfg := f.Config{Issuer: issuer, Audience: "api", Key: x509.MarshalPKCS1PrivateKey(privKey), Secret: oauth2.GenerateVerifier(), BackChannelLogout: true}
 	fp, err := f.New(cfg, deps)
@@ -262,7 +263,7 @@ func TestP1M2FositeEndToEnd(t *testing.T) {
 		res, err := browser.Get(spaCfg.AuthCodeURL(state, oidc.Nonce(nonce), oauth2.S256ChallengeOption(verifier)))
 		check(t, err)
 		res = follow(t, browser, res)
-		var consent ax.Prompt
+		var consent ax.FormPrompt
 		check(t, json.NewDecoder(res.Body).Decode(&consent))
 		res.Body.Close()
 
@@ -326,7 +327,7 @@ func TestP1M2FositeEndToEnd(t *testing.T) {
 	res1, err := browser.Get(webCfg.AuthCodeURL(state1, oidc.Nonce(nonce1), oauth2.S256ChallengeOption(ver1)))
 	check(t, err)
 	res1 = follow(t, browser, res1)
-	var consent1 ax.Prompt
+	var consent1 ax.FormPrompt
 	check(t, json.NewDecoder(res1.Body).Decode(&consent1))
 	res1.Body.Close()
 
@@ -528,7 +529,7 @@ func TestFositeDefaultGrants(t *testing.T) {
 			Login:  host.login,
 			Status: host,
 			Policy: host.policy,
-			UI:     testUI(func(http.ResponseWriter, *http.Request, ax.Prompt) { t.Fatal("unexpected consent") }),
+			UI:     testUI(func(http.ResponseWriter, *http.Request, ax.FormPrompt) { t.Fatal("unexpected consent") }),
 		},
 	})
 	w := httptest.NewRecorder()

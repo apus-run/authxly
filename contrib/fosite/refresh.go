@@ -9,9 +9,10 @@ import (
 	"time"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/ledger"
 )
 
-func (c Config) rotateRefresh(w http.ResponseWriter, r *http.Request, db ax.Ledger, h Dependencies, v url.Values) {
+func (c Config) rotateRefresh(w http.ResponseWriter, r *http.Request, db ledger.Ledger, h Dependencies, v url.Values) {
 	reject := oauthErrorWriter(w)
 	entry, status, code := c.formClient(r, v)
 	if status != 0 {
@@ -52,7 +53,7 @@ func (c Config) rotateRefresh(w http.ResponseWriter, r *http.Request, db ax.Ledg
 		return
 	}
 	newRefresh, newAccess := random(), random()
-	rotation := ax.Rotation{ClientID: rg.ClientID, RefreshHash: oldHash, NextRefreshHash: digest(newRefresh), AccessHash: digest(newAccess), TTL: h.Tokens.Refresh.TTL(rg.Offline)}
+	rotation := ledger.Rotation{ClientID: rg.ClientID, RefreshHash: oldHash, NextRefreshHash: digest(newRefresh), AccessHash: digest(newAccess), TTL: h.Tokens.Refresh.TTL(rg.Offline)}
 	if reused {
 		_, _, err := db.RotateRefresh(r.Context(), rotation)
 		if err != nil {

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/ledger"
 	"github.com/apus-run/authxly/storage/memory"
 	"github.com/apus-run/authxly/storetest"
 )
@@ -14,14 +15,14 @@ import (
 func TestRetryDiscardsCandidate(t *testing.T) {
 	ctx := t.Context()
 	t.Run("refresh-revoked", func(t *testing.T) {
-		l := ax.Ledger{Store: memory.New()}
+		l := ledger.Ledger{Store: memory.New()}
 		seedGrant(t, ctx, l, "p", "code", "sid", "alice", "app", time.Now())
-		ok, err := l.PublishWithRefresh(ctx, ax.RefreshIssue{GrantID: "code", SessionRef: "sid", FamilyID: "family", AccessHash: "at", RefreshHash: "rt", TTL: time.Hour})
+		ok, err := l.PublishWithRefresh(ctx, ledger.RefreshIssue{GrantID: "code", SessionRef: "sid", FamilyID: "family", AccessHash: "at", RefreshHash: "rt", TTL: time.Hour})
 		if err != nil || !ok {
 			t.Fatal(err)
 		}
-		retry := ax.Ledger{Store: storetest.RetryOnce(l.Store, func() error { return l.RevokeGrant(ctx, "code") })}
-		got, ok, err := retry.RotateRefresh(ctx, ax.Rotation{RefreshHash: "rt", NextRefreshHash: "next", AccessHash: "new", TTL: time.Hour, ClientID: "app"})
+		retry := ledger.Ledger{Store: storetest.RetryOnce(l.Store, func() error { return l.RevokeGrant(ctx, "code") })}
+		got, ok, err := retry.RotateRefresh(ctx, ledger.Rotation{RefreshHash: "rt", NextRefreshHash: "next", AccessHash: "new", TTL: time.Hour, ClientID: "app"})
 		if err != nil || ok || got.ID != "" || got.FamilyID != "" {
 			t.Fatal("stale rotation", err)
 		}
@@ -31,12 +32,12 @@ func TestRetryDiscardsCandidate(t *testing.T) {
 	})
 	t.Run("device-expired", func(t *testing.T) {
 		now := time.Now()
-		l := ax.Ledger{Store: memory.New(), Now: func() time.Time { return now }}
+		l := ledger.Ledger{Store: memory.New(), Now: func() time.Time { return now }}
 		cl := registerTestClient(t, l, "tv", ax.GrantTypeDeviceCode)
 		if err := l.BeginDevice(ctx, "dev", "BCDF-GHJK", cl, "api", []string{"read"}, time.Minute, time.Second); err != nil {
 			t.Fatal(err)
 		}
-		if ok, err := l.ApproveDevice(ctx, "BCDF-GHJK", "alice", "sid"); err != nil || !ok {
+		if ok, err := deviceDecision(ctx, l, "BCDF-GHJK", "sid"); err != nil || !ok {
 			t.Fatal(err)
 		}
 		l.Store = storetest.RetryOnce(l.Store, func() error { now = now.Add(time.Minute); return nil })
@@ -47,13 +48,13 @@ func TestRetryDiscardsCandidate(t *testing.T) {
 		}
 	})
 	t.Run("queue-claimed", func(t *testing.T) {
-		l := ax.Ledger{Store: memory.New()}
+		l := ledger.Ledger{Store: memory.New()}
 		if err := l.Begin(ctx, "p", "sid", "proof", "q", time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		delivered := 0
 		send := func(context.Context, ax.Event) error { delivered++; return nil }
-		other := ax.Ledger{Store: storetest.RetryOnce(l.Store, func() error {
+		other := ledger.Ledger{Store: storetest.RetryOnce(l.Store, func() error {
 			_, err := l.DeliverEvents(ctx, 1, send)
 			return err
 		})}
@@ -63,7 +64,7 @@ func TestRetryDiscardsCandidate(t *testing.T) {
 		}
 	})
 	t.Run("client-revision", func(t *testing.T) {
-		l := ax.Ledger{Store: storetest.RetryOnce(memory.New(), nil)}
+		l := ledger.Ledger{Store: storetest.RetryOnce(memory.New(), nil)}
 		v := registerTestClient(t, l, "app", ax.GrantTypeClientCredentials)
 		next, err := l.SaveClient(ctx, v)
 		if err != nil || next.Revision == v.Revision {
@@ -77,7 +78,7 @@ func TestRetryDiscardsCandidate(t *testing.T) {
 
 func TestUnknownLogoutResult(t *testing.T) {
 	ctx := t.Context()
-	l := ax.Ledger{Store: memory.New()}
+	l := ledger.Ledger{Store: memory.New()}
 	if err := l.BeginLogoutConfirm(ctx, "confirm", "sid", "alice", "browser", "proof", "app", "https://rp.example/bye", "state", time.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +103,7 @@ func (s invalidSnapshot) View(ctx context.Context, fn func(ax.Reader) error) err
 
 func TestReadDiscardsInvalidSnapshot(t *testing.T) {
 	ctx := t.Context()
-	l := ax.Ledger{Store: memory.New()}
+	l := ledger.Ledger{Store: memory.New()}
 	registerTestClient(t, l, "app", ax.GrantTypeAuthorizationCode)
 	l.Store = invalidSnapshot{l.Store}
 	for _, key := range []string{"client/app", "missing"} {

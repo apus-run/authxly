@@ -9,9 +9,10 @@ import (
 	"time"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/ledger"
 )
 
-func (c Config) exchangeToken(w http.ResponseWriter, r *http.Request, db ax.Ledger, h Dependencies, v url.Values) {
+func (c Config) exchangeToken(w http.ResponseWriter, r *http.Request, db ledger.Ledger, h Dependencies, v url.Values) {
 	reject := oauthErrorWriter(w)
 	if v.Has("client_secret") || v.Has("client_id") {
 		reject(401, "invalid_client")
@@ -88,7 +89,7 @@ func (c Config) exchangeToken(w http.ResponseWriter, r *http.Request, db ax.Ledg
 	}
 	sourceHash := digest(subTok)
 	source, err := c.checkBinding(r.Context(), db, h, sourceHash, false)
-	var actor ax.AccessToken
+	var actor ledger.AccessToken
 	var actorHash string
 	if err == nil && actorTok != "" {
 		actorHash = digest(actorTok)
@@ -127,7 +128,7 @@ func (c Config) exchangeToken(w http.ResponseWriter, r *http.Request, db ax.Ledg
 		return
 	}
 	newTok := random()
-	result, err := db.PublishExchange(r.Context(), ax.ExchangeIssue{
+	result, err := db.PublishExchange(r.Context(), ledger.ExchangeIssue{
 		ClientID: ax.ClientID(entry.ID), ClientRevision: entry.Revision,
 		GrantID: ax.GrantID(digest(random())), AccessHash: digest(newTok),
 		SubjectTokenHash: sourceHash, ActorTokenHash: actorHash,

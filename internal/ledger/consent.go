@@ -1,4 +1,4 @@
-package authxly
+package ledger
 
 import (
 	"context"
@@ -107,7 +107,7 @@ func (s ledgerConsentStore) Find(c context.Context, k ConsentKey) (RememberedCon
 			return nil
 		}
 		if !k.External {
-			var v ClientView
+			var v Client
 			cFound, e := load(c, r, "client/"+k.ClientID, &v)
 			if e != nil {
 				return e
@@ -138,7 +138,7 @@ func (s ledgerConsentStore) Save(c context.Context, k ConsentKey, rc RememberedC
 	}
 	scopes := make([]string, 0, len(rc.Scopes))
 	for _, sc := range rc.Scopes {
-		if !validScope(sc) {
+		if !ValidScope(sc) {
 			return ErrDenied
 		}
 		if !slices.Contains(scopes, sc) {
@@ -162,7 +162,7 @@ func (s ledgerConsentStore) Save(c context.Context, k ConsentKey, rc RememberedC
 			return ErrDenied
 		}
 		if !k.External {
-			var v ClientView
+			var v Client
 			cFound, e := load(c, t, "client/"+k.ClientID, &v)
 			if e != nil {
 				return e

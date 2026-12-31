@@ -2,32 +2,34 @@ package authxly_test
 
 import (
 	"errors"
-	ax "github.com/apus-run/authxly"
-	"github.com/apus-run/authxly/storage/memory"
 	"testing"
 	"time"
+
+	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/ledger"
+	"github.com/apus-run/authxly/storage/memory"
 )
 
-func epochFixture(t *testing.T) (*ax.Admin, ax.Ledger, ax.Client) {
+func epochFixture(t *testing.T) (*ax.Admin, ledger.Ledger, ax.Client) {
 	t.Helper()
 	ctx := t.Context()
-	l := ax.Ledger{Store: memory.New(), Issuer: "https://issuer.example"}
+	l := ledger.Ledger{Store: memory.New(), Issuer: "https://issuer.example"}
 	admin, err := ax.NewAdmin(l.Issuer, l.Store)
 	if err != nil {
 		t.Fatal(err)
 	}
 	client := registerTestClient(t, l, "web", ax.GrantTypeAuthorizationCode, ax.GrantTypeRefreshToken, ax.GrantTypeClientCredentials)
 	seedGrant(t, ctx, l, "req", "code", "sid", "alice", "web", time.Now())
-	if ok, err := l.PublishWithRefresh(ctx, ax.RefreshIssue{GrantID: "code", SessionRef: "sid", FamilyID: "f", AccessHash: "at", RefreshHash: "rt", TTL: time.Hour}); !ok || err != nil {
+	if ok, err := l.PublishWithRefresh(ctx, ledger.RefreshIssue{GrantID: "code", SessionRef: "sid", FamilyID: "f", AccessHash: "at", RefreshHash: "rt", TTL: time.Hour}); !ok || err != nil {
 		t.Fatal(ok, err)
 	}
-	if ok, err := l.PublishService(ctx, ax.ServiceIssue{AccessHash: "st", Identity: ax.ServiceIdentity{ClientID: "web", Audience: "api", Scopes: []string{"case.read"}}, TTL: time.Hour}); !ok || err != nil {
+	if ok, err := l.PublishService(ctx, ledger.ServiceIssue{AccessHash: "st", Identity: ax.ServiceIdentity{ClientID: "web", Audience: "api", Scopes: []string{"case.read"}}, TTL: time.Hour}); !ok || err != nil {
 		t.Fatal(ok, err)
 	}
 	return admin, l, client
 }
 
-func assertEpoch(t *testing.T, l ax.Ledger, access, refresh, service bool) {
+func assertEpoch(t *testing.T, l ledger.Ledger, access, refresh, service bool) {
 	t.Helper()
 	ctx := t.Context()
 	if v, e := l.InspectAccessToken(ctx, "at"); e != nil || (v.ID != "") != access {
@@ -108,7 +110,7 @@ func TestClientEpochRevocation(t *testing.T) {
 	if err := a.RevokeClientGrants(t.Context(), "missing"); !errors.Is(err, ax.ErrNotFound) {
 		t.Fatal(err)
 	}
-	if ok, err := l.PublishService(t.Context(), ax.ServiceIssue{AccessHash: "new", Identity: ax.ServiceIdentity{ClientID: "web", Audience: "api", Scopes: []string{"case.read"}}, TTL: time.Hour}); !ok || err != nil {
+	if ok, err := l.PublishService(t.Context(), ledger.ServiceIssue{AccessHash: "new", Identity: ax.ServiceIdentity{ClientID: "web", Audience: "api", Scopes: []string{"case.read"}}, TTL: time.Hour}); !ok || err != nil {
 		t.Fatal(ok, err)
 	}
 }

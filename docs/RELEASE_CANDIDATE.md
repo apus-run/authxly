@@ -2,6 +2,26 @@
 
 [v0.8.0](#53-正式版本安装验收) 引入并发事务、原生队列和后端过期索引。升级需要[新分区切换与回退](../tasks/spec-authxly-api-migration.md#v080-存储升级与回退)。上一版结果见 [v0.7.0 验收报告](https://github.com/apus-run/authxly/blob/771d30f765a42e3913f8712d956feb0c788dde30/docs/RELEASE_CANDIDATE.md)。
 
+## v0.9.0 开发验收
+
+2026-12-31，macOS arm64。使用本地文件代理 `v0.9.0-dev.4`，尚未发布远端标签。正式版 v0.8.0 的安装与迁移结果仍见 §5。
+
+| 验收项 | 结果 |
+|---|---|
+| API-1、API-2 | [独立交互](../internal/providercheck/independent_test.go)在 Fosite、ZITADEL 两端使用路径型 issuer 完成登录、部分同意、换码和拒绝。只提供 cookie、只提供 verifier、错误 verifier、会话变化和重复恢复均被拒绝 |
+| API-3 | [认证时间](../sso_test.go)覆盖正数 max_age 边界、未来时间和强制认证。Fosite [同秒判断](../contrib/fosite/contract_test.go)分别检查 login 和 none |
+| API-4 | [设备流程](../internal/providercheck/rfc_extensions_test.go)申请 read write，只批准 read。限速、空范围、越权、重复提交和策略拒绝均经验证。[设备回归](../device_test.go)覆盖用户码重分配、审批与轮询期间的外部登记变化 |
+| API-5 至 API-7 | 根包不再导出 Ledger 的 61 个方法。验证 [Admin 顺序投递和默认目录](../admin_ordered_test.go)、[拒绝原因与上游故障](../provider_test.go)。[快照](../PUBLIC-API.txt)包含公开别名的字段与方法 |
+| 工具链 | Go 1.25.8 通过根模块检查。Go 1.27.5 通过工作区 vet 和竞态测试、PostgreSQL 16.15 同步主备与 Fosite standalone。依赖检查确认 internal/interaction 和 internal/ledger 不依赖 net/http。五个模糊测试入口各短跑 2 秒 |
+| 独立宿主 | 禁用工作区，在空模块缓存下从文件代理安装八个公开模块和第九个双引擎宿主。无 replace，版本和校验和核对通过 |
+| 版本选择 | 九套基线各检查 16 种组合，共 144 组。94 组编译成功，50 组因预期接口差异而拒绝。旧 Fosite、ZITADEL 和旧宿主需迁移源码，不能只更新根模块 |
+
+**同库升级与回退**　v0.8.0 原宿主写入并冻结，新宿主只读试用，旧宿主恢复后再次停写。新宿主在同一数据库读取旧令牌与记忆同意，交接未完成任务，签发并撤销。最后由 [v0.8.0 回退宿主](../scripts/testdata/migration/rollback08_test.go)核对两代失效凭据、会话阻断、回执及重新授权。没有重建表或从备份恢复。
+
+**隔离分区**　维护版到 v0.7.0 共八套基线通过 48 个切换与回退步骤，16 次延期任务和死信回退保护生效。每条路径两次导入的内容一致。九次恢复分别只产生一条管理退出完成事件和一次业务效果。演练仅操作临时、未加密、单命名空间 SQLite 文件。生产切换前须另行核对自定义存储、密钥和在途交互，见[迁移说明](../tasks/spec-authxly-api-migration.md#v090-升级与回退)。
+
+**复跑**　使用 `./verify.sh --workspace`、`python3 scripts/public_api.py | diff -u PUBLIC-API.txt -` 及 `python3 scripts/check_consumer.py --preview`。完整预演需要历史标签、已缓存的第三方依赖和旧版本模块。性能数据见[存储基准](STORAGE_BENCHMARKS.md)。
+
 ## v0.8.0 功能验收
 
 | 验收项 | 证据 |
@@ -247,14 +267,10 @@ python3 scripts/check_consumer.py --preview
 核对根模块的[公开 API 快照](../PUBLIC-API.txt)时，在仓库根目录运行以下命令。只比较输出，不覆盖已提交文件。
 
 ```sh
-{
-  GOWORK=off go doc -all .
-  for pkg in ./resource ./providertest ./storetest ./storage/kv ./storage/memory; do
-    printf '\n=== %s ===\n' "$pkg"
-    GOWORK=off go doc -all "$pkg"
-  done
-} | diff -u PUBLIC-API.txt -
+python3 scripts/public_api.py | diff -u PUBLIC-API.txt -
 ```
+
+脚本使用工作区工具链，展开根包引用的内部类型，便于检查字段、接口和方法集。
 
 ### 5.2 子模块发布与验证
 

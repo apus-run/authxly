@@ -5,6 +5,7 @@ import (
 	"time"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/ledger"
 	"github.com/apus-run/authxly/storage/kv"
 )
 
@@ -14,8 +15,8 @@ func TestRevokeAcrossPools(t *testing.T) {
 	peer := dbopen()
 	defer peer.Close()
 	ns := random()
-	l := ax.Ledger{Store: kv.Namespace(pgStore(db), ns)}
-	b := ax.Ledger{Store: kv.Namespace(pgStore(peer), ns)}
+	l := ledger.Ledger{Store: kv.Namespace(pgStore(db), ns)}
+	b := ledger.Ledger{Store: kv.Namespace(pgStore(peer), ns)}
 	c := t.Context()
 	must(l.Begin(c, "interaction", "ref", "proof", "query", time.Now()))
 	ok, e := l.Approve(c, "code", "ref", []byte("owner"), "interaction")

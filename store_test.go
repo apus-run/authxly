@@ -8,6 +8,7 @@ import (
 	"time"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/ledger"
 	"github.com/apus-run/authxly/storage/kv"
 	"github.com/apus-run/authxly/storage/memory"
 )
@@ -126,7 +127,7 @@ func TestProtectStoreAtRest(t *testing.T) {
 	// Full Ledger flow works transparently over ProtectStore + Namespace.
 	now := time.Now().UTC()
 	ns := kv.Namespace(ps, "issuer-a")
-	l := ax.Ledger{Store: ns, Issuer: "https://a.example.com", Now: func() time.Time { return now }}
+	l := ledger.Ledger{Store: ns, Issuer: "https://a.example.com", Now: func() time.Time { return now }}
 	if err := l.Begin(ctx, "i1", "s1", "p1", "q=1", now); err != nil {
 		t.Fatalf("Begin over ProtectStore: %v", err)
 	}

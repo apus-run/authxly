@@ -8,13 +8,14 @@ import (
 	"time"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/ledger"
 	"github.com/apus-run/authxly/storage/memory"
 )
 
 func TestWorkerLogoutRetry(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := t.Context()
-		l := ax.Ledger{Store: memory.New(), Issuer: "https://id.example"}
+		l := ledger.Ledger{Store: memory.New(), Issuer: "https://id.example"}
 		a, _ := ax.NewAdmin(l.Issuer, l.Store)
 		for _, ref := range []string{"slow", "ready"} {
 			seedGrant(t, ctx, l, "req-"+ref, "code-"+ref, ref, "alice", "web", time.Now())

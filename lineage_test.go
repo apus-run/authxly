@@ -2,15 +2,17 @@ package authxly_test
 
 import (
 	"errors"
-	ax "github.com/apus-run/authxly"
-	"github.com/apus-run/authxly/storage/memory"
-	"github.com/apus-run/authxly/storetest"
 	"testing"
 	"time"
+
+	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/ledger"
+	"github.com/apus-run/authxly/storage/memory"
+	"github.com/apus-run/authxly/storetest"
 )
 
-func exchangeTarget(hash, src, actor string) ax.ExchangeIssue {
-	return ax.ExchangeIssue{SubjectTokenHash: src, ActorTokenHash: actor, GrantID: ax.GrantID("g-" + hash), AccessHash: hash, Subject: "alice", SessionRef: "sid", ClientID: "target", Scopes: []string{"read"}, Audience: "api", TTL: time.Hour}
+func exchangeTarget(hash, src, actor string) ledger.ExchangeIssue {
+	return ledger.ExchangeIssue{SubjectTokenHash: src, ActorTokenHash: actor, GrantID: ax.GrantID("g-" + hash), AccessHash: hash, Subject: "alice", SessionRef: "sid", ClientID: "target", Scopes: []string{"read"}, Audience: "api", TTL: time.Hour}
 }
 
 func TestExchangeLineage(t *testing.T) {
@@ -18,17 +20,17 @@ func TestExchangeLineage(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
 			now := time.Unix(1800000000, 0)
-			l := ax.Ledger{Store: memory.New(), Issuer: "https://op.test", Now: func() time.Time { return now }}
+			l := ledger.Ledger{Store: memory.New(), Issuer: "https://op.test", Now: func() time.Time { return now }}
 			registerTestClient(t, l, "target", ax.GrantTypeTokenExchange)
 			registerTestClient(t, l, "origin", ax.GrantTypeAuthorizationCode, ax.GrantTypeRefreshToken)
 			a := ax.Access{Subject: "alice", ClientID: "origin", Audience: "api", Scopes: []string{"read", "case.read"}}
 			if ok, err := l.ApproveSilent(ctx, "root", "sid", nil, a, "https://app.example/callback"); err != nil || !ok {
 				t.Fatal(ok, err)
 			}
-			if ok, err := l.PublishWithRefresh(ctx, ax.RefreshIssue{GrantID: "root", SessionRef: "sid", FamilyID: "f", AccessHash: "access", RefreshHash: "rt", TTL: time.Hour}); err != nil || !ok {
+			if ok, err := l.PublishWithRefresh(ctx, ledger.RefreshIssue{GrantID: "root", SessionRef: "sid", FamilyID: "f", AccessHash: "access", RefreshHash: "rt", TTL: time.Hour}); err != nil || !ok {
 				t.Fatal(ok, err)
 			}
-			if _, ok, err := l.RotateRefresh(ctx, ax.Rotation{ClientID: "origin", AccessHash: "narrow", RefreshHash: "rt", NextRefreshHash: "next", Scopes: []string{"read"}, TTL: time.Hour}); err != nil || !ok {
+			if _, ok, err := l.RotateRefresh(ctx, ledger.Rotation{ClientID: "origin", AccessHash: "narrow", RefreshHash: "rt", NextRefreshHash: "next", Scopes: []string{"read"}, TTL: time.Hour}); err != nil || !ok {
 				t.Fatal(ok, err)
 			}
 			now = now.Add(539 * time.Second)
@@ -39,7 +41,7 @@ func TestExchangeLineage(t *testing.T) {
 			}
 			issueSource(t, l, "s2", "agent", "actor1")
 			issueSource(t, l, "s3", "broker", "actor2")
-			for _, in := range []ax.ExchangeIssue{exchangeTarget("one", "narrow", "actor1"), exchangeTarget("two", "one", "actor2"), exchangeTarget("three", "two", "")} {
+			for _, in := range []ledger.ExchangeIssue{exchangeTarget("one", "narrow", "actor1"), exchangeTarget("two", "one", "actor2"), exchangeTarget("three", "two", "")} {
 				v, e := l.PublishExchange(ctx, in)
 				if e != nil || !v.Issued || !v.ExpiresAt.Equal(now.Add(time.Minute)) {
 					t.Fatal(v, e)
@@ -68,7 +70,7 @@ func TestExchangeLineage(t *testing.T) {
 			case "family":
 				err = l.RevokeFamily(ctx, "f")
 			case "reuse":
-				_, _, err = l.RotateRefresh(ctx, ax.Rotation{ClientID: "origin", RefreshHash: "rt", NextRefreshHash: "rt3", AccessHash: "at3", TTL: time.Hour})
+				_, _, err = l.RotateRefresh(ctx, ledger.Rotation{ClientID: "origin", RefreshHash: "rt", NextRefreshHash: "rt3", AccessHash: "at3", TTL: time.Hour})
 			case "intermediate":
 				err = l.RevokeGrant(ctx, "g-two")
 			case "epoch":
@@ -92,14 +94,14 @@ func TestExchangeRechecksOnRetry(t *testing.T) {
 	for _, key := range []string{"src", "actor"} {
 		t.Run(key, func(t *testing.T) {
 			ctx := t.Context()
-			l := ax.Ledger{Store: memory.New()}
+			l := ledger.Ledger{Store: memory.New()}
 			registerTestClient(t, l, "target", ax.GrantTypeTokenExchange)
 			issueSource(t, l, "sid", "alice", "src")
 			issueSource(t, l, "s2", "bob", "actor")
 			other := l
 			other.Store = storetest.RetryOnce(l.Store, func() error { return l.RevokeToken(ctx, key, func(ax.Grant) bool { return true }) })
 			v, err := other.PublishExchange(ctx, exchangeTarget("new", "src", "actor"))
-			if err != nil || v != (ax.ExchangeResult{}) {
+			if err != nil || v != (ledger.ExchangeResult{}) {
 				t.Fatal(v, err)
 			}
 			if ok, err := l.Committed(ctx, "token", "new"); ok || err != nil {
@@ -111,7 +113,7 @@ func TestExchangeRechecksOnRetry(t *testing.T) {
 
 func TestExchangeConcurrentRevocation(t *testing.T) {
 	for range 12 {
-		l := ax.Ledger{Store: memory.New()}
+		l := ledger.Ledger{Store: memory.New()}
 		registerTestClient(t, l, "target", ax.GrantTypeTokenExchange)
 		issueSource(t, l, "sid", "alice", "src")
 		ctx := t.Context()

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/ledger"
 )
 
 // Run exercises the supplied implementation directly. Each call to fresh
@@ -126,7 +127,7 @@ func Run(t *testing.T, fresh func() ax.Store) {
 	})
 	t.Run("snapshot", func(t *testing.T) { snapshot(t, fresh()) })
 	t.Run("single-winner", func(t *testing.T) {
-		l := ax.Ledger{Store: fresh()}
+		l := ledger.Ledger{Store: fresh()}
 		ctx := t.Context()
 		race := func(fn func() (bool, error)) {
 			var wg sync.WaitGroup
@@ -167,11 +168,11 @@ func Run(t *testing.T, fresh func() ax.Store) {
 		ctx := t.Context()
 		s := fresh()
 		// Simulate a proven rollback and a competing update before retry.
-		l := ax.Ledger{Store: s}
+		l := ledger.Ledger{Store: s}
 		if err := l.Begin(ctx, "p", "ref", "proof", "q", time.Now()); err != nil {
 			t.Fatal(err)
 		}
-		retrying := ax.Ledger{Store: RetryOnce(s, func() error { return l.RevokeSession(ctx, "ref") })}
+		retrying := ledger.Ledger{Store: RetryOnce(s, func() error { return l.RevokeSession(ctx, "ref") })}
 		ok, err := retrying.Approve(ctx, "code", "ref", nil, "p")
 		if err != nil || ok {
 			t.Fatalf("discarded attempt returned approval: %v, %v", ok, err)
@@ -194,7 +195,7 @@ func Run(t *testing.T, fresh func() ax.Store) {
 	t.Run("unknown", func(t *testing.T) {
 		ctx := t.Context()
 		s := fresh()
-		l := ax.Ledger{Store: s}
+		l := ledger.Ledger{Store: s}
 		if err := l.Begin(ctx, "p", "ref", "proof", "q", time.Now()); err != nil {
 			t.Fatal(err)
 		}

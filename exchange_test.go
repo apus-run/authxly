@@ -7,6 +7,7 @@ import (
 	"time"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/ledger"
 	"github.com/apus-run/authxly/storage/memory"
 )
 
@@ -138,14 +139,14 @@ func TestTokenExchangePolicyAndScopeGuard(t *testing.T) {
 func TestLedgerPublishExchangeAndRevocation(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
-	l := ax.Ledger{
+	l := ledger.Ledger{
 		Store:  memory.New(),
 		Issuer: "https://" + "id.example.org",
 		Now:    func() time.Time { return now },
 	}
 
 	// Register confidential client allowed for target audience api-b.
-	if _, err := l.SaveClient(ctx, ax.ClientView{GrantTypes: []ax.GrantType{ax.GrantTypeTokenExchange},
+	if _, err := l.SaveClient(ctx, ax.Client{GrantTypes: []ax.GrantType{ax.GrantTypeTokenExchange},
 		ID:           "svc-a",
 		Enabled:      true,
 		RedirectURIs: []string{"https://" + "svc-a.example.org/cb"},
@@ -158,13 +159,13 @@ func TestLedgerPublishExchangeAndRevocation(t *testing.T) {
 	issueSource(t, l, "sess-1", "u1", "source1")
 	issueSource(t, l, "sess-2", "u1", "source2")
 	// Disallowed target audience is rejected.
-	ok, err := l.PublishExchange(ctx, ax.ExchangeIssue{SubjectTokenHash: "source1", GrantID: "xg-bad-aud", AccessHash: "xt-bad-aud", SessionRef: "sess-1", ClientID: "svc-a", Subject: "u1", Audience: "api-other", Scopes: []string{"read"}, TTL: 5 * time.Minute})
+	ok, err := l.PublishExchange(ctx, ledger.ExchangeIssue{SubjectTokenHash: "source1", GrantID: "xg-bad-aud", AccessHash: "xt-bad-aud", SessionRef: "sess-1", ClientID: "svc-a", Subject: "u1", Audience: "api-other", Scopes: []string{"read"}, TTL: 5 * time.Minute})
 	if err != nil || ok.Issued {
 		t.Fatalf("expected disallowed audience rejected, ok=%v err=%v", ok, err)
 	}
 
 	// Valid exchange commits and is inspectable via InspectAccessToken.
-	ok, err = l.PublishExchange(ctx, ax.ExchangeIssue{SubjectTokenHash: "source1", GrantID: "xg-1", AccessHash: "xt-1", SessionRef: "sess-1", ClientID: "svc-a", Subject: "u1", Audience: "api-b", Scopes: []string{"read"}, TTL: 5 * time.Minute})
+	ok, err = l.PublishExchange(ctx, ledger.ExchangeIssue{SubjectTokenHash: "source1", GrantID: "xg-1", AccessHash: "xt-1", SessionRef: "sess-1", ClientID: "svc-a", Subject: "u1", Audience: "api-b", Scopes: []string{"read"}, TTL: 5 * time.Minute})
 	if err != nil || !ok.Issued {
 		t.Fatalf("PublishExchange failed: ok=%v err=%v", ok, err)
 	}
@@ -182,7 +183,7 @@ func TestLedgerPublishExchangeAndRevocation(t *testing.T) {
 
 	// RevokeSession blocks newly exchanged tokens and invalidates existing ones.
 	now = now.Add(-4 * time.Minute)
-	ok, err = l.PublishExchange(ctx, ax.ExchangeIssue{SubjectTokenHash: "source2", GrantID: "xg-2", AccessHash: "xt-2", SessionRef: "sess-2", ClientID: "svc-a", Subject: "u1", Audience: "api-b", Scopes: []string{"read"}, TTL: 5 * time.Minute})
+	ok, err = l.PublishExchange(ctx, ledger.ExchangeIssue{SubjectTokenHash: "source2", GrantID: "xg-2", AccessHash: "xt-2", SessionRef: "sess-2", ClientID: "svc-a", Subject: "u1", Audience: "api-b", Scopes: []string{"read"}, TTL: 5 * time.Minute})
 	if err != nil || !ok.Issued {
 		t.Fatalf("PublishExchange 2 failed: ok=%v err=%v", ok, err)
 	}
@@ -193,7 +194,7 @@ func TestLedgerPublishExchangeAndRevocation(t *testing.T) {
 	if err != nil || token.ID != "" {
 		t.Fatalf("expected exchanged token revoked with session, token=%v err=%v", token, err)
 	}
-	ok, err = l.PublishExchange(ctx, ax.ExchangeIssue{SubjectTokenHash: "source2", GrantID: "xg-3", AccessHash: "xt-3", SessionRef: "sess-2", ClientID: "svc-a", Subject: "u1", Audience: "api-b", Scopes: []string{"read"}, TTL: 5 * time.Minute})
+	ok, err = l.PublishExchange(ctx, ledger.ExchangeIssue{SubjectTokenHash: "source2", GrantID: "xg-3", AccessHash: "xt-3", SessionRef: "sess-2", ClientID: "svc-a", Subject: "u1", Audience: "api-b", Scopes: []string{"read"}, TTL: 5 * time.Minute})
 	if err != nil || ok.Issued {
 		t.Fatalf("expected exchange rejected on revoked session, ok=%v err=%v", ok, err)
 	}
@@ -227,10 +228,10 @@ func TestExchangeDecisionBounds(t *testing.T) {
 func TestExchangeCleanupAtScheduledTime(t *testing.T) {
 	ctx := t.Context()
 	now := time.Unix(1700000000, 0)
-	l := ax.Ledger{Store: memory.New(), Now: func() time.Time { return now }}
+	l := ledger.Ledger{Store: memory.New(), Now: func() time.Time { return now }}
 	registerTestClient(t, l, "app", ax.GrantTypeTokenExchange)
 	issueSource(t, l, "sid", "alice", "source3")
-	if ok, err := l.PublishExchange(ctx, ax.ExchangeIssue{SubjectTokenHash: "source3", GrantID: "exchange", AccessHash: "at", SessionRef: "sid", ClientID: "app", Subject: "alice", Audience: "api", Scopes: []string{"read"}, TTL: time.Minute}); err != nil || !ok.Issued {
+	if ok, err := l.PublishExchange(ctx, ledger.ExchangeIssue{SubjectTokenHash: "source3", GrantID: "exchange", AccessHash: "at", SessionRef: "sid", ClientID: "app", Subject: "alice", Audience: "api", Scopes: []string{"read"}, TTL: time.Minute}); err != nil || !ok.Issued {
 		t.Fatal(err)
 	}
 	now = now.Add(time.Minute + time.Second)
@@ -244,7 +245,7 @@ func TestExchangeCleanupAtScheduledTime(t *testing.T) {
 	}
 }
 
-func issueSource(t *testing.T, l ax.Ledger, ref, subject, hash string) {
+func issueSource(t *testing.T, l ledger.Ledger, ref, subject, hash string) {
 	t.Helper()
 	ctx := t.Context()
 	registerTestClient(t, l, "origin", ax.GrantTypeAuthorizationCode)

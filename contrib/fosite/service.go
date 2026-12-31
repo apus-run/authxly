@@ -12,6 +12,7 @@ import (
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/internal/check"
 	"github.com/apus-run/authxly/internal/endpoints"
+	"github.com/apus-run/authxly/internal/ledger"
 )
 
 // ServiceConfig contains only the inputs for client_credentials.
@@ -43,7 +44,7 @@ func NewService(cfg ServiceConfig, layers ...ax.EndpointMiddleware) (http.Handle
 		return nil, err
 	}
 	mux := new(endpoints.Router)
-	metadata := c.mountOAuth(mux, ax.Ledger{Store: h.Store, Issuer: c.Issuer, Registry: h.ClientRegistry}, h)
+	metadata := c.mountOAuth(mux, ledger.Ledger{Store: h.Store, Issuer: c.Issuer, Registry: h.ClientRegistry}, h)
 	metadata["response_types_supported"] = []string{}
 	mux.HandleFunc(ax.EndpointDiscovery, "GET "+endpoints.OAuthMetadata, func(w http.ResponseWriter, r *http.Request) {
 		jsonout(w, metadata)
@@ -55,7 +56,7 @@ func NewService(cfg ServiceConfig, layers ...ax.EndpointMiddleware) (http.Handle
 	return endpoints.Mount(handler, func(*http.Request) string { return c.Issuer }, c.serviceOnly), nil
 }
 
-func (c Config) issueServiceToken(w http.ResponseWriter, r *http.Request, db ax.Ledger, h Dependencies, v url.Values) {
+func (c Config) issueServiceToken(w http.ResponseWriter, r *http.Request, db ledger.Ledger, h Dependencies, v url.Values) {
 	reject := oauthErrorWriter(w)
 	if v.Has("client_secret") {
 		reject(401, "invalid_client")
@@ -99,7 +100,7 @@ func (c Config) issueServiceToken(w http.ResponseWriter, r *http.Request, db ax.
 	}
 	const ttl = 10 * time.Minute
 	tok := random()
-	issued, err := db.PublishService(r.Context(), ax.ServiceIssue{ClientRevision: entry.Revision, AccessHash: digest(tok), Identity: svc, TTL: ttl})
+	issued, err := db.PublishService(r.Context(), ledger.ServiceIssue{ClientRevision: entry.Revision, AccessHash: digest(tok), Identity: svc, TTL: ttl})
 	if err != nil {
 		rejectGrant(w, err, "invalid_grant")
 		return

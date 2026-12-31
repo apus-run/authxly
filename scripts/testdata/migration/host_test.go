@@ -3,8 +3,6 @@ package consumer
 import (
 	"context"
 	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -15,15 +13,16 @@ import (
 	"testing"
 	"time"
 
-	ax "github.com/apus-run/authxly"
-	"github.com/apus-run/authxly/contrib/fosite"
-	"github.com/apus-run/authxly/contrib/oidcclient"
-	db "github.com/apus-run/authxly/storage/db"
 	galadb "github.com/apus-run/gala/components/db"
 	"golang.org/x/oauth2"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
+
+	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/contrib/fosite"
+	"github.com/apus-run/authxly/contrib/oidcclient"
+	db "github.com/apus-run/authxly/storage/db"
 )
 
 const callback = "https://rp.example/callback"
@@ -66,15 +65,12 @@ func TestCutover(t *testing.T) {
 		check(t, s.Migrate(ctx))
 		return
 	}
-	if phase == "seed" {
-		check(t, s.Migrate(ctx))
-	}
-	l := ax.Ledger{Store: s, Issuer: issuer}
+	admin, err := ax.NewAdmin(issuer, s)
+	check(t, err)
+	l := localState{admin, s}
 	// Only exercise these on disposable copies of the frozen new partition.
 	if phase == "deferred" || phase == "dead" {
 		check(t, ax.Ready(ctx, s, "new-frozen"))
-		admin, err := ax.NewAdmin(issuer, s)
-		check(t, err)
 		policy := ax.RetryPolicy{InitialDelay: time.Minute}
 		if phase == "dead" {
 			policy.MaxAttempts = 1
@@ -91,68 +87,43 @@ func TestCutover(t *testing.T) {
 		}
 		return
 	}
-	if phase == "reject-stale" {
-		if !errors.Is(ax.Ready(ctx, s, "new-frozen"), ax.ErrConflict) {
-			t.Fatal("stale partition passed readiness")
-		}
-		return
-	}
 	state, user := loadState(t, l, phase)
 	h := newHost(t, l, state, user)
 	switch phase {
-	case "seed":
-		state.Old = h.issue(t)
-		h.active(t, state.Old, true)
-		prepareHandoff(t, l, &state)
-		check(t, ax.Checkpoint(ctx, s, "", "frozen"))
-	case "trial":
-		h.rejectOld(t, state.Old)
-		verifySessions(t, l, true)
-		return
-	case "rollback":
+	case "trial08":
 		check(t, ax.Ready(ctx, s, "frozen"))
 		h.active(t, state.Old, true)
-		verifySessions(t, l, true)
-		check(t, ax.Checkpoint(ctx, s, "frozen", "retired"))
+		verifySessions(t, l, state)
 		return
-	case "live":
-		check(t, ax.Checkpoint(ctx, s, "", "live"))
+	case "trial":
 		h.rejectOld(t, state.Old)
-		verifySessions(t, l, true)
+		verifySessions(t, l, state)
+		return
+	case "live", "live08":
+		if phase == "live08" {
+			check(t, ax.Checkpoint(ctx, s, "retired", "live"))
+			h.active(t, state.Old, true)
+		} else {
+			check(t, ax.Checkpoint(ctx, s, "", "live"))
+			h.rejectOld(t, state.Old)
+		}
+		verifySessions(t, l, state)
 		resumeWork(t, l, state)
 		state.New = h.issue(t)
 		h.active(t, state.New, true)
-		check(t, l.RevokeSession(ctx, h.session))
-		pending, err := l.LogoutPending(ctx, h.session)
+		check(t, l.RevokeSession(ctx, ax.SessionRef(h.session)))
+		pending, err := l.LogoutPending(ctx, ax.SessionRef(h.session))
 		check(t, err)
 		if !pending {
 			t.Fatal("administrative logout missing before handoff")
 		}
 		check(t, update(ctx, s, func(tx ax.Tx) error { return tx.StateTx().Set(ctx, "effect/cutover", []byte("accepted")) }))
 		check(t, ax.Checkpoint(ctx, s, "live", "new-frozen"))
-	case "recover":
-		check(t, ax.Checkpoint(ctx, s, "", "recovered"))
-		h.rejectOld(t, state.Old)
-		h.rejectOld(t, state.New)
-		verifySessions(t, l, false)
-		resumeLogout(t, l, "active", "")
-		if err := update(ctx, s, func(tx ax.Tx) error {
-			if v, err := tx.State().Get(ctx, "effect/cutover"); err != nil || string(v) != "accepted" {
-				return errors.New("latest effect lost")
-			}
-			got, err := tx.State().Get(ctx, "effect/"+state.EventID)
-			if err != nil || string(got) != "once" {
-				return errors.New("missing business effect")
-			}
-			return nil
-		}); err != nil {
-			t.Fatal(err)
+		if phase == "live08" {
+			check(t, l.RevokeClientGrants(ctx, "web"))
+			h.active(t, state.Old, false)
+			h.active(t, state.New, false)
 		}
-		check(t, ax.UpdateOnce(ctx, s, state.EventID, func(ax.Tx) error { return errors.New("duplicate business effect") }))
-		verifyCompletion(t, l)
-		h.session = "fresh"
-		h.active(t, h.issue(t), true)
-		return
 	default:
 		t.Fatal("unexpected phase")
 	}
@@ -161,62 +132,41 @@ func TestCutover(t *testing.T) {
 	check(t, os.WriteFile("state.json", data, 0600))
 }
 
-func loadState(t *testing.T, l ax.Ledger, phase string) (handoff, string) {
+type localState struct {
+	*ax.Admin
+	Store ax.Store
+}
+
+func loadState(t *testing.T, l localState, phase string) (handoff, string) {
 	ctx := t.Context()
 	var state handoff
 	linker := oidcclient.StoreLinker{Store: l.Store}
 	ext := oidcclient.ExternalIdentity{Issuer: "https://upstream.example", Subject: "account"}
-	if phase == "seed" {
-		state.Secret = rand.Text() + rand.Text()
-		state.Protocol = rand.Text() + rand.Text()
-		key, err := rsa.GenerateKey(rand.Reader, 2048)
-		check(t, err)
-		state.SigningKey = x509.MarshalPKCS1PrivateKey(key)
-		web, err := l.SaveClient(ctx, registration())
-		check(t, err)
-		state.Revision = web.Revision
-		hash, err := ax.HashClientSecret(state.Secret)
-		check(t, err)
-		check(t, l.SaveClientSecrets(ctx, "web", []ax.ClientSecret{{ID: "key", Hash: hash, ExpiresAt: time.Now().Add(time.Hour)}}))
-		web.ID, web.Revision, web.Enabled = "disabled", "", false
-		_, err = l.SaveClient(ctx, web)
-		check(t, err)
-		check(t, l.SetSubjectEnabled(ctx, "disabled", false))
-		check(t, linker.Link(ctx, ext, "alice"))
-	} else {
-		data, err := os.ReadFile("state.json")
-		check(t, err)
-		check(t, json.Unmarshal(data, &state))
-	}
-
-	client, found, err := l.LookupClient(ctx, "web")
+	data, err := os.ReadFile("state.json")
 	check(t, err)
-	if !found || !client.Enabled || client.Revision != state.Revision {
+	check(t, json.Unmarshal(data, &state))
+
+	client, err := l.Client(ctx, "web")
+	check(t, err)
+	if !client.Enabled || client.Revision != state.Revision {
 		t.Fatal("registration changed")
 	}
-	disabled, found, err := l.LookupClient(ctx, "disabled")
+	disabled, err := l.Client(ctx, "disabled")
 	check(t, err)
-	if !found || disabled.Enabled {
+	if disabled.Enabled {
 		t.Fatal("disabled registration lost")
 	}
-	check(t, l.VerifyClientSecret(ctx, "web", state.Secret))
+	check(t, l.Clients().VerifySecret(ctx, "web", state.Secret))
 	user, ok, err := linker.Lookup(ctx, ext)
 	check(t, err)
 	if !ok || user != "alice" {
 		t.Fatal("upstream binding lost")
 	}
 
-	key, ok, err := l.ConsentKeyFor(ctx, user, "web", "api")
+	key := ax.ConsentKey{Subject: user, ClientID: "web", Audience: "api", ClientRevision: client.Revision}
+	_, remembered, err := l.Consents().Find(ctx, key)
 	check(t, err)
-	if !ok {
-		t.Fatal("consent key unavailable")
-	}
-	if phase == "seed" {
-		check(t, l.ConsentStore().Save(ctx, key, ax.RememberedConsent{Scopes: []string{"read"}}))
-	}
-	_, remembered, err := l.ConsentStore().Find(ctx, key)
-	check(t, err)
-	if remembered != (phase == "seed" || phase == "rollback") {
+	if remembered != (phase == "trial08" || phase == "live08") {
 		t.Fatal("wrong consent partition")
 	}
 
@@ -228,7 +178,7 @@ type host struct {
 	secret, session string
 }
 
-func newHost(t *testing.T, l ax.Ledger, state handoff, user string) *host {
+func newHost(t *testing.T, l localState, state handoff, user string) *host {
 	host := &host{secret: state.Secret, session: "active"}
 	h := ax.Dependencies{
 		Store: l.Store,
@@ -254,7 +204,7 @@ func newHost(t *testing.T, l ax.Ledger, state handoff, user string) *host {
 			PAR:    &ax.PARConfig{},
 		},
 	}
-	configure(l, &h)
+	configure(&h)
 	op, err := fosite.New(fosite.Config{Issuer: issuer, Audience: "api", Key: state.SigningKey, Secret: state.Protocol}, h)
 	check(t, err)
 	host.Handler = op
@@ -389,72 +339,36 @@ func (h *host) rejectOld(t *testing.T, c credentials) {
 		t.Fatal("old PAR accepted")
 	}
 }
-func prepareHandoff(t *testing.T, l ax.Ledger, state *handoff) {
-	ctx := t.Context()
-	// Record both a completed logout and one whose host callback is still due.
-	a := ax.Access{Subject: "alice", ClientID: "web", Audience: "api", Scopes: []string{"read"}}
-	ok, err := l.ApproveSilent(ctx, "pending-code", "pending", []byte("codec"), a, callback)
-	check(t, err)
-	if !ok {
-		t.Fatal("pending session not registered")
-	}
-	for _, ref := range []string{"ended", "pending"} {
-		check(t, l.BeginLogoutConfirm(ctx, ref, ref, "alice", "browser", "proof", "web", "", "", time.Now()))
-		_, err := l.ConfirmLogout(ctx, ref, ref, "browser", "proof", time.Now())
-		check(t, err)
-	}
-	check(t, l.CompleteLogout(ctx, "ended", time.Now()))
-	failure := errors.New("delivery interrupted")
-	rep, err := l.DeliverLogoutJobs(ctx, 1, func(_ context.Context, j ax.LogoutJob) error {
-		state.JobID = j.EventID
-		return failure
-	})
-	check(t, err)
-	if rep.Failed != 1 || state.JobID == "" {
-		t.Fatal("logout job missing")
-	}
-	// Lose the queue acknowledgement after the business transaction committed.
-	_, err = l.DeliverEvents(ctx, 1, func(ctx context.Context, e ax.Event) error {
-		state.EventID = e.ID
-		if err := ax.UpdateOnce(ctx, l.Store, e.ID, func(tx ax.Tx) error { return tx.StateTx().Set(ctx, "effect/"+e.ID, []byte("once")) }); err != nil {
-			return err
-		}
-		return failure
-	})
-	if !errors.Is(err, failure) || state.EventID == "" {
-		t.Fatal("event not left pending", err)
-	}
-}
 
-func verifySessions(t *testing.T, l ax.Ledger, pending bool) {
-	ctx := t.Context()
-	waiting, err := l.LogoutPending(ctx, "pending")
+// Verify blocked sessions through the public authorization endpoint.
+func verifySessions(t *testing.T, l localState, state handoff) {
+	waiting, err := l.LogoutPending(t.Context(), "pending")
 	check(t, err)
-	if waiting != pending {
-		t.Fatal("pending state differs")
+	if !waiting {
+		t.Fatal("pending state lost")
 	}
-	for _, ref := range []string{"ended", "pending", "disabled", "active"} {
-		if ref == "active" && pending {
-			continue
-		}
+	for _, ref := range []string{"ended", "pending", "disabled"} {
 		sub := "alice"
 		if ref == "disabled" {
 			sub = ref
 		}
-		a := ax.Access{Subject: sub, ClientID: "web", Audience: "api", Scopes: []string{"read"}}
-		ok, err := l.ApproveSilent(ctx, "deny-"+ref, ref, []byte("codec"), a, callback)
-		check(t, err)
-		if ok {
-			t.Fatal("accepted ended session or disabled subject", ref)
+		h := newHost(t, l, state, sub)
+		h.session = ref
+		q := url.Values{"client_id": {"web"}, "redirect_uri": {callback}, "scope": {"read"}, "response_type": {"code"}, "state": {rand.Text()}, "code_challenge_method": {"S256"}, "code_challenge": {oauth2.S256ChallengeFromVerifier(oauth2.GenerateVerifier())}}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", issuer+"/authorize?"+q.Encode(), nil))
+		loc, err := w.Result().Location()
+		if err != nil || loc.Query().Get("error") != "access_denied" || loc.Query().Get("state") != q.Get("state") {
+			t.Fatalf("unblocked %s: %d", ref, w.Code)
 		}
 	}
 }
 
-func resumeLogout(t *testing.T, l ax.Ledger, session, jobID string) {
+func resumeLogout(t *testing.T, l localState, session, jobID string) {
 	ctx := t.Context()
 	calls := 0
 	for range 2 {
-		_, err := l.RetryLogouts(ctx, 10, func(_ context.Context, ref string) error {
+		err := l.RetryLogout(ctx, ax.SessionRef(session), func(_ context.Context, ref string) error {
 			if ref != session {
 				return errors.New("wrong host session")
 			}
@@ -478,10 +392,10 @@ func resumeLogout(t *testing.T, l ax.Ledger, session, jobID string) {
 	}
 }
 
-func resumeWork(t *testing.T, l ax.Ledger, state handoff) {
+func resumeWork(t *testing.T, l localState, state handoff) {
 	ctx := t.Context()
 	resumeLogout(t, l, "pending", state.JobID)
-	n, err := l.DeliverEvents(ctx, 1, func(ctx context.Context, e ax.Event) error {
+	n, err := l.DeliverOrdered(ctx, 1, func(ctx context.Context, e ax.Event) error {
 		if e.ID != state.EventID || e.Issuer != issuer {
 			return errors.New("event identity changed")
 		}
@@ -491,34 +405,4 @@ func resumeWork(t *testing.T, l ax.Ledger, state handoff) {
 	if n != 1 {
 		t.Fatal("expected one redelivery")
 	}
-}
-
-// RC.1 can emit two different IDs for the same administrative logout.
-// The old consumer also deduplicates that operation by its immutable session.
-func verifyCompletion(t *testing.T, l ax.Ledger) {
-	ctx := t.Context()
-	events := 0
-	_, err := l.DeliverEvents(ctx, 100, func(ctx context.Context, e ax.Event) error {
-		if e.Kind != ax.EventSessionEnded || e.Reference != "active" {
-			return nil
-		}
-		events++
-		return ax.UpdateOnce(ctx, l.Store, "finish/"+e.Reference, func(tx ax.Tx) error {
-			if _, err := tx.State().Get(ctx, "effect/finish"); !errors.Is(err, ax.ErrNotFound) {
-				return errors.New("duplicate logout effect")
-			}
-			return tx.StateTx().Set(ctx, "effect/finish", []byte("once"))
-		})
-	})
-	check(t, err)
-	if events != 1 {
-		t.Fatalf("unexpected logout completions: %d", events)
-	}
-	check(t, update(ctx, l.Store, func(tx ax.Tx) error {
-		if v, err := tx.State().Get(ctx, "effect/finish"); err != nil || string(v) != "once" {
-			return errors.New("missing logout effect")
-		}
-		return nil
-	}))
-	t.Logf("administrative logout: events=%d effects=1", events)
 }

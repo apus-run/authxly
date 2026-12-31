@@ -1,4 +1,4 @@
-package authxly
+package ledger
 
 import (
 	"context"
@@ -299,11 +299,11 @@ func (l Ledger) RevokeSession(c context.Context, ref string) error {
 	})
 }
 
-func (l Ledger) LookupClient(c context.Context, id string) (ClientView, bool, error) {
+func (l Ledger) LookupClient(c context.Context, id string) (Client, bool, error) {
 	if id == "" {
-		return ClientView{}, false, nil
+		return Client{}, false, nil
 	}
-	var v ClientView
+	var v Client
 	var found bool
 	err := l.Store.View(c, func(r Reader) error {
 		var err error
@@ -320,7 +320,7 @@ func (l Ledger) LookupClient(c context.Context, id string) (ClientView, bool, er
 // Compatible edits preserve grants. The caller cannot choose the epoch.
 // A confidential client without browser or logout routes may omit RedirectURIs.
 // Such a client cannot start an authorization code flow.
-func (l Ledger) SaveClient(c context.Context, v ClientView) (ClientView, error) {
+func (l Ledger) SaveClient(c context.Context, v Client) (Client, error) {
 	if !v.valid() {
 		return Client{}, ErrDenied
 	}
@@ -328,7 +328,7 @@ func (l Ledger) SaveClient(c context.Context, v ClientView) (ClientView, error) 
 	v = v.clone()
 	v.Revision = rand.Text()
 	e := l.Store.Update(c, func(t Tx) error {
-		var old ClientView
+		var old Client
 		found, e := load(c, t, "client/"+v.ID, &old)
 		if e != nil {
 			return e
@@ -349,7 +349,7 @@ func (l Ledger) SaveClient(c context.Context, v ClientView) (ClientView, error) 
 		return nil
 	})
 	if e != nil {
-		return ClientView{}, e
+		return Client{}, e
 	}
 	return v, nil
 }

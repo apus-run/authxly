@@ -11,6 +11,7 @@ import (
 	"time"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/ledger"
 	"github.com/apus-run/authxly/internal/tokenhttp"
 	"github.com/apus-run/authxly/storage/memory"
 )
@@ -18,11 +19,11 @@ import (
 func TestPublicClientRevokeOwnTokenOnly(t *testing.T) {
 	ctx := context.Background()
 	store := memory.New()
-	ledger := ax.Ledger{Store: store, Issuer: "https://id.example.org"}
+	book := ledger.Ledger{Store: store, Issuer: "https://id.example.org"}
 	now := time.Now()
 
 	seed := func(id, code, tok, clientID string) {
-		if _, err := ledger.SaveClient(ctx, ax.Client{ID: clientID, Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode}, RedirectURIs: []string{"https://app.example.com/cb"}, Scopes: []string{"case.read"}, Audiences: []string{"orders-api"}}); err != nil {
+		if _, err := book.SaveClient(ctx, ax.Client{ID: clientID, Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode}, RedirectURIs: []string{"https://app.example.com/cb"}, Scopes: []string{"case.read"}, Audiences: []string{"orders-api"}}); err != nil {
 			t.Fatal(err)
 		}
 		payload, _ := json.Marshal(ax.Access{
@@ -31,7 +32,7 @@ func TestPublicClientRevokeOwnTokenOnly(t *testing.T) {
 			Audience: "orders-api",
 			Scopes:   []string{"case.read"},
 		})
-		if err := ledger.BeginAccess(ctx, id, "sess1", "proof-"+id, "scope=case.read", now, ax.Access{
+		if err := book.BeginAccess(ctx, id, "sess1", "proof-"+id, "scope=case.read", now, ax.Access{
 			Subject:  "u1",
 			ClientID: clientID,
 			Audience: "orders-api",
@@ -39,10 +40,10 @@ func TestPublicClientRevokeOwnTokenOnly(t *testing.T) {
 		}, "https://app.example.com/cb"); err != nil {
 			t.Fatalf("BeginAccess(%s): %v", id, err)
 		}
-		if ok, err := ledger.Approve(ctx, code, "sess1", payload, id); err != nil || !ok {
+		if ok, err := book.Approve(ctx, code, "sess1", payload, id); err != nil || !ok {
 			t.Fatalf("Approve(%s): ok=%v err=%v", id, ok, err)
 		}
-		if ok, err := ledger.Publish(ctx, code, "sess1", tok); err != nil || !ok {
+		if ok, err := book.Publish(ctx, code, "sess1", tok); err != nil || !ok {
 			t.Fatalf("Publish(%s): ok=%v err=%v", id, ok, err)
 		}
 	}

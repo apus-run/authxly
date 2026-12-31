@@ -10,7 +10,8 @@ from pathlib import Path
 
 
 def run(go, env, core, stable, current):
-    domain_api = stable[core] in ("v0.6.0", "v0.6.1", "v0.7.0")
+    in_place = stable[core] == "v0.8.0"
+    domain_api = in_place or stable[core] in ("v0.6.0", "v0.6.1", "v0.7.0")
     grouped = domain_api or stable[core] in ("v0.4.0", "v0.5.0")
     shared_ui = grouped or stable[core] == "v0.3.0"
     maintenance = stable[core].startswith("v0.1.")
@@ -75,10 +76,16 @@ def run(go, env, core, stable, current):
                        r"does not implement (authxly|ax)\.(Reader|Tx|Store)\b|"
                        r"missing method (Grant|ActivateGrant|DeleteExpired)\b")
             errors[adapter] = f"{errors[adapter]}|{changes}" if adapter in errors else changes
-        if domain_api:
+        if domain_api and not in_place:
             # Native queues and expiry changed the low-level backend interface.
             for adapter in ("storage/db", "storage/rdb"):
                 errors[adapter] = r"does not implement kv\.(Backend|Reader|Tx)|wrong type for method (Update|View)|missing method (Select|Count|Expire)"
+        for adapter in ("contrib/fosite", "contrib/zitadel"):
+            # The root package no longer exports protocol issuance primitives.
+            changed = (r"undefined: (?:ax|authxly)\.(?:Ledger|ClientView|AccessToken|RefreshIssue|Rotation)|"
+                       r"cannot use .*Prompt|.*Prompt has no field or method (?:Action|CSRF)|"
+                       r"too many arguments in call to .*\.(?:Get|Approve|Deny)")
+            errors[adapter] = f"{errors[adapter]}|{changed}" if adapter in errors else changed
         for module, old in stable.items():
             if module == core:
                 continue
@@ -120,12 +127,20 @@ def run(go, env, core, stable, current):
                 subprocess.run([go, "mod", "edit", *(f"-require={k}@{v}" for k, v in versions.items())],
                                cwd=host, env=env, check=True)
                 build(host, ["test", "-race", "-mod=mod", "-run", "^$", "."],
-                      None if domain_api else r"has no field or method (Set|Get|Delete)\b|undefined: ax\.(Namespace|ProtectStore)\b|unknown field (Login|Status|Refresh|EndSession|AllowService|GrantIssued|UI|Consent|Device|Policy)\b|h\.(UI|LookupClient|Consent) undefined|undefined: ax\.(Consent|Update)\b|too many arguments in call to fosite.NewService")
+                      r"undefined: (?:ax|authxly)\.(?:Ledger|ClientView|Consent|Update|Namespace|ProtectStore)|"
+                      r"cannot use .*Prompt|unknown field (?:Login|Status|Refresh|EndSession|AllowService|GrantIssued|UI|Consent|Device|Policy)\b|"
+                      r"has no field or method (?:Set|Get|Delete|UI|LookupClient|Consent)\b|too many arguments in call to fosite.NewService")
             name = "old" if legacy else "new"
             (host / "host_test.go").write_bytes(fixture("host_test.go", legacy))
             (host / "directory.go").write_bytes(fixture(previous if legacy else "current.go", legacy))
             if not legacy or not maintenance:
                 (host / "registration.go").write_bytes(fixture("registration.go", legacy))
+            if in_place:
+                rollback = host / "rollback08_test.go"
+                if legacy:
+                    rollback.write_bytes((fixtures / rollback.name).read_bytes())
+                else:
+                    rollback.unlink()
             for path in ("examples/service_test.go", "scripts/testdata/logout_test.go",
                          "scripts/testdata/zitadel/provider_test.go"):
                 # Only the legacy examples need the old API. The current
@@ -140,7 +155,7 @@ def run(go, env, core, stable, current):
             print("built", name, tag, "without replacements", flush=True)
 
         def exercise(binary, partition, phase):
-            result = subprocess.run([root / binary, "-test.v", "-test.timeout=45s"], cwd=root,
+            result = subprocess.run([root / binary, "-test.skip=^TestRollback08$", "-test.v", "-test.timeout=45s"], cwd=root,
                                     env=dict(env, AX_PHASE=phase, AX_PARTITION=partition),
                                     text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             if result.returncode or any(f"--- PASS: {name} " not in result.stdout
@@ -152,6 +167,18 @@ def run(go, env, core, stable, current):
             print("PASS", binary, phase, flush=True)
 
         exercise("old", "old", "seed")
+        if in_place:
+            # Only one process uses the database at any time. No copies or schema rewrite.
+            exercise("new", "old", "trial08")
+            exercise("old", "old", "rollback")
+            exercise("new", "old", "live08")
+            result = subprocess.run([root / "old", "-test.run=^TestRollback08$", "-test.v"], cwd=root,
+                                    env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            print(result.stdout, end="", flush=True)
+            if result.returncode or "--- PASS: TestRollback08 " not in result.stdout:
+                raise SystemExit("v0.8.0 rollback verification failed")
+            return
+
         # Stop each binary before handing off. The trial partition never goes live.
         exercise("new", "trial", "init")
         transfer(root, "old", "trial", "frozen", maintenance)

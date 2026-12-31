@@ -8,18 +8,20 @@ import (
 	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rsa"
-	"github.com/apus-run/authxly/internal/check"
 	"slices"
 	"sync"
 	"unicode"
+
+	"github.com/apus-run/authxly/internal/check"
+	"github.com/apus-run/authxly/internal/ledger"
 )
 
 // Supported asymmetric JWS signing algorithms for dynamic KeySet.
 // Symmetric algorithms (HS*) and "none" are intentionally unsupported.
 const (
-	AlgRS256 = "RS256"
-	AlgES256 = "ES256"
-	AlgEdDSA = "EdDSA"
+	AlgRS256 = ledger.AlgRS256
+	AlgES256 = ledger.AlgES256
+	AlgEdDSA = ledger.AlgEdDSA
 )
 
 // SigningKey pairs a key identifier and JWS algorithm with a standard crypto.Signer

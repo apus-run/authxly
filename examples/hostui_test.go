@@ -26,13 +26,13 @@ func TestHostUISecurityHeadersAndEscaping(t *testing.T) {
 
 	// Consent UI escapes untrusted display text and includes approve + deny controls.
 	w := httptest.NewRecorder()
-	renderPrompt(w, ax.Prompt{Kind: ax.PromptConsent,
-		ID:       "id-1",
-		CSRF:     "csrf-1",
+	renderPrompt(w, ax.FormPrompt{CSRF: "csrf-1", Prompt: ax.Prompt{Kind: ax.PromptConsent,
+		ID: "id-1",
+
 		ClientID: "web<script>",
 		Subject:  "alice",
 		Scopes:   []string{"openid", "profile"},
-	})
+	}})
 	checkHeaders(t, w)
 	body := w.Body.String()
 	if strings.Contains(body, "<script>") || !strings.Contains(body, `name="decision" value="deny"`) || !strings.Contains(body, `name="scope" value="profile"`) {
@@ -41,10 +41,10 @@ func TestHostUISecurityHeadersAndEscaping(t *testing.T) {
 
 	// Login and resume use an opaque interaction ID.
 	w = httptest.NewRecorder()
-	renderPrompt(w, ax.Prompt{Kind: ax.PromptReauthenticate, CSRF: "login-proof", ID: "handle-99",
+	renderPrompt(w, ax.FormPrompt{CSRF: "login-proof", Prompt: ax.Prompt{Kind: ax.PromptReauthenticate, ID: "handle-99",
 		ClientID: "web",
 		Force:    true,
-	})
+	}})
 	checkHeaders(t, w)
 	if w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), `value="handle-99"`) || !strings.Contains(w.Body.String(), `value="login-proof"`) {
 		t.Fatalf("unexpected login page: code=%d body=%s", w.Code, w.Body.String())

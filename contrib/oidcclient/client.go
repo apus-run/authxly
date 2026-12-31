@@ -16,9 +16,10 @@ import (
 	"strings"
 	"time"
 
-	ax "github.com/apus-run/authxly"
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
+
+	ax "github.com/apus-run/authxly"
 )
 
 const (
@@ -104,7 +105,7 @@ type Config struct {
 
 // StartOptions customizes an upstream OIDC login redirect.
 type StartOptions struct {
-	// InteractionID optionally carries an opaque authxly.Prompt.ID
+	// InteractionID optionally carries an opaque authxly.FormPrompt.ID
 	// so the host can resume an OP authorization flow after upstream login.
 	InteractionID string
 	// Force sends prompt=login and verifies that id_token auth_time is fresh.
@@ -362,8 +363,8 @@ func (c *Client) StartLogin(w http.ResponseWriter, r *http.Request, opts StartOp
 }
 
 // BeginLogin delegates a login or reauthentication prompt to this upstream OP.
-func (c *Client) BeginLogin() func(http.ResponseWriter, *http.Request, ax.Prompt) {
-	return func(w http.ResponseWriter, r *http.Request, req ax.Prompt) {
+func (c *Client) BeginLogin() func(http.ResponseWriter, *http.Request, ax.FormPrompt) {
+	return func(w http.ResponseWriter, r *http.Request, req ax.FormPrompt) {
 		err := c.StartLogin(w, r, StartOptions{
 			InteractionID: req.ID,
 			Force:         req.Force,

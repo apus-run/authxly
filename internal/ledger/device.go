@@ -1,4 +1,4 @@
-package authxly
+package ledger
 
 import (
 	"bytes"
@@ -27,6 +27,9 @@ const (
 // Dependencies. When nil, device endpoints and grant type are disabled and
 // omitted from discovery metadata.
 type DeviceConfig struct {
+	// AllowLookup runs before every host user-code attempt, including malformed codes.
+	// Return an error to stop the lookup. The host supplies limiter keys via ctx.
+	AllowLookup func(context.Context) error
 	// VerificationURI is the fixed HTTPS URL of the host's device verification
 	// page where the user enters the user_code.
 	VerificationURI string
@@ -76,11 +79,21 @@ const (
 // DeviceState is the read-only metadata returned to the host verification UI
 // when looking up a user_code. It intentionally omits the device_code.
 type DeviceState struct {
+	// RequestID identifies this offer, even when the user code is reassigned.
+	RequestID string
 	ClientID  string
 	Audience  string
 	Scopes    []string
 	ExpiresAt time.Time
 	Status    DeviceStatus
+}
+
+// DeviceRequest pins a lookup across policy evaluation. Return only DeviceState to the UI.
+type DeviceRequest struct {
+	DeviceState
+	code, hash     string
+	ClientRevision string
+	binding        Grant
 }
 
 // DevicePollResult is the outcome of one atomic Ledger.PollDevice call.
@@ -158,7 +171,7 @@ func (l Ledger) BeginDevice(c context.Context, deviceHash, userCode string, clie
 		return ErrDenied
 	}
 	return l.updateClient(c, client, GrantTypeDeviceCode, func(t Tx, v Client) error {
-		if !slices.Contains(v.Audiences, audience) || !scopeSubset(scopes, v.Scopes) {
+		if !slices.Contains(v.Audiences, audience) || !ScopeSubset(scopes, v.Scopes) {
 			return ErrDenied
 		}
 		now := l.now()
@@ -189,13 +202,13 @@ func (l Ledger) BeginDevice(c context.Context, deviceHash, userCode string, clie
 
 // LookupDeviceByUserCode performs a read-only lookup of a pending device
 // authorization request for the host verification UI.
-func (l Ledger) LookupDeviceByUserCode(c context.Context, userCode string) (DeviceState, bool, error) {
+func (l Ledger) LookupDeviceByUserCode(c context.Context, userCode string) (DeviceRequest, bool, error) {
 	norm := NormalizeUserCode(userCode)
 	if norm == "" {
-		return DeviceState{}, false, nil
+		return DeviceRequest{}, false, nil
 	}
-	var bindingSnapshot Grant
-	var out DeviceState
+
+	var out DeviceRequest
 	var found bool
 	err := l.Store.View(c, func(r Reader) error {
 		now := l.now()
@@ -212,65 +225,61 @@ func (l Ledger) LookupDeviceByUserCode(c context.Context, userCode string) (Devi
 		if ok, err := l.registered(c, r, rec.Binding); !ok {
 			return err
 		}
-		bindingSnapshot = rec.Binding
-		out = DeviceState{
-			ClientID:  string(rec.Binding.ClientID),
-			Audience:  rec.Binding.Audience,
-			Scopes:    slices.Clone(rec.Binding.Scopes),
-			ExpiresAt: rec.Expires,
-			Status:    rec.Status,
+
+		out = DeviceRequest{
+			code: norm, hash: idx.DeviceHash, binding: rec.Binding,
+			ClientRevision: rec.Binding.ClientRevision,
+			DeviceState: DeviceState{
+				RequestID: fingerprint("device-request/" + idx.DeviceHash),
+				ClientID:  string(rec.Binding.ClientID),
+				Audience:  rec.Binding.Audience,
+				Scopes:    slices.Clone(rec.Binding.Scopes),
+				ExpiresAt: rec.Expires,
+				Status:    rec.Status,
+			},
 		}
 		found = true
 		return nil
 	})
 	if err != nil {
-		return DeviceState{}, false, err
+		return DeviceRequest{}, false, err
 	}
 	if found {
-		if ok, err := l.externalGrantCurrent(c, bindingSnapshot); !ok {
-			return DeviceState{}, false, err
+		if ok, err := l.externalGrantCurrent(c, out.binding); !ok {
+			return DeviceRequest{}, false, err
 		}
 	}
 	return out, found, nil
 }
 
-// ApproveDevice atomically approves a pending device authorization request on
-// behalf of an authenticated host user and consumes the user_code.
-func (l Ledger) ApproveDevice(c context.Context, userCode, subject, sessionRef string) (bool, error) {
-	norm := NormalizeUserCode(userCode)
-	if norm == "" || subject == "" || sessionRef == "" {
-		return false, ErrDenied
+// DecideDevice consumes only the exact pending request seen before policy evaluation.
+// A nil identity is an explicit denial. User codes may be reassigned after expiry.
+func (l Ledger) DecideDevice(c context.Context, state DeviceRequest, who *Identity, scopes []string) error {
+	if state.code == "" || state.hash == "" {
+		return ErrDenied
 	}
-	if l.external() {
-		if _, ok, err := l.LookupDeviceByUserCode(c, userCode); err != nil || !ok {
-			return false, err
-		}
+	// Policy callbacks may have changed the external registration.
+	if ok, err := l.externalGrantCurrent(c, state.binding); err != nil {
+		return err
+	} else if !ok {
+		return &Denial{Reason: ReasonClientChanged}
 	}
-	approved := false
-	err := l.Store.Update(c, func(t Tx) error {
-		approved = false
+	return l.Store.Update(c, func(t Tx) error {
 		now := l.now()
 		var idx deviceUserIndex
-		ok, e := load(c, t, "du/"+norm, &idx)
-		if e != nil || !ok || !now.Before(idx.Expires) {
-			return e
+		ok, err := load(c, t, "du/"+state.code, &idx)
+		if err != nil {
+			return err
 		}
-		var rec deviceRecord
-		ok, e = load(c, t, "dc/"+idx.DeviceHash, &rec)
-		if e != nil || !ok || rec.Status != DevicePending || !now.Before(rec.Expires) {
-			return e
-		}
-		var sub subjectState
-		if _, e = load(c, t, "subject/"+subject, &sub); e != nil {
-			return e
-		}
-		if sub.Disabled {
+		if !ok || !now.Before(idx.Expires) || idx.DeviceHash != state.hash {
 			return ErrDenied
 		}
-		if b, e := blocked(c, t, sessionRef); e != nil || b {
-			if e != nil {
-				return e
-			}
+		var rec deviceRecord
+		ok, err = load(c, t, "dc/"+idx.DeviceHash, &rec)
+		if err != nil {
+			return err
+		}
+		if !ok || rec.Status != DevicePending || !now.Before(rec.Expires) || rec.UserCode != state.code || !rec.Expires.Equal(state.ExpiresAt) {
 			return ErrDenied
 		}
 		if ok, err := l.registered(c, t, rec.Binding); err != nil {
@@ -278,64 +287,43 @@ func (l Ledger) ApproveDevice(c context.Context, userCode, subject, sessionRef s
 		} else if !ok {
 			return ErrDenied
 		}
-		rec.Status = DeviceApproved
-		rec.Binding.Subject = SubjectID(subject)
-		rec.Binding.SessionRef = SessionRef(sessionRef)
-		rec.Binding.SubjectRevision = sub.Revision
-		rec.Binding.ID = GrantID(idx.DeviceHash)
-		if e = put(c, t, "dc/"+idx.DeviceHash, rec); e != nil {
-			return e
-		}
-		if e = t.StateTx().Delete(c, "du/"+norm); e != nil {
-			return e
-		}
-		if e = recordSessionParticipant(c, t, rec.Binding, rec.Expires); e != nil {
-			return e
-		}
-		if e = l.emit(c, t, EventDeviceApproved, idx.DeviceHash, now); e != nil {
-			return e
-		}
-		approved = true
-		return nil
-	})
-	return approved && err == nil, err
-}
-
-// DenyDevice atomically denies a pending device authorization request and
-// consumes the user_code.
-func (l Ledger) DenyDevice(c context.Context, userCode string) (bool, error) {
-	norm := NormalizeUserCode(userCode)
-	if norm == "" {
-		return false, ErrDenied
-	}
-	denied := false
-	err := l.Store.Update(c, func(t Tx) error {
-		denied = false
-		now := l.now()
-		var idx deviceUserIndex
-		ok, e := load(c, t, "du/"+norm, &idx)
-		if e != nil || !ok || !now.Before(idx.Expires) {
-			return e
-		}
-		var rec deviceRecord
-		ok, e = load(c, t, "dc/"+idx.DeviceHash, &rec)
-		if e != nil || !ok || rec.Status != DevicePending || !now.Before(rec.Expires) {
-			return e
-		}
+		kind := EventDeviceDenied
 		rec.Status = DeviceAccessDenied
-		if e = put(c, t, "dc/"+idx.DeviceHash, rec); e != nil {
-			return e
+		if who != nil {
+			if !who.SatisfiesAuth("", false, nil, now) || !ScopeSubset(scopes, rec.Binding.Scopes) {
+				return ErrDenied
+			}
+			var sub subjectState
+			if _, err := load(c, t, "subject/"+who.Subject, &sub); err != nil {
+				return err
+			}
+			if sub.Disabled {
+				return ErrDenied
+			}
+			if ended, err := blocked(c, t, who.SessionRef); err != nil {
+				return err
+			} else if ended {
+				return ErrDenied
+			}
+			rec.Status = DeviceApproved
+			kind = EventDeviceApproved
+			rec.Binding.Subject = SubjectID(who.Subject)
+			rec.Binding.SessionRef = SessionRef(who.SessionRef)
+			rec.Binding.SubjectRevision = sub.Revision
+			rec.Binding.ID = GrantID(idx.DeviceHash)
+			rec.Binding.Scopes = slices.Clone(scopes)
+			if err := recordSessionParticipant(c, t, rec.Binding, rec.Expires); err != nil {
+				return err
+			}
 		}
-		if e = t.StateTx().Delete(c, "du/"+norm); e != nil {
-			return e
+		if err := put(c, t, "dc/"+idx.DeviceHash, rec); err != nil {
+			return err
 		}
-		if e = l.emit(c, t, EventDeviceDenied, idx.DeviceHash, now); e != nil {
-			return e
+		if err := t.StateTx().Delete(c, "du/"+state.code); err != nil {
+			return err
 		}
-		denied = true
-		return nil
+		return l.emit(c, t, kind, idx.DeviceHash, now)
 	})
-	return denied && err == nil, err
 }
 
 // PollDevice atomically polls an RFC 8628 device authorization request from the
@@ -405,6 +393,13 @@ func (l Ledger) pollDevice(c context.Context, deviceHash, clientID, accessHash s
 		if check != nil {
 			if err := check(rec.Status, rec.Binding); err != nil {
 				return DevicePollResult{}, err
+			}
+			// A policy callback can change an external registration. Local clients
+			// are rechecked by bindingCurrent in the issuance transaction below.
+			if rec.Status == DeviceApproved && l.external() {
+				if ok, err := l.externalGrantCurrent(c, rec.Binding); !ok {
+					return DevicePollResult{Status: DeviceAccessDenied}, err
+				}
 			}
 		}
 		checked = data

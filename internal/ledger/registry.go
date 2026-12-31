@@ -1,4 +1,4 @@
-package authxly
+package ledger
 
 import (
 	"cmp"
@@ -37,9 +37,6 @@ type Client struct {
 	BackChannelLogoutURI             string
 	Scopes, Audiences                []string
 }
-
-// ClientView is the previous name of Client.
-type ClientView = Client
 
 // ClientRegistry is the single source of registration and credential decisions.
 // Client returns ErrNotFound for an absent client. Every change needs a new revision.
@@ -107,7 +104,7 @@ func (v Client) valid() bool {
 		}
 	}
 	for _, scope := range v.Scopes {
-		if !validScope(scope) {
+		if !ValidScope(scope) {
 			return false
 		}
 	}
@@ -121,15 +118,15 @@ func (v Client) valid() bool {
 
 // Allows checks the grant type, target and complete requested scope set.
 func (v Client) Allows(kind GrantType, audience string, scopes []string) bool {
-	return v.Enabled && slices.Contains(v.GrantTypes, kind) && slices.Contains(v.Audiences, audience) && scopeSubset(scopes, v.Scopes)
+	return v.Enabled && slices.Contains(v.GrantTypes, kind) && slices.Contains(v.Audiences, audience) && ScopeSubset(scopes, v.Scopes)
 }
 
-func scopeSubset(scopes, allowed []string) bool {
+func ScopeSubset(scopes, allowed []string) bool {
 	if len(scopes) == 0 || len(scopes) > len(allowed) {
 		return false
 	}
 	for i, s := range scopes {
-		if !validScope(s) || !slices.Contains(allowed, s) || slices.Contains(scopes[:i], s) {
+		if !ValidScope(s) || !slices.Contains(allowed, s) || slices.Contains(scopes[:i], s) {
 			return false
 		}
 	}
@@ -209,12 +206,7 @@ func (l Ledger) VerifySecret(ctx context.Context, id ClientID, secret string) er
 	return l.VerifyClientSecret(ctx, string(id), secret)
 }
 
-// ResolveClient validates registry output before it reaches either protocol engine.
-func (h Dependencies) ResolveClient(ctx context.Context, id string) (Client, bool, error) {
-	return resolveClient(ctx, h.ClientRegistry, id)
-}
-
-func resolveClient(ctx context.Context, registry ClientRegistry, id string) (Client, bool, error) {
+func ResolveClient(ctx context.Context, registry ClientRegistry, id string) (Client, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return Client{}, false, err
 	}
@@ -240,16 +232,12 @@ func resolveClient(ctx context.Context, registry ClientRegistry, id string) (Cli
 	return v.clone(), true, nil
 }
 
-func (h Dependencies) VerifyClient(ctx context.Context, id, secret string) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if check.Nil(h.ClientRegistry) || id == "" || secret == "" {
-		return ErrDenied
-	}
-	err := h.ClientRegistry.VerifySecret(ctx, ClientID(id), secret)
-	if errors.Is(err, ErrNotFound) && !errors.Is(err, ErrCommitUnknown) {
-		return ErrDenied
-	}
-	return err
+type localClients struct{ store Store }
+
+func (r localClients) Client(ctx context.Context, id ClientID) (Client, error) {
+	return Ledger{Store: r.store}.Client(ctx, id)
 }
+func (r localClients) VerifySecret(ctx context.Context, id ClientID, secret string) error {
+	return Ledger{Store: r.store}.VerifySecret(ctx, id, secret)
+}
+func LocalClients(s Store) ClientRegistry { return localClients{s} }

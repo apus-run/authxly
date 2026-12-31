@@ -1,4 +1,4 @@
-package authxly
+package ledger
 
 import (
 	"context"
@@ -40,18 +40,6 @@ func (c *RefreshConfig) TTL(offline bool) time.Duration {
 
 // RefreshGrant describes the persisted metadata of a refresh token family.
 type RefreshGrant struct{ Grant }
-
-// BoundRefresh checks authorization for a refresh token or its derived access token.
-// Online tokens always verify both host session liveness and policy.
-// Offline tokens skip the browser session liveness check only when
-// Dependencies.Tokens.Refresh.OfflineSurvivesLogout is explicitly enabled, while still
-// enforcing policy, subject/client revisions, and grant/family revocations.
-func (h Dependencies) BoundRefresh(ctx context.Context, ref string, a Access, offline bool) error {
-	if offline && h.Tokens.Refresh != nil && h.Tokens.Refresh.OfflineSurvivesLogout {
-		return Check(ctx, h.Browser.Policy, a)
-	}
-	return h.Bound(ctx, ref, a)
-}
 
 // RefreshIssue binds the initial credentials to a specific grant and session.
 type RefreshIssue struct {
@@ -129,7 +117,7 @@ func (l Ledger) RotateRefresh(c context.Context, in Rotation) (RefreshGrant, boo
 		if scopes == nil {
 			scopes = g.Scopes
 		}
-		if !scopeSubset(scopes, g.Scopes) {
+		if !ScopeSubset(scopes, g.Scopes) {
 			return ErrDenied
 		}
 		if e = t.ConsumeToken(c, rt.Digest, now); e != nil {

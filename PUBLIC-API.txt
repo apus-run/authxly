@@ -13,6 +13,9 @@ Keep their complete HTTP handlers for browser routes. Pass EndpointMiddleware at
 construction for named endpoints. Wrap applies standard middleware to the entire
 HTTP handler. Dependencies groups Browser, Tokens and Extensions.
 
+NewInteractions is for trusted login and consent code. Standard server-rendered
+pages can use FormUI and FormPrompt directly.
+
 # State, reliability, and recovery
 
 Use a dedicated store per tenant, issuer, and engine. KV-backed stores
@@ -21,101 +24,135 @@ Token and Interaction. [Store.Update] commits transitions and events together.
 [Store.DeleteExpired] bounds cleanup across record types. On ErrCommitUnknown,
 never return a credential or replay issuance. UpdateOnce deduplicates local
 consumer work by immutable operation ID. Use Checkpoint and Ready to guard
-against stale snapshot rollbacks, Ledger.Backfill for legacy index migration,
-and Ledger.Reclaim for sharded exact-digest archival. NewAdmin binds management
+against stale snapshot rollbacks, Admin.Backfill for legacy index migration,
+and Admin.Reclaim for sharded exact-digest archival. NewAdmin binds management
 to an issuer and store. Use Admin.Worker for scheduled maintenance or call
-Worker.RunOnce from the host.
+[Worker.RunOnce] from the host.
 
 CONSTANTS
 
 const (
-	GrantTypeTokenExchange = "urn:ietf:params:oauth:grant-type:token-exchange"
-	TokenTypeAccessToken   = "urn:ietf:params:oauth:token-type:access_token"
-	TokenTypeRefreshToken  = "urn:ietf:params:oauth:token-type:refresh_token"
-	TokenTypeIDToken       = "urn:ietf:params:oauth:token-type:id_token"
-	TokenTypeJWT           = "urn:ietf:params:oauth:token-type:jwt"
+	DevicePending      = ledger.DevicePending
+	DeviceSlowDown     = ledger.DeviceSlowDown
+	DeviceAccessDenied = ledger.DeviceAccessDenied
+	DeviceExpired      = ledger.DeviceExpired
+	DeviceApproved     = ledger.DeviceApproved
 )
-    RFC 8693 OAuth 2.0 Token Exchange grant type and standard token type URNs.
-
 const (
-	AlgRS256 = "RS256"
-	AlgES256 = "ES256"
-	AlgEdDSA = "EdDSA"
+	GrantTypeTokenExchange = ledger.GrantTypeTokenExchange
+	TokenTypeAccessToken   = ledger.TokenTypeAccessToken
+	TokenTypeRefreshToken  = ledger.TokenTypeRefreshToken
+	TokenTypeIDToken       = ledger.TokenTypeIDToken
+	TokenTypeJWT           = ledger.TokenTypeJWT
+)
+const (
+	GrantTypeAuthorizationCode = ledger.GrantTypeAuthorizationCode
+	GrantTypeRefreshToken      = ledger.GrantTypeRefreshToken
+	GrantTypeClientCredentials = ledger.GrantTypeClientCredentials
+)
+const (
+	EventInteractionStarted      = ledger.EventInteractionStarted
+	EventGrantApproved           = ledger.EventGrantApproved
+	EventGrantDenied             = ledger.EventGrantDenied
+	EventCodeExchanged           = ledger.EventCodeExchanged
+	EventCodeReused              = ledger.EventCodeReused
+	EventTokenRevoked            = ledger.EventTokenRevoked
+	EventGrantRevoked            = ledger.EventGrantRevoked
+	EventSessionLogoutPending    = ledger.EventSessionLogoutPending
+	EventSessionEnded            = ledger.EventSessionEnded
+	EventClientGrantsRevoked     = ledger.EventClientGrantsRevoked
+	EventClientDisabled          = ledger.EventClientDisabled
+	EventServiceTokenIssued      = ledger.EventServiceTokenIssued
+	EventRefreshIssued           = ledger.EventRefreshIssued
+	EventRefreshRotated          = ledger.EventRefreshRotated
+	EventRefreshReused           = ledger.EventRefreshReused
+	EventRefreshRevoked          = ledger.EventRefreshRevoked
+	EventConsentSaved            = ledger.EventConsentSaved
+	EventConsentRevoked          = ledger.EventConsentRevoked
+	EventBackChannelLogoutSent   = ledger.EventBackChannelLogoutSent
+	EventBackChannelLogoutFailed = ledger.EventBackChannelLogoutFailed
+	EventDeviceStarted           = ledger.EventDeviceStarted
+	EventDeviceApproved          = ledger.EventDeviceApproved
+	EventDeviceDenied            = ledger.EventDeviceDenied
+	EventTokenExchanged          = ledger.EventTokenExchanged
+	EventPARCreated              = ledger.EventPARCreated
+)
+const (
+	EndpointAuthorize   = ledger.EndpointAuthorize
+	EndpointToken       = ledger.EndpointToken
+	EndpointDiscovery   = ledger.EndpointDiscovery
+	EndpointJWKS        = ledger.EndpointJWKS
+	EndpointUserInfo    = ledger.EndpointUserInfo
+	EndpointIntrospect  = ledger.EndpointIntrospect
+	EndpointRevoke      = ledger.EndpointRevoke
+	EndpointDevice      = ledger.EndpointDevice
+	EndpointPAR         = ledger.EndpointPAR
+	EndpointLogout      = ledger.EndpointLogout
+	EndpointInteraction = ledger.EndpointInteraction
+	EndpointCallback    = ledger.EndpointCallback
+)
+const (
+	ReasonScopeDenied      = ledger.ReasonScopeDenied
+	ReasonSessionInactive  = ledger.ReasonSessionInactive
+	ReasonClientChanged    = ledger.ReasonClientChanged
+	ReasonReauthentication = ledger.ReasonReauthentication
+	ReasonExpired          = ledger.ReasonExpired
+)
+const (
+	PromptLogin          = interaction.PromptLogin
+	PromptReauthenticate = interaction.PromptReauthenticate
+	PromptConsent        = interaction.PromptConsent
+)
+const (
+	AlgRS256 = ledger.AlgRS256
+	AlgES256 = ledger.AlgES256
+	AlgEdDSA = ledger.AlgEdDSA
 )
     Supported asymmetric JWS signing algorithms for dynamic KeySet. Symmetric
     algorithms (HS*) and "none" are intentionally unsupported.
 
 const (
-	GrantTypeAuthorizationCode = "authorization_code"
-	GrantTypeRefreshToken      = "refresh_token"
-	GrantTypeClientCredentials = "client_credentials"
+	KindCode    = ledger.KindCode
+	KindAccess  = ledger.KindAccess
+	KindRefresh = ledger.KindRefresh
+	KindService = ledger.KindService
 )
-const (
-	EventInteractionStarted      = "interaction.started"
-	EventGrantApproved           = "grant.approved"
-	EventGrantDenied             = "grant.denied"
-	EventCodeExchanged           = "code.exchanged"
-	EventCodeReused              = "code.reused"
-	EventTokenRevoked            = "token.revoked"
-	EventGrantRevoked            = "grant.revoked"
-	EventSessionLogoutPending    = "session.logout_pending"
-	EventSessionEnded            = "session.ended"
-	EventClientGrantsRevoked     = "client.grants_revoked"
-	EventClientDisabled          = "client.disabled"
-	EventServiceTokenIssued      = "service_token.issued"
-	EventRefreshIssued           = "refresh_token.issued"
-	EventRefreshRotated          = "refresh_token.rotated"
-	EventRefreshReused           = "refresh_token.reused"
-	EventRefreshRevoked          = "refresh_token.revoked"
-	EventConsentSaved            = "consent.saved"
-	EventConsentRevoked          = "consent.revoked"
-	EventBackChannelLogoutSent   = "backchannel_logout.sent"
-	EventBackChannelLogoutFailed = "backchannel_logout.failed"
-	EventDeviceStarted           = "device.started"
-	EventDeviceApproved          = "device.approved"
-	EventDeviceDenied            = "device.denied"
-	EventTokenExchanged          = "token.exchanged"
-	EventPARCreated              = "par.created"
-)
-    Standard transactional protocol event kinds (SPEC §10).
-
-const BackChannelLogoutEventURI = "http://schemas.openid.net/event/backchannel-logout"
+const BackChannelLogoutEventURI = ledger.BackChannelLogoutEventURI
     BackChannelLogoutEventURI is the required OpenID Connect Back-Channel Logout
     1.0 events claim key.
 
-const DefaultConsentTTL = 30 * 24 * time.Hour
+const DefaultConsentTTL = ledger.DefaultConsentTTL
     DefaultConsentTTL is used when Dependencies.Browser.Consents is enabled and
     ConsentTTL is unset.
 
-const GrantTypeDeviceCode = "urn:ietf:params:oauth:grant-type:device_code"
+const EndpointResume = ledger.EndpointResume
+const GrantTypeDeviceCode = ledger.GrantTypeDeviceCode
     GrantTypeDeviceCode is the RFC 8628 OAuth 2.0 Device Authorization Grant
     type.
 
-const InteractionTTL = 10 * time.Minute
-const MinClientSecretBytes = 32
+const InteractionTTL = ledger.InteractionTTL
+const MinClientSecretBytes = ledger.MinClientSecretBytes
     MinClientSecretBytes is the minimum byte length required for confidential
     OAuth 2.0 client secrets.
 
-const PARRequestURIPrefix = "urn:ietf:params:oauth:request_uri:"
+const PARRequestURIPrefix = ledger.PARRequestURIPrefix
     PARRequestURIPrefix is the standard RFC 9126 §2.2 request_uri URN prefix.
 
 
 VARIABLES
 
 var (
-	ErrInvalid   = errors.New("authxly: invalid input")
-	ErrDenied    = errors.New("denied")
-	ErrNotFound  = errors.New("key not found")
-	ErrDuplicate = errors.New("authxly: duplicate record")
-	ErrConflict  = errors.New("authxly: transaction or revision conflict")
+	ErrInvalid   = ledger.ErrInvalid
+	ErrDenied    = ledger.ErrDenied
+	ErrNotFound  = ledger.ErrNotFound
+	ErrDuplicate = ledger.ErrDuplicate
+	ErrConflict  = ledger.ErrConflict
 )
-    Core sentinel errors.
-
-var ErrCommitUnknown = errors.New("authxly: commit outcome unknown")
+var ErrCommitUnknown = ledger.ErrCommitUnknown
     ErrCommitUnknown means the store cannot determine whether the write
     committed. Never replay issuance or release a credential on this error.
 
-var ErrNoLogoutTarget = errors.New("authxly: no logout target")
+var ErrNoLogoutTarget = ledger.ErrNoLogoutTarget
     ErrNoLogoutTarget marks an intentionally skipped notification, not a failed
     delivery.
 
@@ -260,17 +297,6 @@ type Access struct {
 }
     Access describes an authorization decision tuple.
 
-type AccessToken struct {
-	Grant
-	Scopes  []string
-	Expires time.Time
-	Act     *Actor
-}
-    AccessToken preserves the grant ceiling separately from effective scopes.
-
-func (a AccessToken) Access() Access
-    Access returns only the permissions issued to this credential.
-
 type Activation struct {
 	GrantID                        GrantID
 	At, ExpiresAt                  time.Time
@@ -296,6 +322,9 @@ func NewAdmin(issuer string, store Store) (*Admin, error)
     NewAdmin binds management and background work to the same issuer and store.
     For an external client directory, manage registrations in that directory.
 
+func (a *Admin) Backfill(ctx context.Context, kind, id string) error
+    Backfill repairs a known legacy record while writers are offline.
+
 func (a *Admin) Client(ctx context.Context, id ClientID) (Client, error)
     Client also returns disabled registrations, so an administrator can edit
     them.
@@ -303,8 +332,18 @@ func (a *Admin) Client(ctx context.Context, id ClientID) (Client, error)
 func (a *Admin) Clients() ClientRegistry
     Clients returns the local registry for use by the protocol handler.
 
+func (a *Admin) Consents() ConsentStore
+    Consents returns this issuer's local remembered decisions.
+
 func (a *Admin) DeadLetter(ctx context.Context) (DeadLetter, error)
     DeadLetter returns the first quarantined event or ErrNotFound.
+
+func (a *Admin) DeliverLogoutJobs(ctx context.Context, limit int, notify NotifyLogout) (LogoutDeliveryReport, error)
+    DeliverLogoutJobs processes at most limit pending back-channel
+    notifications.
+
+func (a *Admin) DeliverOrdered(ctx context.Context, limit int, deliver Deliver) (int, error)
+    DeliverOrdered stops on the first failed or unavailable head event.
 
 func (a *Admin) Discard(ctx context.Context, id string) error
     Discard permanently removes the expected dead-letter head. A successful
@@ -318,6 +357,9 @@ func (a *Admin) LogoutPending(ctx context.Context, ref SessionRef) (bool, error)
 
 func (a *Admin) Outbox(ctx context.Context) (OutboxStatus, error)
     Outbox reads both queue sizes from one snapshot.
+
+func (a *Admin) Reclaim(ctx context.Context, kind, id string, after time.Time) error
+    Reclaim archives a receipt or session barrier after its retention deadline.
 
 func (a *Admin) Requeue(ctx context.Context, id string) error
     Requeue moves the expected dead-letter head to the live tail atomically.
@@ -490,10 +532,10 @@ type ClientSecret struct {
     window for zero-downtime secret rotation. Never store plaintext secrets
     here.
 
-type ClientView = Client
-    ClientView is the previous name of Client.
+type Completion struct{ ResumeURL string }
 
 type Confirmation struct {
+	Verifier   Digest
 	SessionRef SessionRef
 	Decision   GrantDecision
 }
@@ -520,6 +562,14 @@ type ConsentStore interface {
 }
     ConsentStore persists remembered user consents keyed by subject, client,
     client revision, and audience.
+
+type Continuation struct {
+	AuthTime            time.Time
+	Subject, SessionRef string
+	Deny                bool
+	Decision            GrantDecision
+}
+    Continuation is a short-lived decision waiting for the originating browser.
 
 type Current interface {
 	Current(*http.Request) (Identity, error)
@@ -599,6 +649,13 @@ func (f DecisionFunc) Decide(c context.Context, a Access) (Decision, error)
 type Deliver func(context.Context, Event) error
     Deliver consumes one outbox event. Consumers must deduplicate by Event.ID.
 
+type Denial struct{ Reason Reason }
+    Denial carries only a bounded diagnostic. Error never exposes the reason.
+
+func (*Denial) Error() string
+
+func (*Denial) Unwrap() error
+
 type Dependencies struct {
 	Store          Store
 	ClientRegistry ClientRegistry
@@ -637,6 +694,9 @@ func (h Dependencies) NotifyGrantIssued(ctx context.Context, grantRef string, a 
     NotifyGrantIssued invokes GrantIssued if configured, isolating any panic so
     an external observer failure cannot abort an already-committed grant flow.
 
+func (h Dependencies) Registry() ClientRegistry
+    Registry resolves the sole directory for this protocol store.
+
 func (h Dependencies) ResolveClaims(ctx context.Context, req ClaimsRequest) (map[string]any, error)
     ResolveClaims resolves optional custom claims via Dependencies.Claims with
     defensive scope copying and the 19-field protocol-reserved claim guard.
@@ -648,6 +708,9 @@ func (h Dependencies) ResolveClient(ctx context.Context, id string) (Client, boo
 func (h Dependencies) VerifyClient(ctx context.Context, id, secret string) error
 
 type DeviceConfig struct {
+	// AllowLookup runs before every host user-code attempt, including malformed codes.
+	// Return an error to stop the lookup. The host supplies limiter keys via ctx.
+	AllowLookup func(context.Context) error
 	// VerificationURI is the fixed HTTPS URL of the host's device verification
 	// page where the user enters the user_code.
 	VerificationURI string
@@ -671,14 +734,9 @@ func (c *DeviceConfig) PollInterval() time.Duration
 func (c *DeviceConfig) TokenTTL() time.Duration
     TokenTTL returns the effective access token lifetime for device grants.
 
-type DevicePollResult struct {
-	Status   DeviceStatus
-	Grant    Grant
-	Interval time.Duration
-}
-    DevicePollResult is the outcome of one atomic Ledger.PollDevice call.
-
 type DeviceState struct {
+	// RequestID identifies this offer, even when the user code is reassigned.
+	RequestID string
 	ClientID  string
 	Audience  string
 	Scopes    []string
@@ -691,13 +749,6 @@ type DeviceState struct {
 type DeviceStatus string
     DeviceStatus represents the RFC 8628 polling state of a device request.
 
-const (
-	DevicePending      DeviceStatus = "authorization_pending"
-	DeviceSlowDown     DeviceStatus = "slow_down"
-	DeviceAccessDenied DeviceStatus = "access_denied"
-	DeviceExpired      DeviceStatus = "expired_token"
-	DeviceApproved     DeviceStatus = "approved"
-)
 type Digest string
     Digest is a storage identifier supplied by the protocol adapter, never a
     bearer credential. All credential kinds share the same identifier space.
@@ -709,20 +760,6 @@ type EndSession func(ctx context.Context, sessionRef string) error
 type Endpoint string
     Endpoint identifies an operation independently of its URL and HTTP method.
 
-const (
-	EndpointAuthorize   Endpoint = "authorize"
-	EndpointToken       Endpoint = "token"
-	EndpointDiscovery   Endpoint = "discovery"
-	EndpointJWKS        Endpoint = "jwks"
-	EndpointUserInfo    Endpoint = "userinfo"
-	EndpointIntrospect  Endpoint = "introspect"
-	EndpointRevoke      Endpoint = "revoke"
-	EndpointDevice      Endpoint = "device_authorization"
-	EndpointPAR         Endpoint = "par"
-	EndpointLogout      Endpoint = "logout"
-	EndpointInteraction Endpoint = "interaction"
-	EndpointCallback    Endpoint = "authorization_callback"
-)
 type EndpointMiddleware func(Endpoint, http.Handler) http.Handler
     EndpointMiddleware is applied once at assembly per enabled endpoint. Return
     next unchanged for other operations. The first middleware is outermost.
@@ -754,28 +791,6 @@ func (c ExchangeConfig) AllowsDepth(depth int) bool
 func (c *ExchangeConfig) TokenTTL() time.Duration
     TokenTTL returns the effective lifetime for an exchanged access token.
 
-type ExchangeIssue struct {
-	ClientRevision                   string
-	GrantID                          GrantID
-	AccessHash                       string
-	SubjectTokenHash, ActorTokenHash string
-	SessionRef                       SessionRef
-	ClientID                         ClientID
-	Subject                          SubjectID
-	Audience                         string
-	Scopes                           []string
-	TTL                              time.Duration
-	MaxChainDepth                    int
-}
-    ExchangeIssue binds the policy result to the credential digests that were
-    inspected before calling the policy. No actor claims are supplied by the
-    host.
-
-type ExchangeResult struct {
-	Issued              bool
-	IssuedAt, ExpiresAt time.Time
-}
-
 type Extensions struct {
 	Device   *DeviceConfig
 	Exchange *ExchangeConfig
@@ -787,6 +802,21 @@ type Extensions struct {
     Extensions contains the optional Fosite protocol extensions.
 
 type FamilyID string
+
+type FormInteractions interface {
+	Get(Binding) (FormPrompt, error)
+	Resume(Binding) (Redirect, error)
+	Approve(Binding, GrantDecision) (Redirect, error)
+	Deny(Binding) (Redirect, error)
+}
+    FormInteractions uses the request context and interaction ID captured by
+    Bind. Use Get on GET and one of Resume, Approve or Deny on POST.
+
+type FormPrompt struct {
+	Prompt
+	Action, CSRF string
+}
+    FormPrompt adds the HTTP form target and CSRF token to a protocol prompt.
 
 type Grant struct {
 	ID                              GrantID
@@ -888,14 +918,15 @@ func (i Identity) SatisfiesAuth(interactionID string, force bool, maxAge *time.D
     interactionID.
 
 type Interaction struct {
+	Resume               *Continuation `json:",omitempty"`
 	ID                   InteractionID
 	CreatedAt, ExpiresAt time.Time
 	Login                *LoginState   `json:",omitempty"`
 	Consent              *ConsentState `json:",omitempty"`
 	Logout               *LogoutState  `json:",omitempty"`
 }
-    Interaction holds exactly one pending browser step. Its identifier and
-    deadline remain stable through a provider confirmation.
+    Interaction holds exactly one browser step. A trusted decision rotates its
+    identifier and preserves the deadline. Provider confirmation is in place.
 
 func (i Interaction) Validate() error
     Validate rejects ambiguous steps or conflicting time anchors.
@@ -903,13 +934,18 @@ func (i Interaction) Validate() error
 type InteractionID string
 
 type Interactions interface {
-	Get(Binding) (Prompt, error)
-	Resume(Binding) (Redirect, error)
-	Approve(Binding, GrantDecision) (Redirect, error)
-	Deny(Binding) (Redirect, error)
+	Get(context.Context, InteractionID) (Prompt, error)
+	Login(context.Context, InteractionID, Identity) (Completion, error)
+	Approve(context.Context, InteractionID, Identity, GrantDecision) (Completion, error)
+	Deny(context.Context, InteractionID, Identity) (Completion, error)
 }
-    Interactions uses the request context and interaction ID captured by Bind.
-    Use Get on GET and one of Resume, Approve or Deny on POST.
+    Interactions is for trusted host code. The host authenticates the user and
+    protects its own decision endpoints. Only the original browser can resume.
+
+func NewInteractions(issuer, audience string, h Dependencies) (Interactions, error)
+    NewInteractions uses the same store, registry and policy as the HTTP
+    provider. Share an explicit ClientRegistry when using an external or static
+    directory.
 
 type JARConfig struct {
 	// ClientKeys resolves registered public keys for the requesting client.
@@ -964,250 +1000,8 @@ type KeySet interface {
     -> retire). Implementations must be concurrency safe and honor context
     cancellation.
 
-type Ledger struct {
-	Registry ClientRegistry
-	Store    Store
-	Issuer   string
-	Now      func() time.Time
-}
-    Ledger combines transactional CRUD into protocol transitions. Assign a
-    dedicated Store namespace to each issuer.
-
-func (l Ledger) Approve(c context.Context, k, ref string, body []byte, id string) (bool, error)
-
-func (l Ledger) ApproveDevice(c context.Context, userCode, subject, sessionRef string) (bool, error)
-    ApproveDevice atomically approves a pending device authorization request on
-    behalf of an authenticated host user and consumes the user_code.
-
-func (l Ledger) ApproveScopes(c context.Context, k, ref string, body []byte, id string, scopes []string) (bool, error)
-    ApproveScopes issues a grant for an explicit subset of the pending consent.
-    An OpenID request must remain an OpenID request.
-
-func (l Ledger) ApproveSilent(c context.Context, k, ref string, body []byte, a Access, redirect string) (bool, error)
-    ApproveSilent atomically issues an authorization code grant without a
-    pending interactive consent record, used when a valid remembered consent
-    already covers the requested scopes.
-
-func (l Ledger) ApproveSilentFromLogin(c context.Context, loginID, browser, k, ref string, body []byte, a Access, redirect string) (bool, error)
-    ApproveSilentFromLogin atomically consumes a pending login interaction and
-    issues an authorization code grant when a valid remembered consent already
-    covers the requested scopes.
-
-func (l Ledger) Backfill(c context.Context, kind, id string) error
-    Backfill imports one known legacy row offline, before enabling new writers.
-    Inventory must exclude already indexed data and use internal record IDs.
-
-func (l Ledger) Begin(c context.Context, id, ref, proof, q string, at time.Time) error
-
-func (l Ledger) BeginAccess(c context.Context, id, ref, proof, q string, at time.Time, a Access, redirect string) error
-    BeginAccess rejects ended sessions and captures both revisions in the same
-    transaction as the pending consent and EventInteractionStarted.
-
-func (l Ledger) BeginDevice(c context.Context, deviceHash, userCode string, client Client, audience string, scopes []string, ttl, interval time.Duration) error
-    BeginDevice atomically persists a pending RFC 8628 device authorization
-    request indexed by both deviceHash and normalized userCode.
-
-func (l Ledger) BeginLogin(c context.Context, id, browser string, client Client, query string, force bool, maxAge *time.Duration, at time.Time) error
-    BeginLogin records a one-shot login or reauthentication interaction bound to
-    a browser cookie digest.
-
-func (l Ledger) BeginLogoutConfirm(c context.Context, id, ref, sub, browser, proof, clientID, redirectURI, state string, at time.Time) error
-    BeginLogoutConfirm stores a one-shot logout confirmation bound to browser,
-    session and CSRF proof.
-
-func (l Ledger) CancelLogout(c context.Context, id, ref, browser, proof string) error
-    CancelLogout consumes a logout confirmation without revoking grants or
-    sessions.
-
-func (l Ledger) Cleanup(ctx context.Context, limit int) (int, error)
-    Cleanup delegates retention to the selected storage driver.
-
-func (l Ledger) Client(ctx context.Context, id ClientID) (Client, error)
-
-func (l Ledger) CodeGrant(ctx context.Context, id string) (Grant, []byte, error)
-
-func (l Ledger) Committed(c context.Context, kind, ref string) (bool, error)
-    Committed checks whether a stateful protocol record already committed when a
-    prior transaction ended with an unknown outcome. Supported kinds: "grant",
-    "code", "token", "revoke_session", "logout_pending", "service_token",
-    "refresh_token", "refresh_family".
-
-func (l Ledger) CompleteLogin(c context.Context, loginID, browser, consentID, ref, proof, q string, at time.Time, a Access, redirect string) error
-    CompleteLogin atomically consumes a login interaction, creates pending
-    consent and emits EventInteractionStarted. The stored login time determines
-    expiry. The at parameter is retained for compatibility and ignored.
-
-func (l Ledger) CompleteLogout(c context.Context, ref string, at time.Time) error
-    CompleteLogout clears the pending logout marker after the host has
-    terminated the exact sessionRef, while preserving the revocation barrier
-    f/<ref>.
-
-func (l Ledger) ConfirmLogout(c context.Context, id, ref, browser, proof string, at time.Time) (LogoutState, error)
-    ConfirmLogout atomically consumes the logout confirmation, sets the session
-    revocation barrier (f/<ref>), and records logout_pending/<ref> until the
-    host finishes terminating the exact session.
-
-func (l Ledger) ConsentKeyFor(c context.Context, subject, clientID, audience string) (ConsentKey, bool, error)
-    ConsentKeyFor resolves the current ConsentKey for (subject, clientID,
-    audience) using the live subject and client state in the Ledger. Returns
-    ok=false if the subject or client is disabled.
-
-func (l Ledger) ConsentStore() ConsentStore
-    ConsentStore returns a Store-backed ConsentStore sharing the same Ledger
-    namespace, clock, subject/client revision checks, outbox, and expiry
-    cleanup.
-
-func (l Ledger) ConsumeAuthRequest(c context.Context, uriHash string, client Client) (string, bool, error)
-    ConsumeAuthRequest atomically verifies client ownership and A26 exact
-    expiration, then consumes (deletes) the pushed authorization request so the
-    request_uri is strictly single-use (RFC 9126 §2.2 / §4).
-
-func (l Ledger) ConsumeDPoP(c context.Context, in DPoPVerifyInput) (DPoPProof, error)
-    ConsumeDPoP verifies an RFC 9449 DPoP proof and atomically records its (jkt,
-    jti) pair in Store to prevent replay within the proof validity window.
-
-func (l Ledger) DeliverEvents(c context.Context, limit int, deliver Deliver) (int, error)
-    DeliverEvents drains up to limit persisted outbox events in FIFO order using
-    l.Issuer for legacy events without an issuer. Never relabel another issuer's
-    event.
-
-func (l Ledger) DeliverLogoutJobs(c context.Context, limit int, notify NotifyLogout) (LogoutDeliveryReport, error)
-    DeliverLogoutJobs attempts a bounded batch outside the transaction. A
-    failed job keeps its EventID and moves to the tail. Manual delivery reports
-    failures in Failed. Worker also schedules the next attempt.
-
-func (l Ledger) Deny(c context.Context, id, ref, proof, redirect, state string) (string, error)
-    Deny consumes a pending interaction once. Only use a validated registered
-    redirect.
-
-func (l Ledger) DenyDevice(c context.Context, userCode string) (bool, error)
-    DenyDevice atomically denies a pending device authorization request and
-    consumes the user_code.
-
-func (l Ledger) InspectAccessToken(ctx context.Context, key string) (AccessToken, error)
-    InspectAccessToken returns the effective permissions and the original grant
-    ceiling from the same snapshot. A missing or inactive token has no ID.
-
-func (l Ledger) InspectRefreshToken(c context.Context, refreshHash string) (RefreshGrant, time.Time, error)
-    InspectRefreshToken reads one live refresh token binding. The caller must
-    still recheck policy (and session liveness unless offline survives logout).
-
-func (l Ledger) InspectServiceToken(c context.Context, hash string) (ServiceIdentity, time.Time, error)
-
-func (l Ledger) LogoutPending(c context.Context, ref string) (bool, error)
-    LogoutPending reports whether host session termination is still pending for
-    ref.
-
-func (l Ledger) LookupClient(c context.Context, id string) (ClientView, bool, error)
-
-func (l Ledger) LookupDeviceByUserCode(c context.Context, userCode string) (DeviceState, bool, error)
-    LookupDeviceByUserCode performs a read-only lookup of a pending device
-    authorization request for the host verification UI.
-
-func (l Ledger) OutboxOldest(c context.Context) (time.Time, bool, error)
-    OutboxOldest reports the timestamp at the live queue head. With managed
-    retries, the head may be newer than a deferred event at the tail.
-
-func (l Ledger) PeekLogin(c context.Context, id, browser string) (LoginState, bool, error)
-    PeekLogin reads an active login interaction matching the browser binding
-    digest.
-
-func (l Ledger) PeekRefresh(c context.Context, refreshHash string) (RefreshGrant, bool, bool, error)
-    PeekRefresh performs a read-only lookup of a refresh token before rotation.
-    When reused is true, the caller must verify client ownership before invoking
-    RotateRefresh so an unowned client cannot trigger family revocation.
-
-func (l Ledger) Pending(c context.Context, id, ref, proof string) (string, time.Time, error)
-
-func (l Ledger) PendingLogoutJobs(c context.Context) (int, error)
-    PendingLogoutJobs returns the number of queued back-channel logout jobs.
-
-func (l Ledger) PollDevice(c context.Context, deviceHash, clientID, accessHash string, accessTTL time.Duration) (DevicePollResult, error)
-    PollDevice atomically polls an RFC 8628 device authorization request from
-    the token endpoint. It enforces client ownership, A26 exact expiration,
-    RFC 8628 §3.5 slow_down rate limiting, and single-use redemption
-    into a standard grant and access token binding (compatible with
-    InspectAccessToken/RevokeToken/RevokeSession).
-
-func (l Ledger) PollDeviceChecked(c context.Context, deviceHash, clientID, accessHash string, accessTTL time.Duration, check func(DeviceStatus, Grant) error) (DevicePollResult, error)
-    PollDeviceChecked checks a live device code owned by clientID before
-    polling. Only approved requests have a session and subject. A failed check
-    outside the transaction does not consume the approval.
-
-func (l Ledger) Publish(ctx context.Context, k, ref, hash string) (bool, error)
-    Publish redeems a code without creating a refresh chain.
-
-func (l Ledger) PublishExchange(ctx context.Context, in ExchangeIssue) (ExchangeResult, error)
-    PublishExchange rechecks both credentials in the issuing transaction.
-    External directory calls must complete before taking the write lock.
-
-func (l Ledger) PublishService(c context.Context, in ServiceIssue) (bool, error)
-    PublishService commits a machine token without a synthetic user grant.
-
-func (l Ledger) PublishWithRefresh(ctx context.Context, in RefreshIssue) (bool, error)
-    PublishWithRefresh activates one rotation chain under the original grant.
-
-func (l Ledger) PushAuthRequest(c context.Context, uriHash string, client Client, query string, ttl time.Duration) (time.Time, error)
-    PushAuthRequest atomically stores a pre-validated RFC 9126 authorization
-    request query keyed by the SHA-256 hash of its request_uri.
-
-func (l Ledger) Reclaim(c context.Context, kind, id string, after time.Time) error
-    Reclaim compacts live rows after the host's retention deadline while
-    preserving exact replay/revocation protection in sharded digest buckets.
-    Upgrade every reader before starting compaction.
-
-func (l Ledger) RetryLogout(c context.Context, ref string, end EndSession) error
-    RetryLogout retries terminating the exact pending sessionRef without
-    affecting any newly created session. If End fails again, the revocation
-    barrier and pending marker remain intact.
-
-func (l Ledger) RetryLogouts(c context.Context, limit int, end EndSession) (int, error)
-    RetryLogouts discovers and retries pending session ends after a restart.
-    Failed items are moved to the tail so one failing session does not block
-    others.
-
-func (l Ledger) RevokeFamily(ctx context.Context, id string) error
-    RevokeFamily resolves the stable family alias and revokes its grant.
-
-func (l Ledger) RevokeGrant(ctx context.Context, ref string) error
-
-func (l Ledger) RevokeRefreshToken(c context.Context, refreshHash string, owns func(Grant) bool) error
-    RevokeRefreshToken conditionally revokes the entire refresh token family
-    owned by the authenticated client. Unknown, expired, already-revoked,
-    or unowned tokens are silent no-ops. owns must be a pure in-memory check.
-
-func (l Ledger) RevokeServiceToken(c context.Context, hash string, owner ClientID) error
-
-func (l Ledger) RevokeSession(c context.Context, ref string) error
-
-func (l Ledger) RevokeSubject(c context.Context, sub string) error
-
-func (l Ledger) RevokeToken(ctx context.Context, hash string, owns func(Grant) bool) error
-
-func (l Ledger) RotateRefresh(c context.Context, in Rotation) (RefreshGrant, bool, error)
-    RotateRefresh consumes one refresh credential. Reuse by its owner revokes
-    the family.
-
-func (l Ledger) SaveClient(c context.Context, v ClientView) (ClientView, error)
-    SaveClient creates with an empty revision or replaces the exact revision
-    read. Compatible edits preserve grants. The caller cannot choose the
-    epoch. A confidential client without browser or logout routes may omit
-    RedirectURIs. Such a client cannot start an authorization code flow.
-
-func (l Ledger) SaveClientSecrets(c context.Context, clientID string, creds []ClientSecret) error
-    SaveClientSecrets atomically replaces the decoupled hashed credentials for
-    clientID under a dedicated storage key separate from ClientView metadata.
-    Passing an empty slice removes all stored dynamic secrets for clientID.
-
-func (l Ledger) SetSubjectEnabled(c context.Context, sub string, enabled bool) error
-
-func (l Ledger) VerifyClientSecret(c context.Context, clientID, secret string) error
-    VerifyClientSecret verifies clientID and secret against the decoupled secret
-    store and checks that any registered ClientView is enabled and confidential.
-
-func (l Ledger) VerifySecret(ctx context.Context, id ClientID, secret string) error
-
 type LoginState struct {
+	Issuer, Audience                         string
 	ClientID, ClientRevision, Query, Browser string
 	Force                                    bool
 	MaxAge                                   *time.Duration
@@ -1269,20 +1063,15 @@ type Observation struct {
     client or subject IDs, storage keys, event payloads, or error strings.
 
 type Observer func(context.Context, Observation)
-    Observer is called synchronously outside transactions. Implementations must
-    be fast and safe for concurrent use. Panics do not change protocol results.
+    Observer receives bounded observations outside protocol transactions.
 
 func LogObserver(log *slog.Logger) Observer
-    LogObserver maps observations to structured records. A nil logger disables
-    it.
 
 func (o Observer) Middleware(name Endpoint, next http.Handler) http.Handler
     Middleware observes a named endpoint. Use it as the outermost layer to
     include responses produced by other middleware.
 
 func (o Observer) Store(s Store) Store
-    Store observes the final outcome outside the retry loop. Adding or removing
-    this wrapper does not change local directory selection.
 
 type OutboxStatus struct{ Pending, Dead uint64 }
     OutboxStatus counts queued events, including leased or deferred ones.
@@ -1340,22 +1129,16 @@ type Profile struct {
     provider.
 
 type Prompt struct {
-	Action                      string // issuer-prefixed form target without query parameters
-	Kind                        PromptKind
-	ID, CSRF, ClientID, Subject string
-	Scopes                      []string
-	Force                       bool
-	MaxAge                      *time.Duration
+	ID                string
+	Kind              PromptKind
+	ClientID, Subject string
+	Scopes            []string
+	Force             bool
+	MaxAge            *time.Duration
 }
-    Prompt contains only display data and one-use form values.
 
 type PromptKind string
 
-const (
-	PromptLogin          PromptKind = "login"
-	PromptReauthenticate PromptKind = "reauthenticate"
-	PromptConsent        PromptKind = "consent"
-)
 type PublicKey struct {
 	ID        string
 	Algorithm string
@@ -1416,6 +1199,8 @@ type Reader interface {
     Reader is a consistent snapshot. Missing records return ErrNotFound. Results
     are detached from the store. Do not retain a reader after its callback.
 
+type Reason string
+
 type Redirect = browser.Redirect
     Redirect is a provider-created HTTP handler. A zero value refuses to
     redirect.
@@ -1437,19 +1222,6 @@ type RefreshConfig struct {
 func (c *RefreshConfig) TTL(offline bool) time.Duration
     TTL returns the configured refresh family lifetime for online or
     offline_access grants.
-
-type RefreshGrant struct{ Grant }
-    RefreshGrant describes the persisted metadata of a refresh token family.
-
-type RefreshIssue struct {
-	GrantID                        GrantID
-	SessionRef                     SessionRef
-	FamilyID                       FamilyID
-	AccessHash, RefreshHash        string
-	Offline, OfflineSurvivesLogout bool
-	TTL                            time.Duration
-}
-    RefreshIssue binds the initial credentials to a specific grant and session.
 
 type RememberedConsent struct {
 	Scopes    []string
@@ -1512,27 +1284,12 @@ func (r *RotatingKeySet) Switch(next SigningKey, keepPrevious bool) error
     is rejected). When keepPrevious is true, the previous active public key is
     retained in JWKS for the overlap window.
 
-type Rotation struct {
-	RefreshHash, NextRefreshHash, AccessHash string
-	ClientID                                 ClientID
-	Scopes                                   []string
-	TTL                                      time.Duration
-}
-    Rotation selects an effective scope subset. Nil inherits the family grant.
-
 type ServiceIdentity struct {
 	ClientID, Audience string
 	Scopes             []string
 }
     ServiceIdentity identifies a non-interactive client_credentials grant
     request. It carries no human subject or browser session.
-
-type ServiceIssue struct {
-	ClientRevision string // Registration used for authentication, if supplied.
-	AccessHash     string
-	Identity       ServiceIdentity
-	TTL            time.Duration
-}
 
 type SessionRef string
 
@@ -1604,10 +1361,6 @@ type StaticClients struct {
 }
     StaticClients is an immutable directory shared by the two adapters.
 
-func NewStaticClients(entries ...StaticClient) (*StaticClients, error)
-    NewStaticClients rejects empty grant lists, duplicate IDs and invalid
-    credentials.
-
 func (r *StaticClients) Client(ctx context.Context, id ClientID) (Client, error)
 
 func (r *StaticClients) HasPublicClients() bool
@@ -1615,6 +1368,10 @@ func (r *StaticClients) HasPublicClients() bool
     setup.
 
 func (r *StaticClients) VerifySecret(ctx context.Context, id ClientID, secret string) error
+
+func NewStaticClients(entries ...StaticClient) (*StaticClients, error)
+    NewStaticClients rejects empty grant lists, duplicate IDs and invalid
+    credentials.
 
 type StatusFunc func(context.Context, string, string) (bool, error)
 
@@ -1682,12 +1439,6 @@ type TokenExchangeRequest struct {
 
 type TokenKind uint8
 
-const (
-	KindCode TokenKind = iota + 1
-	KindAccess
-	KindRefresh
-	KindService
-)
 type Tokens struct {
 	AllowService AllowService
 	// ResourceAuth enables introspection and revocation together.
@@ -1714,10 +1465,10 @@ type Tx interface {
     Tx reads its own writes. Creation never overwrites a record. Consumption,
     activation and revocation are one-way transitions.
 
-type UI func(Interactions) (string, http.Handler)
+type UI func(FormInteractions) (string, http.Handler)
     UI is called once at assembly. Return a local path and its GET/POST handler.
 
-func FormUI(path string, render func(http.ResponseWriter, *http.Request, Prompt)) UI
+func FormUI(path string, render func(http.ResponseWriter, *http.Request, FormPrompt)) UI
     FormUI serves a standard interaction form at path. The host renders the
     GET prompt, including hidden id and csrf fields. POST decision is resume,
     deny or approve. Approval uses repeated scope fields and optional
@@ -1751,7 +1502,7 @@ func (w *Worker) RunOnce(ctx context.Context) (WorkReport, error)
     does not skip later queues. Counts include only acknowledged work.
 
 type WorkerConfig struct {
-	Observer     Observer
+	Observer     func(context.Context, Observation)
 	Interval     time.Duration // idle interval and base delay, default one minute
 	MaxBackoff   time.Duration // caps every failure delay, default five minutes
 	BatchSize    int           // per queue, default 100, maximum 1000

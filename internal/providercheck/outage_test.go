@@ -14,11 +14,12 @@ import (
 	"testing"
 	"time"
 
-	ax "github.com/apus-run/authxly"
-	"github.com/apus-run/authxly/storage/memory"
 	s "github.com/zitadel/oidc/v3/example/server/storage"
 	"github.com/zitadel/oidc/v3/pkg/op"
 	"golang.org/x/oauth2"
+
+	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/storage/memory"
 )
 
 // Use an error that is also JSON-serializable, like a structured backend error.
@@ -163,7 +164,7 @@ func outageProvider(t *testing.T, engine, issuer, secret string, fail func(strin
 		base := s.NewStorageWithClients(s.NewUserStore(issuer), map[string]*s.Client{"web": s.WebClient("web", secret, callback)})
 		return buildZitadel(t, issuer, failingOP{base, fail}, deps)
 	}
-	deps.Browser.Consents = ax.Ledger{Store: deps.Store}.ConsentStore()
+	deps.Browser.Consents = newAdmin(t, deps.Store).Consents()
 	priv, err := rsa.GenerateKey(rand.Reader, 2048)
 	check(t, err)
 	ks, err := ax.NewRotatingKeySet(ax.SigningKey{ID: "key", Algorithm: ax.AlgRS256, Signer: priv})
@@ -308,7 +309,7 @@ func testOutages(t *testing.T, engine string) {
 			serverError(fault, get(target.String()))
 		}
 		w = call("", get(target.String()))
-		var consent ax.Prompt
+		var consent ax.FormPrompt
 		check(t, json.Unmarshal(w.Body.Bytes(), &consent))
 		approval := url.Values{"id": {consent.ID}, "csrf": {consent.CSRF}, "scope": consent.Scopes}
 		if engine == "fosite" {

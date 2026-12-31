@@ -7,6 +7,7 @@ import (
 	"time"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/ledger"
 	"github.com/apus-run/authxly/storage/memory"
 )
 
@@ -26,7 +27,7 @@ func TestPARConfigLifetimeBounds(t *testing.T) {
 func TestPARLifecycleClientBindingAndSingleUse(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 28, 13, 0, 0, 0, time.UTC)
-	l := ax.Ledger{
+	l := ledger.Ledger{
 		Store:  memory.New(),
 		Issuer: "https://" + "id.example.org",
 		Now:    func() time.Time { return now },
@@ -88,12 +89,12 @@ func TestPARLifecycleClientBindingAndSingleUse(t *testing.T) {
 
 func TestPARCommitUnknown(t *testing.T) {
 	ctx := t.Context()
-	l := ax.Ledger{Store: memory.New()}
+	l := ledger.Ledger{Store: memory.New()}
 	client := registerTestClient(t, l, "app", ax.GrantTypeAuthorizationCode)
 	if _, err := l.PushAuthRequest(ctx, "par", client, "q", time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	uncertain := ax.Ledger{Store: &commitFailStore{Store: l.Store, commitOK: true, commitErr: ax.ErrDenied}}
+	uncertain := ledger.Ledger{Store: &commitFailStore{Store: l.Store, commitOK: true, commitErr: ax.ErrDenied}}
 	q, ok, err := uncertain.ConsumeAuthRequest(ctx, "par", client)
 	if !errors.Is(err, ax.ErrCommitUnknown) || ax.IsDenied(err) || ok || q != "" {
 		t.Fatal("ambiguous consumption released a request or lost the commit error", err)

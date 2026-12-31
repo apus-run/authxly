@@ -11,12 +11,13 @@ import (
 	"time"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/ledger"
 	"github.com/apus-run/authxly/storage/memory"
 )
 
 func TestLogoutFairness(t *testing.T) {
 	c := t.Context()
-	l := ax.Ledger{Store: memory.New()}
+	l := ledger.Ledger{Store: memory.New()}
 	for _, id := range []string{"offline", "available"} {
 		if e := l.RevokeSession(c, id); e != nil {
 			t.Fatal(e)
@@ -43,7 +44,7 @@ func TestLogoutFairness(t *testing.T) {
 
 func TestDeliverEventsLeaseAndIssuer(t *testing.T) {
 	c := t.Context()
-	l := ax.Ledger{Store: memory.New()}
+	l := ledger.Ledger{Store: memory.New()}
 	if err := l.RevokeSession(c, "sess-1"); err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +65,7 @@ func TestDeliverEventsLeaseAndIssuer(t *testing.T) {
 func TestMaintenance(t *testing.T) {
 	c := t.Context()
 	s := memory.New()
-	l := ax.Ledger{Store: s}
+	l := ledger.Ledger{Store: s}
 	must := func(e error) {
 		t.Helper()
 		if e != nil {
@@ -134,7 +135,7 @@ func TestOutboxDeliveryAndRedaction(t *testing.T) {
 	clock := func() time.Time { return now }
 
 	s := memory.New()
-	l := ax.Ledger{
+	l := ledger.Ledger{
 		Store:  s,
 		Issuer: "https://auth.example.com",
 		Now:    clock,
@@ -175,7 +176,7 @@ func TestOutboxDeliveryAndRedaction(t *testing.T) {
 	if ok, err := l.Approve(ctx, "grant-2", "sess-3a", []byte(`{}`), "int-3"); err != nil || !ok {
 		t.Fatalf("Approve grant-2: ok=%v err=%v", ok, err)
 	}
-	if _, err := l.SaveClient(ctx, ax.ClientView{GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode},
+	if _, err := l.SaveClient(ctx, ax.Client{GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode},
 		ID:           "c1",
 		Enabled:      false,
 		RedirectURIs: []string{"https://app.example.com/cb"},
@@ -275,7 +276,7 @@ func TestOutboxDeliveryAndRedaction(t *testing.T) {
 func TestClockBoundariesAndConfirmationCleanup(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
-	l := ax.Ledger{
+	l := ledger.Ledger{
 		Store: memory.New(),
 		Now:   func() time.Time { return now },
 	}
@@ -345,7 +346,7 @@ func TestClockBoundariesAndConfirmationCleanup(t *testing.T) {
 	// 3. LoginState expires at exactly +10m.
 	client := registerTestClient(t, l, "c1", ax.GrantTypeAuthorizationCode)
 	loginStart := now
-	if err := l.BeginLogin(ctx, "l1", "br1", client, "q=1", false, nil, loginStart); err != nil {
+	if err := l.BeginLogin(ctx, "l1", "br1", client, "api", "q=1", false, nil, loginStart); err != nil {
 		t.Fatalf("BeginLogin: %v", err)
 	}
 	now = loginStart.Add(10*time.Minute - time.Nanosecond)
@@ -361,7 +362,7 @@ func TestClockBoundariesAndConfirmationCleanup(t *testing.T) {
 func TestCommittedReconciliation(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UTC()
-	l := ax.Ledger{Store: memory.New(), Now: func() time.Time { return now }}
+	l := ledger.Ledger{Store: memory.New(), Now: func() time.Time { return now }}
 
 	if _, err := l.Committed(ctx, "unknown", "x"); !errors.Is(err, ax.ErrDenied) {
 		t.Fatalf("unknown kind err = %v, want ErrDenied", err)
@@ -464,7 +465,7 @@ func TestReadyAndReadyHandler(t *testing.T) {
 
 func TestAdminLogoutHandoff(t *testing.T) {
 	ctx := t.Context()
-	l := ax.Ledger{Store: memory.New()}
+	l := ledger.Ledger{Store: memory.New()}
 	check := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -505,7 +506,7 @@ func TestAdminLogoutHandoff(t *testing.T) {
 	if len(events) != 1 || events[0] != ax.EventSessionLogoutPending {
 		t.Error("reported completion before the host ended the session", events)
 	}
-	restarted := ax.Ledger{Store: l.Store}
+	restarted := ledger.Ledger{Store: l.Store}
 	_, err = restarted.RetryLogouts(ctx, 10, end)
 	check(err)
 	drain()
@@ -521,7 +522,7 @@ func TestAdminLogoutHandoff(t *testing.T) {
 
 func TestLegacyLogoutMarker(t *testing.T) {
 	ctx := t.Context()
-	l := ax.Ledger{Store: memory.New()}
+	l := ledger.Ledger{Store: memory.New()}
 	// RC.1 administrative logout has a barrier and a work marker but
 	// already emitted its completion event before the host ran.
 	for _, key := range []string{"f/legacy", "logout/legacy"} {

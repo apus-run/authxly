@@ -13,6 +13,8 @@ import (
 	"time"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/interaction"
+	"github.com/apus-run/authxly/internal/ledger"
 	"github.com/apus-run/authxly/storage/memory"
 )
 
@@ -42,12 +44,12 @@ func TestParsePromptAndMaxAge(t *testing.T) {
 		{"select_account", false, false, false, true},
 		{" login", false, false, false, true},
 	} {
-		f, c, n, err := ParsePrompt(tc.raw)
+		f, c, n, err := interaction.ParsePrompt(tc.raw)
 		if (err != nil) != tc.wantErr {
-			t.Fatalf("ParsePrompt(%q) err=%v, wantErr=%v", tc.raw, err, tc.wantErr)
+			t.Fatalf("interaction.ParsePrompt(%q) err=%v, wantErr=%v", tc.raw, err, tc.wantErr)
 		}
 		if err == nil && (f != tc.force || c != tc.consent || n != tc.none) {
-			t.Fatalf("ParsePrompt(%q) = (%v,%v,%v), want (%v,%v,%v)", tc.raw, f, c, n, tc.force, tc.consent, tc.none)
+			t.Fatalf("interaction.ParsePrompt(%q) = (%v,%v,%v), want (%v,%v,%v)", tc.raw, f, c, n, tc.force, tc.consent, tc.none)
 		}
 	}
 
@@ -64,16 +66,16 @@ func TestParsePromptAndMaxAge(t *testing.T) {
 		{"abc", false, 0, true},
 		{" 60", false, 0, true},
 	} {
-		d, err := ParseMaxAge(tc.raw)
+		d, err := interaction.ParseMaxAge(tc.raw)
 		if (err != nil) != tc.wantErr {
-			t.Fatalf("ParseMaxAge(%q) err=%v, wantErr=%v", tc.raw, err, tc.wantErr)
+			t.Fatalf("interaction.ParseMaxAge(%q) err=%v, wantErr=%v", tc.raw, err, tc.wantErr)
 		}
 		if err == nil {
 			if tc.wantNil && d != nil {
-				t.Fatalf("ParseMaxAge(%q) = %v, want nil", tc.raw, *d)
+				t.Fatalf("interaction.ParseMaxAge(%q) = %v, want nil", tc.raw, *d)
 			}
 			if !tc.wantNil && (d == nil || *d != tc.want) {
-				t.Fatalf("ParseMaxAge(%q) = %v, want %v", tc.raw, d, tc.want)
+				t.Fatalf("interaction.ParseMaxAge(%q) = %v, want %v", tc.raw, d, tc.want)
 			}
 		}
 	}
@@ -81,10 +83,10 @@ func TestParsePromptAndMaxAge(t *testing.T) {
 
 func TestLogoutServiceEndToEnd(t *testing.T) {
 	store := memory.New()
-	ledger := ax.Ledger{Store: store}
+	book := ledger.Ledger{Store: store}
 	ctx := t.Context()
 
-	_, err := ledger.SaveClient(ctx, ax.ClientView{GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode},
+	_, err := book.SaveClient(ctx, ax.Client{GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode},
 		ID:                 "web",
 		Enabled:            true,
 		RedirectURIs:       []string{"https://rp.example/cb"},
@@ -97,13 +99,13 @@ func TestLogoutServiceEndToEnd(t *testing.T) {
 	}
 
 	issue := func(sess, p, c, tok string) {
-		if err := ledger.Begin(ctx, p, sess, "pf", "q", time.Now()); err != nil {
+		if err := book.Begin(ctx, p, sess, "pf", "q", time.Now()); err != nil {
 			t.Fatal(err)
 		}
-		if ok, err := ledger.Approve(ctx, c, sess, []byte("ok"), p); err != nil || !ok {
+		if ok, err := book.Approve(ctx, c, sess, []byte("ok"), p); err != nil || !ok {
 			t.Fatal(err)
 		}
-		if ok, err := ledger.Publish(ctx, c, sess, tok); err != nil || !ok {
+		if ok, err := book.Publish(ctx, c, sess, tok); err != nil || !ok {
 			t.Fatal(err)
 		}
 	}
@@ -113,7 +115,7 @@ func TestLogoutServiceEndToEnd(t *testing.T) {
 	var failEnd atomic.Bool
 	var endedRef atomic.Value
 	deps := ax.Dependencies{
-		ClientRegistry: ledger,
+		ClientRegistry: book,
 		Store:          store,
 		Browser: ax.Browser{
 			Login: ax.CurrentFunc(func(r *http.Request) (ax.Identity, error) {
@@ -170,7 +172,7 @@ func TestLogoutServiceEndToEnd(t *testing.T) {
 	if c1.PostLogoutRedirectURI != "" {
 		t.Fatalf("unregistered logout redirect must be stripped, got %q", c1.PostLogoutRedirectURI)
 	}
-	if token, err := ledger.InspectAccessToken(ctx, "tok1"); err != nil || token.ID == "" {
+	if token, err := book.InspectAccessToken(ctx, "tok1"); err != nil || token.ID == "" {
 		t.Fatal("GET /logout must not revoke token")
 	}
 
@@ -224,7 +226,7 @@ func TestLogoutServiceEndToEnd(t *testing.T) {
 	if r.StatusCode != 200 {
 		t.Fatalf("cancel = %d, want 200", r.StatusCode)
 	}
-	if token, err := ledger.InspectAccessToken(ctx, "tok1"); err != nil || token.ID == "" {
+	if token, err := book.InspectAccessToken(ctx, "tok1"); err != nil || token.ID == "" {
 		t.Fatal("cancel must not revoke tok1")
 	}
 
@@ -249,25 +251,25 @@ func TestLogoutServiceEndToEnd(t *testing.T) {
 	if r.StatusCode != 503 {
 		t.Fatalf("end timeout = %d, want 503", r.StatusCode)
 	}
-	if token, err := ledger.InspectAccessToken(ctx, "tok1"); err != nil || token.ID != "" {
+	if token, err := book.InspectAccessToken(ctx, "tok1"); err != nil || token.ID != "" {
 		t.Fatal("tok1 must be revoked even when EndSession times out")
 	}
-	if token, err := ledger.InspectAccessToken(ctx, "tok2"); err != nil || token.ID == "" {
+	if token, err := book.InspectAccessToken(ctx, "tok2"); err != nil || token.ID == "" {
 		t.Fatal("tok2 (other device) must remain active")
 	}
-	if pending, err := ledger.LogoutPending(ctx, "s1"); err != nil || !pending {
+	if pending, err := book.LogoutPending(ctx, "s1"); err != nil || !pending {
 		t.Fatalf("s1 must be pending logout: %v %v", pending, err)
 	}
 
 	// 7. Retry EndSession succeeds for exact s1.
 	failEnd.Store(false)
-	if err := ledger.RetryLogout(ctx, "s1", deps.Browser.EndSession); err != nil {
+	if err := book.RetryLogout(ctx, "s1", deps.Browser.EndSession); err != nil {
 		t.Fatalf("retry end: %v", err)
 	}
 	if got, _ := endedRef.Load().(string); got != "s1" {
 		t.Fatalf("endedRef = %q, want s1", got)
 	}
-	if pending, err := ledger.LogoutPending(ctx, "s1"); err != nil || pending {
+	if pending, err := book.LogoutPending(ctx, "s1"); err != nil || pending {
 		t.Fatalf("s1 pending should be cleared: %v %v", pending, err)
 	}
 
@@ -291,7 +293,7 @@ func TestLogoutServiceEndToEnd(t *testing.T) {
 	if err != nil || loc.String() != "https://rp.example/bye?state=ok9" {
 		t.Fatalf("redirect = %v, %v", loc, err)
 	}
-	if token, err := ledger.InspectAccessToken(ctx, "tok2"); err != nil || token.ID != "" {
+	if token, err := book.InspectAccessToken(ctx, "tok2"); err != nil || token.ID != "" {
 		t.Fatal("tok2 must be revoked after s2 logout")
 	}
 	if got, _ := endedRef.Load().(string); got != "s2" {

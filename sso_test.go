@@ -7,6 +7,7 @@ import (
 	"time"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/ledger"
 	"github.com/apus-run/authxly/storage/memory"
 )
 
@@ -51,16 +52,16 @@ func TestIdentitySatisfiesAuth(t *testing.T) {
 
 func TestLedgerLoginAndMultiTabIsolation(t *testing.T) {
 	ctx := t.Context()
-	l := ax.Ledger{Store: memory.New()}
+	l := ledger.Ledger{Store: memory.New()}
 	now := time.Now()
 	appA := registerTestClient(t, l, "app-a", ax.GrantTypeAuthorizationCode)
 	appB := registerTestClient(t, l, "app-b", ax.GrantTypeAuthorizationCode)
 	zero := time.Duration(0)
 
-	if err := l.BeginLogin(ctx, "login-a", "browser-1", appA, "client_id=app-a", true, &zero, now); err != nil {
+	if err := l.BeginLogin(ctx, "login-a", "browser-1", appA, "api", "client_id=app-a", true, &zero, now); err != nil {
 		t.Fatalf("begin login-a: %v", err)
 	}
-	if err := l.BeginLogin(ctx, "login-b", "browser-1", appB, "client_id=app-b", false, nil, now); err != nil {
+	if err := l.BeginLogin(ctx, "login-b", "browser-1", appB, "api", "client_id=app-b", false, nil, now); err != nil {
 		t.Fatalf("begin login-b: %v", err)
 	}
 
@@ -102,7 +103,7 @@ func TestLedgerLoginAndMultiTabIsolation(t *testing.T) {
 
 func TestLedgerLogoutIsolationAndRetry(t *testing.T) {
 	ctx := t.Context()
-	l := ax.Ledger{Store: memory.New()}
+	l := ledger.Ledger{Store: memory.New()}
 	now := time.Now()
 
 	// Issue tokens under two different sessions S1 (device 1) and S2 (device 2).
@@ -195,11 +196,11 @@ func TestConsentAfterLogin(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
 			now := start
-			l := ax.Ledger{Store: memory.New(), Now: func() time.Time { return now }}
+			l := ledger.Ledger{Store: memory.New(), Now: func() time.Time { return now }}
 			a := ax.Access{Subject: "alice", ClientID: "web", Audience: "api", Scopes: []string{"read"}}
 			const redirect = "https://app.example/callback"
 			web := registerTestClient(t, l, "web", ax.GrantTypeAuthorizationCode)
-			if err := l.BeginLogin(ctx, "login", "browser", web, "request", false, nil, start); err != nil {
+			if err := l.BeginLogin(ctx, "login", "browser", web, "api", "request", false, nil, start); err != nil {
 				t.Fatal(err)
 			}
 			now = start.Add(9 * time.Minute)
@@ -241,7 +242,7 @@ func TestConsentAfterLogin(t *testing.T) {
 
 func TestConsentBinding(t *testing.T) {
 	ctx := t.Context()
-	l := ax.Ledger{Store: memory.New()}
+	l := ledger.Ledger{Store: memory.New()}
 	now := time.Now()
 	a := ax.Access{Subject: "alice", ClientID: "app", Audience: "api", Scopes: []string{"read"}}
 	const redirect = "https://app.example/callback"
@@ -263,5 +264,16 @@ func TestConsentBinding(t *testing.T) {
 	}
 	if dest, err := l.Deny(ctx, "id", "session", "proof", redirect, "state"); !errors.Is(err, ax.ErrDenied) || dest != "" {
 		t.Errorf("denial after logout = %q, %v", dest, err)
+	}
+}
+
+func TestAuthTimeWindow(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	age := time.Minute
+	for _, offset := range []time.Duration{-age - time.Second, -age, 0, time.Second} {
+		who := ax.Identity{Subject: "alice", SessionRef: "s", AuthTime: now.Add(offset), ReauthenticatedFor: "request"}
+		if who.SatisfiesAuth("request", false, &age, now) != (offset >= -age && offset <= 0) {
+			t.Errorf("wrong freshness at %v", offset)
+		}
 	}
 }

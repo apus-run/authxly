@@ -7,20 +7,21 @@ import (
 	"time"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/ledger"
 	"github.com/apus-run/authxly/storage/memory"
 )
 
 func TestParticipantRetention(t *testing.T) {
 	ctx := t.Context()
 	now := time.Unix(1800000000, 0)
-	l := ax.Ledger{Store: memory.New(), Issuer: "https://op.example", Now: func() time.Time { return now }}
+	l := ledger.Ledger{Store: memory.New(), Issuer: "https://op.example", Now: func() time.Time { return now }}
 	for _, id := range []string{"long", "short"} {
 		seedGrant(t, ctx, l, "pending-"+id, id, "session", "alice", id, now)
 		ttl := 24 * time.Hour
 		if id == "long" {
 			ttl = 30 * 24 * time.Hour
 		}
-		if ok, err := l.PublishWithRefresh(ctx, ax.RefreshIssue{GrantID: ax.GrantID(id), SessionRef: "session", AccessHash: "at-" + id, RefreshHash: "rt-" + id, FamilyID: ax.FamilyID(id), TTL: ttl}); err != nil || !ok {
+		if ok, err := l.PublishWithRefresh(ctx, ledger.RefreshIssue{GrantID: ax.GrantID(id), SessionRef: "session", AccessHash: "at-" + id, RefreshHash: "rt-" + id, FamilyID: ax.FamilyID(id), TTL: ttl}); err != nil || !ok {
 			t.Fatal(ok, err)
 		}
 	}
@@ -46,7 +47,7 @@ func TestParticipantRetention(t *testing.T) {
 func TestLogoutRetention(t *testing.T) {
 	ctx := t.Context()
 	now := time.Unix(1800000000, 0)
-	l := ax.Ledger{Store: memory.New(), Now: func() time.Time { return now }}
+	l := ledger.Ledger{Store: memory.New(), Now: func() time.Time { return now }}
 	if err := l.RevokeSession(ctx, "sid"); err != nil {
 		t.Fatal(err)
 	}
@@ -106,9 +107,9 @@ func TestStoreEventRecording(t *testing.T) {
 func TestLegacyParticipantsKeepLongestGrant(t *testing.T) {
 	ctx := t.Context()
 	now := time.Unix(1800000000, 0)
-	l := ax.Ledger{Store: memory.New(), Now: func() time.Time { return now }}
+	l := ledger.Ledger{Store: memory.New(), Now: func() time.Time { return now }}
 	seedGrant(t, ctx, l, "pending", "long", "sid", "alice", "web", now)
-	if ok, err := l.PublishWithRefresh(ctx, ax.RefreshIssue{GrantID: "long", SessionRef: "sid", FamilyID: "f", AccessHash: "access", RefreshHash: "rt", TTL: 24 * time.Hour}); err != nil || !ok {
+	if ok, err := l.PublishWithRefresh(ctx, ledger.RefreshIssue{GrantID: "long", SessionRef: "sid", FamilyID: "f", AccessHash: "access", RefreshHash: "rt", TTL: 24 * time.Hour}); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
 	// Represent a participant record from v0.6.x, without a cleanup index.
@@ -139,7 +140,7 @@ func TestLegacyParticipantsKeepLongestGrant(t *testing.T) {
 
 func TestBackfillAbandonedParticipants(t *testing.T) {
 	ctx := t.Context()
-	l := ax.Ledger{Store: memory.New()}
+	l := ledger.Ledger{Store: memory.New()}
 	if err := l.Store.Update(ctx, func(tx ax.Tx) error {
 		return tx.StateTx().Set(ctx, "sp/idle", []byte(`{"Subject":"alice","Clients":["web"]}`))
 	}); err != nil {

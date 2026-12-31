@@ -2,13 +2,31 @@
 
 > **正式版为 v0.8.0。** 先按[存储切换说明](#v080-存储升级与回退)准备新分区。 请先核对[新版换发接口及回退要求](#v070-升级与回退)。 从 v0.6.0 升级先看[补丁说明](#v061-升级与回退)。从更早版本升级请看[领域存储改造](#v060-接入与回退)。 从 v0.4.0 升级请先看[接入与回退](#v050-接入与回退)。从 v0.3.0 升级请看[第四阶段必改项](#第四阶段必改项)。从 v0.2.0 升级还需完成[交互改造](#第三阶段必改项)。从 v0.1.x 升级时先迁移[客户端和存储](#v020-必改项)。参见[正式版本安装](../docs/RELEASE_CANDIDATE.md#53-正式版本安装验收)和[迁移回退演练](../docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)。
 
+## v0.9.0 升级与回退
+
+同步升级所有使用的模块。`Ledger`、`ClientView` 和签发参数已从根包移除，应用不能引用内部包。
+
+| v0.8.0 | v0.9.0 |
+|---|---|
+| `Ledger{Store: s, Issuer: issuer}` | `admin, err := ax.NewAdmin(issuer, s)`。管理操作使用有类型的 ID。签发、轮换和换码由提供方完成 |
+| `Ledger.DeliverEvents` 和 `Ledger.ConsentStore` | `Admin.DeliverOrdered` 和 `Admin.Consents` |
+| `ClientView` 和 `ClientRegistry: admin.Clients()` | `Client`。本地目录可省略，外部目录须显式指定，不能与静态列表混用 |
+| HTTP `Interactions` 和 `Prompt` | `FormInteractions` 和 `FormPrompt`。保留 `Bind`、`UI` 和 `FormUI`。可信宿主可改用 [NewInteractions](../interactions.go) |
+| `Devices.Approve(ctx, DeviceApproval{...})` | [先查询再提交](../docs/SPEC.md#42-浏览器授权)，提供身份、展示时的 RequestID 和选定范围。Deny 也需要 RequestID |
+| `err == ax.ErrDenied` | `ax.IsDenied(err)`。需要诊断原因时使用 `errors.As` |
+
+1. 从 v0.8.0 升级可沿用原数据库和队列，使用相同的 issuer、引擎、命名空间和密钥。自定义存储必须支持在同一事务删除旧交互并写入新 ID，完整保存 `Resume`、登录约束和确认摘要。按[存储契约](../store.go)复测。
+2. 为 `/interaction/resume` 预留路由，路径型 issuer 加上原路径前缀。更新中间件和日志脱敏，停止新交互，排空或等待在途登录、确认与恢复链接过期。旧版和新版不可混跑同一分区。
+3. 停写并停止 Worker，核对回执，记录检查点。新版先只读核对登记、凭据、会话、同意和任务，再恢复写入。需要回退时同样先排空交互并停写。旧版使用包含最新撤销和回执的原分区，禁止恢复过时快照。
+4. 从 v0.7.0 及更早版本升级仍需按下一节隔离迁移并重新授权。`python3 scripts/check_consumer.py --preview` 使用临时测试数据。正式版复验应在对应标签运行 `--released` 和 `--migration`。
+
 ## v0.8.0 存储升级与回退
 
 本次是破坏性变更。旧版 SQL 和 Redis 适配器与 v0.8.0 的 KV 接口不兼容，需与根模块一起升级。在标签源码中使用 `GOPROXY=direct python3 scripts/check_consumer.py --released` 验证独立安装。
 
 | 旧接口或数据 | 迁移动作 |
 |---|---|
-| 自定义 Store | 保留三个事务入口，在 Reader、Tx 中实现 [QueueReader 和 QueueTx](../queue.go)。任务和业务改动必须原子提交。回调可能重跑，所有结果每轮重新赋值 |
+| 自定义 Store | 保留三个事务入口，在 Reader、Tx 中实现 [QueueReader 和 QueueTx](../internal/ledger/queue.go)。任务和业务改动必须原子提交。回调可能重跑，所有结果每轮重新赋值 |
 | 自定义 KV 后端 | 按 [kv.Backend](../storage/kv/kv.go) 接收独立命名空间，实现原生队列选择、入队、租约、删除与到期查询。读集必须覆盖缺失键和观察到的队列条件 |
 | SQL | 移除 WithLockKey。新表名只用 ASCII 标识符，最多 48 字符。使用全新表名或独立库，调用 Migrate 创建记录、队列和队列位置表。旧表不会原地转换 |
 | Redis | 移除 WithLockTTL、ErrLockLost。使用新前缀和相同的命名空间划分。快照失效处理 ErrConflict，回执不明处理 ErrCommitUnknown |
@@ -103,7 +121,7 @@
 
 ### 3.1 将授权事实从协议快照中分离
 
-维护版的 [Ledger](../engine.go) 负责绑定和状态转换，[Fosite](../contrib/fosite/code.go) 还需从私有快照还原主体、受众和范围。改版后核心持有下表字段，适配器附加数据仅保存协议重建所需信息。适配器不得用快照覆盖核心授权。
+维护版的 [Ledger](../internal/ledger/engine.go) 负责绑定和状态转换，[Fosite](../contrib/fosite/code.go) 还需从私有快照还原主体、受众和范围。改版后核心持有下表字段，适配器附加数据仅保存协议重建所需信息。适配器不得用快照覆盖核心授权。
 
 | 记录 | 必有数据 | 生命周期 |
 |---|---|---|
@@ -113,7 +131,7 @@
 | 机器令牌 | 客户端 ID、客户端版本、受众、范围、到期时间 | 独立于用户授权，不伪造主体和会话 |
 | 待交互请求 | 交互 ID、客户端版本、请求范围、目标、已验证回调、浏览器绑定、开始时间 | 登录恢复沿用原始期限。批准、拒绝、到期互斥 |
 
-ID 使用不同的 Go 命名类型。发布交换令牌等多参数操作改用具名输入结构，`Ledger.PublishExchange` 等签发方法继续公开，见[调用约定](../docs/SPEC.md#61-授权事实与协议数据)。每次签发只确定一个实际受众。授权码兑换、令牌写入、状态变更及对应事件同事务提交。机密客户端的授权类型白名单也约束机器授权、设备授权和令牌交换，启用宿主策略不会自动给每个客户端开通这些能力。清理短期记录后，撤销仍须生效。迁移时保留[刷新回归](../refresh_test.go)与[交换回归](../exchange_test.go)作为迁移对照。
+ID 使用不同的 Go 命名类型。发布交换令牌等多参数操作改用具名输入结构，自 v0.9.0 起签发方法仅由协议适配器调用，见[调用约定](../docs/SPEC.md#61-授权事实与协议数据)。每次签发只确定一个实际受众。授权码兑换、令牌写入、状态变更及对应事件同事务提交。机密客户端的授权类型白名单也约束机器授权、设备授权和令牌交换，启用宿主策略不会自动给每个客户端开通这些能力。清理短期记录后，撤销仍须生效。迁移时保留[刷新回归](../refresh_test.go)与[交换回归](../exchange_test.go)作为迁移对照。
 
 ### 3.2 客户端目录
 
@@ -289,14 +307,14 @@ go test -mod=readonly -race ./...
 
 ### 演练结果与复跑
 
-在 v0.8.0 标签源码中执行 `GOPROXY=direct python3 scripts/check_consumer.py --migration`。脚本关闭工作区，不使用本地替换。维护线至 v0.7.0 的八套宿主均使用隔离分区。迁移时按旧队列有效范围重建新队列，核对重复导入结果，写入后回退必须用最新状态建立恢复分区。结果、依赖条件和边界见[验收记录 §5.5](../docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)。演练仅操作临时测试数据。生产环境必须单独确认数据清单、密钥、检查点和切流授权。
+在开发分支使用 `python3 scripts/check_consumer.py --preview`。发布后在对应标签执行 `GOPROXY=direct python3 scripts/check_consumer.py --migration`。v0.8.0 在同一份 SQLite 数据库试运行和回退，旧宿主复核新版撤销、会话阻断和一次性退出效果。脚本关闭工作区，不使用本地替换。维护线至 v0.7.0 的八套宿主均使用隔离分区。迁移时按旧队列有效范围重建新队列，核对重复导入结果，写入后回退必须用最新状态建立恢复分区。结果、依赖条件和边界见[验收记录 §5.5](../docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)。演练仅操作临时测试数据。生产环境必须单独确认数据清单、密钥、检查点和切流授权。
 
 ### 模块发布顺序
 
 1. 保持现有模块路径，采用同一破坏性次版本系列。一个宿主构建中统一选择同一代根模块，不依赖两个同路径版本在同一进程共存。先发布根模块，含 `resource`、`storage/kv`、`storage/memory` 和 `storetest`。
 2. 更新 `storage/db` 和 `storage/rdb` 的事务实现。更新 `contrib/oidcclient` 的状态与账号存储，核对 `contrib/authnly` 与 `contrib/authzly` 的现有接口。随后更新 `contrib/fosite` 和 `contrib/zitadel`。每个公开子模块独立打标签并引用可解析的依赖版本。
 3. 最后迁移 `examples` 和 `internal/providercheck` 的装配与依赖引用。保留其本地测试用途。使用[独立安装脚本](../scripts/check_consumer.py)的 `--released` 选项复验各模块、两个引擎、静态与外部目录及存储契约。
-4. 使用 `--migration` 复验维护版、v0.2.0、v0.3.0、v0.4.0、v0.5.0、v0.6.0、v0.6.1 和 v0.7.0 分别与目标版本的混装、宿主升级及回退。确认远端标签和校验和与预演相符，向消费方提供整组锁定版本、升级说明和回退边界。
+4. 使用 `--migration` 复验维护版、v0.2.0、v0.3.0、v0.4.0、v0.5.0、v0.6.0、v0.6.1、v0.7.0 和 v0.8.0 分别与目标版本的混装、宿主升级及回退。确认远端标签和校验和与预演相符，向消费方提供整组锁定版本、升级说明和回退边界。
 
 ## 9. 取舍与后续范围
 

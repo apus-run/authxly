@@ -1,4 +1,4 @@
-package authxly
+package ledger
 
 import (
 	"context"
@@ -11,6 +11,7 @@ const InteractionTTL = 10 * time.Minute
 
 // LoginState holds a short-lived pending login or reauthentication interaction.
 type LoginState struct {
+	Issuer, Audience                         string
 	ClientID, ClientRevision, Query, Browser string
 	Force                                    bool
 	MaxAge                                   *time.Duration
@@ -30,13 +31,13 @@ type logoutPending struct {
 }
 
 // BeginLogin records a one-shot login or reauthentication interaction bound to a browser cookie digest.
-func (l Ledger) BeginLogin(c context.Context, id, browser string, client Client, query string, force bool, maxAge *time.Duration, at time.Time) error {
+func (l Ledger) BeginLogin(c context.Context, id, browser string, client Client, audience, query string, force bool, maxAge *time.Duration, at time.Time) error {
 	if id == "" || browser == "" || query == "" {
 		return ErrDenied
 	}
 	return l.updateClient(c, client, GrantTypeAuthorizationCode, func(t Tx, v Client) error {
 		return t.PutInteraction(c, Interaction{ID: InteractionID(id), CreatedAt: at, ExpiresAt: at.Add(InteractionTTL), Login: &LoginState{
-			ClientID: v.ID, ClientRevision: v.Revision,
+			Issuer: l.Issuer, Audience: audience, ClientID: v.ID, ClientRevision: v.Revision,
 			Query:   query,
 			Browser: browser,
 			Force:   force,
@@ -65,7 +66,7 @@ func (l Ledger) PeekLogin(c context.Context, id, browser string) (LoginState, bo
 	if registry == nil {
 		registry = l
 	}
-	v, ok, err := resolveClient(c, registry, out.ClientID)
+	v, ok, err := ResolveClient(c, registry, out.ClientID)
 	if err != nil || !ok || v.Revision != out.ClientRevision || !slices.Contains(v.GrantTypes, GrantTypeAuthorizationCode) {
 		return LoginState{}, false, err
 	}

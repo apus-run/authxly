@@ -6,9 +6,10 @@ import (
 	"time"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/ledger"
 )
 
-func (c Config) pushAuthRequest(w http.ResponseWriter, r *http.Request, db ax.Ledger, h Dependencies) {
+func (c Config) pushAuthRequest(w http.ResponseWriter, r *http.Request, db ledger.Ledger, h Dependencies) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
 	reject := oauthErrorWriter(w)

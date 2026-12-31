@@ -6,6 +6,7 @@ import (
 	"time"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/ledger"
 	"github.com/apus-run/authxly/storage/kv"
 	"github.com/apus-run/authxly/storage/memory"
 )
@@ -23,7 +24,7 @@ func TestRegistryObserverSwitch(t *testing.T) {
 			obs := ax.Observer(func(context.Context, ax.Observation) {})
 			wrapped := obs.Store(obs.Store(raw))
 			admin, _ := ax.NewAdmin(issuer, raw)
-			l := ax.Ledger{Issuer: issuer, Store: raw, Registry: admin.Clients()}
+			l := ledger.Ledger{Issuer: issuer, Store: raw, Registry: admin.Clients()}
 			after := l
 			switch mode {
 			case "add":
@@ -31,16 +32,16 @@ func TestRegistryObserverSwitch(t *testing.T) {
 			case "remove":
 				l.Store = wrapped
 			case "registry":
-				after.Registry = &ax.Ledger{Store: wrapped}
+				after.Registry = &ledger.Ledger{Store: wrapped}
 			case "legacy":
 				l.Registry = delegatedRegistry{l.Registry}
 			}
 			client := registerTestClient(t, l, "web", ax.GrantTypeAuthorizationCode, ax.GrantTypeRefreshToken, ax.GrantTypeClientCredentials)
 			seedGrant(t, ctx, l, "pending", "code", "sid", "alice", "web", time.Now())
-			if ok, err := l.PublishWithRefresh(ctx, ax.RefreshIssue{GrantID: "code", SessionRef: "sid", FamilyID: "family", AccessHash: "access", RefreshHash: "refresh", TTL: time.Hour}); !ok || err != nil {
+			if ok, err := l.PublishWithRefresh(ctx, ledger.RefreshIssue{GrantID: "code", SessionRef: "sid", FamilyID: "family", AccessHash: "access", RefreshHash: "refresh", TTL: time.Hour}); !ok || err != nil {
 				t.Fatal(ok, err)
 			}
-			if ok, err := l.PublishService(ctx, ax.ServiceIssue{AccessHash: "machine", TTL: time.Hour, Identity: ax.ServiceIdentity{ClientID: "web", Audience: "api", Scopes: []string{"read"}}}); !ok || err != nil {
+			if ok, err := l.PublishService(ctx, ledger.ServiceIssue{AccessHash: "machine", TTL: time.Hour, Identity: ax.ServiceIdentity{ClientID: "web", Audience: "api", Scopes: []string{"read"}}}); !ok || err != nil {
 				t.Fatal(ok, err)
 			}
 			if err := raw.View(ctx, func(r ax.Reader) error {
@@ -65,7 +66,7 @@ func TestRegistryObserverSwitch(t *testing.T) {
 				}
 			}
 			check("access", "refresh", true)
-			if _, ok, err := after.RotateRefresh(ctx, ax.Rotation{ClientID: "web", RefreshHash: "refresh", NextRefreshHash: "next", AccessHash: "fresh", TTL: time.Hour}); !ok || err != nil {
+			if _, ok, err := after.RotateRefresh(ctx, ledger.Rotation{ClientID: "web", RefreshHash: "refresh", NextRefreshHash: "next", AccessHash: "fresh", TTL: time.Hour}); !ok || err != nil {
 				t.Fatal("rotation", ok, err)
 			}
 			if _, err := admin.SaveClient(ctx, client); err != nil {
@@ -99,10 +100,10 @@ func TestRegistryObserverPreservesStoreBoundaries(t *testing.T) {
 				registry, protocol = memory.New(), raw
 			}
 			obs := ax.Observer(func(context.Context, ax.Observation) {})
-			dir := ax.Ledger{Store: obs.Store(registry)}
+			dir := ledger.Ledger{Store: obs.Store(registry)}
 			client := registerTestClient(t, dir, "web", ax.GrantTypeClientCredentials)
-			l := ax.Ledger{Registry: dir, Store: obs.Store(protocol)}
-			if ok, err := l.PublishService(t.Context(), ax.ServiceIssue{AccessHash: "machine", TTL: time.Hour, Identity: ax.ServiceIdentity{ClientID: "web", Audience: "api", Scopes: []string{"read"}}}); !ok || err != nil {
+			l := ledger.Ledger{Registry: dir, Store: obs.Store(protocol)}
+			if ok, err := l.PublishService(t.Context(), ledger.ServiceIssue{AccessHash: "machine", TTL: time.Hour, Identity: ax.ServiceIdentity{ClientID: "web", Audience: "api", Scopes: []string{"read"}}}); !ok || err != nil {
 				t.Fatal(ok, err)
 			}
 			if id, _, err := l.InspectServiceToken(t.Context(), "machine"); id.ClientID != "web" || err != nil {
@@ -123,9 +124,9 @@ func TestObserverLegacyRememberedConsent(t *testing.T) {
 	ctx := t.Context()
 	store := memory.New()
 	admin, _ := ax.NewAdmin("https://id.example", store)
-	current := ax.Ledger{Registry: admin.Clients(), Store: store}
+	current := ledger.Ledger{Registry: admin.Clients(), Store: store}
 	client := registerTestClient(t, current, "web", ax.GrantTypeAuthorizationCode)
-	old := ax.Ledger{Store: store, Registry: delegatedRegistry{current.Registry}}
+	old := ledger.Ledger{Store: store, Registry: delegatedRegistry{current.Registry}}
 	key, ok, err := old.ConsentKeyFor(ctx, "alice", "web", "api")
 	if err != nil || !ok || !key.External {
 		t.Fatal(key, ok, err)
@@ -137,7 +138,7 @@ func TestObserverLegacyRememberedConsent(t *testing.T) {
 	if err != nil || !ok || local.External {
 		t.Fatal(local, ok, err)
 	}
-	for _, l := range []ax.Ledger{current, {Store: store}} {
+	for _, l := range []ledger.Ledger{current, {Store: store}} {
 		if v, found, e := l.ConsentStore().Find(ctx, local); e != nil || !found || !v.Covers([]string{"read"}, time.Now()) {
 			t.Fatal("lost consent", v, found, e)
 		}

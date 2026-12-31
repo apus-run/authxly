@@ -9,11 +9,12 @@ import (
 	"strings"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/ledger"
 )
 
 // tokenHandler builds discovery metadata and dispatch together, once per issuer.
-func (c Config) tokenHandler(db ax.Ledger, h Dependencies) ([]string, http.HandlerFunc) {
-	type grantHandler func(http.ResponseWriter, *http.Request, ax.Ledger, Dependencies, url.Values)
+func (c Config) tokenHandler(db ledger.Ledger, h Dependencies) ([]string, http.HandlerFunc) {
+	type grantHandler func(http.ResponseWriter, *http.Request, ledger.Ledger, Dependencies, url.Values)
 	var names []string
 	grants := make(map[string]grantHandler)
 	add := func(name string, handle grantHandler) {
@@ -63,7 +64,7 @@ func (c Config) tokenHandler(db ax.Ledger, h Dependencies) ([]string, http.Handl
 
 // Record a proof only after the grant handler has authenticated the client.
 // Header cardinality and required-proof checks are shared by tokenHandler.
-func (c Config) consumeProof(r *http.Request, db ax.Ledger, h Dependencies) error {
+func (c Config) consumeProof(r *http.Request, db ledger.Ledger, h Dependencies) error {
 	if h.Extensions.DPoP == nil || len(r.Header.Values("DPoP")) == 0 {
 		return nil
 	}

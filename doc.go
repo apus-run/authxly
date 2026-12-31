@@ -12,6 +12,9 @@
 // [Wrap] applies standard middleware to the entire HTTP handler.
 // [Dependencies] groups [Browser], [Tokens] and [Extensions].
 //
+// [NewInteractions] is for trusted login and consent code. Standard
+// server-rendered pages can use [FormUI] and [FormPrompt] directly.
+//
 // # State, reliability, and recovery
 //
 // Use a dedicated store per tenant, issuer, and engine. KV-backed stores
@@ -21,8 +24,8 @@
 // On [ErrCommitUnknown], never return
 // a credential or replay issuance. [UpdateOnce] deduplicates local consumer
 // work by immutable operation ID. Use [Checkpoint] and [Ready] to guard
-// against stale snapshot rollbacks, [Ledger.Backfill] for legacy index
-// migration, and [Ledger.Reclaim] for sharded exact-digest archival.
+// against stale snapshot rollbacks, [Admin.Backfill] for legacy index
+// migration, and [Admin.Reclaim] for sharded exact-digest archival.
 // [NewAdmin] binds management to an issuer and store. Use [Admin.Worker]
 // for scheduled maintenance or call [Worker.RunOnce] from the host.
 package authxly

@@ -12,11 +12,13 @@ import (
 	"strings"
 	"time"
 
-	ax "github.com/apus-run/authxly"
-	"github.com/apus-run/authxly/internal/check"
-	"github.com/apus-run/authxly/internal/ssohttp"
 	"github.com/zitadel/oidc/v3/pkg/oidc"
 	"github.com/zitadel/oidc/v3/pkg/op"
+
+	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/check"
+	"github.com/apus-run/authxly/internal/ledger"
+	"github.com/apus-run/authxly/internal/ssohttp"
 )
 
 // Storage overlays the authorization code + S256 flow on native OP services.
@@ -25,7 +27,7 @@ import (
 type Storage struct {
 	op.Storage
 	deps     ax.Dependencies
-	db       ax.Ledger
+	db       ledger.Ledger
 	audience string
 }
 
@@ -41,16 +43,17 @@ func NewStorage(base op.Storage, h ax.Dependencies, audience string) (*Storage, 
 	if h.Tokens.AllowService != nil || h.Tokens.Refresh != nil || h.Extensions != (ax.Extensions{}) {
 		return nil, errors.New("zitadel: ledger storage supports code flow only")
 	}
+	h.ClientRegistry = h.Registry()
 	if check.Nil(h.ClientRegistry) {
 		return nil, errors.New("zitadel: missing ClientRegistry")
 	}
 	if static, ok := h.ClientRegistry.(*ax.StaticClients); ok && static.HasPublicClients() {
 		return nil, errors.New("zitadel: only confidential clients are supported")
 	}
-	return &Storage{base, h, ax.Ledger{Store: h.Store, Registry: h.ClientRegistry}, audience}, nil
+	return &Storage{base, h, ledger.Ledger{Store: h.Store, Registry: h.ClientRegistry}, audience}, nil
 }
 
-func (s *Storage) ledger(c context.Context) ax.Ledger {
+func (s *Storage) ledger(c context.Context) ledger.Ledger {
 	l := s.db
 	l.Issuer = op.IssuerFromContext(c)
 	return l

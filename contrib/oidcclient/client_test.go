@@ -475,17 +475,17 @@ func TestClientFullFlowAndSecurityBoundaries(t *testing.T) {
 		}
 	})
 
-	// 9. BeginLogin() adapter forwards authxly.Prompt cleanly.
+	// 9. BeginLogin() adapter forwards authxly.FormPrompt cleanly.
 	t.Run("begin_login_adapter", func(t *testing.T) {
 		maxAge := 60 * time.Second
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodGet, hostOrigin+"/authorize", nil)
-		client.BeginLogin()(w, r, ax.Prompt{
+		client.BeginLogin()(w, r, ax.FormPrompt{Prompt: ax.Prompt{
 			Kind: ax.PromptReauthenticate, ID: "op-int-99",
 			ClientID: "web",
 			Force:    true,
 			MaxAge:   &maxAge,
-		})
+		}})
 		res := w.Result()
 		if res.StatusCode != http.StatusSeeOther {
 			t.Fatalf("BeginLogin status = %d, want 303", res.StatusCode)

@@ -2,14 +2,15 @@ package fosite
 
 import (
 	"encoding/json"
-	ax "github.com/apus-run/authxly"
 	"net/http"
 	"net/url"
 	"strings"
 	"testing"
+
+	ax "github.com/apus-run/authxly"
 )
 
-func approve(t *testing.T, cl *http.Client, c Config, p ax.Prompt) *http.Response {
+func approve(t *testing.T, cl *http.Client, c Config, p ax.FormPrompt) *http.Response {
 	t.Helper()
 	post := func(csrf string) *http.Response {
 		r, e := http.NewRequest("POST", c.Issuer+"/confirm", strings.NewReader(url.Values{"id": {p.ID}, "scope": p.Scopes, "csrf": {csrf}}.Encode()))
@@ -45,7 +46,7 @@ func approve(t *testing.T, cl *http.Client, c Config, p ax.Prompt) *http.Respons
 	return ok
 }
 
-func flowUI(ui ax.Interactions) (string, http.Handler) {
+func flowUI(ui ax.FormInteractions) (string, http.Handler) {
 	return "/confirm", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, err := ax.Bind(r)
 		if err != nil {

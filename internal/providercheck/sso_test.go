@@ -15,11 +15,12 @@ import (
 	"time"
 
 	n "github.com/apus-run/authnly/core"
+	"github.com/coreos/go-oidc/v3/oidc"
+	"golang.org/x/oauth2"
+
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/storage/kv"
 	"github.com/apus-run/authxly/storage/memory"
-	"github.com/coreos/go-oidc/v3/oidc"
-	"golang.org/x/oauth2"
 )
 
 type ssoMetadata struct {
@@ -38,10 +39,10 @@ func runSSOM14(t *testing.T, engine string) {
 	logoutCallback := strings.Replace(callback, "/callback", "/post-logout", 1)
 	h := makeHost()
 	store := kv.Namespace(memory.New(), "sso-"+engine)
-	admin := ax.Ledger{Store: store}
+	admin := newAdmin(t, store)
 
-	// Register ClientView for web and sign before issuing grants so LogoutRedirectURIs are active.
-	_, err := admin.SaveClient(t.Context(), ax.ClientView{GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode},
+	// Register Client for web and sign before issuing grants so LogoutRedirectURIs are active.
+	_, err := admin.SaveClient(t.Context(), ax.Client{GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode},
 		ID:                 "web",
 		Enabled:            true,
 		RedirectURIs:       []string{callback},
@@ -50,7 +51,7 @@ func runSSOM14(t *testing.T, engine string) {
 		Audiences:          []string{"api"},
 	})
 	check(t, err)
-	_, err = admin.SaveClient(t.Context(), ax.ClientView{GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode},
+	_, err = admin.SaveClient(t.Context(), ax.Client{GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode},
 		ID:                 "sign",
 		Enabled:            true,
 		RedirectURIs:       []string{callback},
@@ -112,7 +113,7 @@ func runSSOM14(t *testing.T, engine string) {
 			Login:  loginWrapper,
 			Status: h,
 			Policy: h.policy,
-			UI: testUI(func(w http.ResponseWriter, _ *http.Request, p ax.Prompt) {
+			UI: testUI(func(w http.ResponseWriter, _ *http.Request, p ax.FormPrompt) {
 				if p.Kind == ax.PromptConsent {
 					consentCalls.Add(1)
 				} else {
@@ -134,7 +135,7 @@ func runSSOM14(t *testing.T, engine string) {
 
 	registerSecret(t, admin, "web", secret)
 	registerSecret(t, admin, "sign", "b-"+secret)
-	deps.ClientRegistry = admin
+	deps.ClientRegistry = admin.Clients()
 	srv.Config.Handler = build(t, engine, issuer, secret, deps)
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
@@ -229,10 +230,10 @@ func runSSOM14(t *testing.T, engine string) {
 		return cfg, state, nonce, verifier, res, loginPath
 	}
 
-	resumeLogin := func(cl *http.Client, p ax.Prompt, path string) *http.Response {
+	resumeLogin := func(cl *http.Client, p ax.FormPrompt, path string) *http.Response {
 		return resume(t, cl, issuer, p, path)
 	}
-	approveAndExchange := func(cl *http.Client, cfg oauth2.Config, state, nonce, verifier, loginPath string, consent ax.Prompt) (*oauth2.Token, string) {
+	approveAndExchange := func(cl *http.Client, cfg oauth2.Config, state, nonce, verifier, loginPath string, consent ax.FormPrompt) (*oauth2.Token, string) {
 		t.Helper()
 		endpoint := issuer + loginPath
 		req, err := http.NewRequest(http.MethodPost, endpoint, strings.NewReader(url.Values{"id": {consent.ID}, "csrf": {consent.CSRF}, "scope": consent.Scopes}.Encode()))
@@ -277,7 +278,7 @@ func runSSOM14(t *testing.T, engine string) {
 	if resA.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("expected 401 BeginLogin, got %d", resA.StatusCode)
 	}
-	var lrA ax.Prompt
+	var lrA ax.FormPrompt
 	check(t, json.NewDecoder(resA.Body).Decode(&lrA))
 	resA.Body.Close()
 	if lrA.ID == "" || lrA.Kind != ax.PromptLogin || lrA.ClientID != "web" {
@@ -303,7 +304,7 @@ func runSSOM14(t *testing.T, engine string) {
 		t.Fatal("resume without valid CSRF")
 	}
 	resConsentA := resumeLogin(b1, lrA, lpA)
-	var consentA ax.Prompt
+	var consentA ax.FormPrompt
 	check(t, json.NewDecoder(resConsentA.Body).Decode(&consentA))
 	resConsentA.Body.Close()
 	if consentA.ID == lrA.ID || consentA.CSRF == lrA.CSRF {
@@ -340,7 +341,7 @@ func runSSOM14(t *testing.T, engine string) {
 	if loginCalls.Load() != beforeLogin {
 		t.Fatalf("A03 expected SSO without re-login, loginCalls went from %d to %d", beforeLogin, loginCalls.Load())
 	}
-	var consentB ax.Prompt
+	var consentB ax.FormPrompt
 	check(t, json.NewDecoder(resB.Body).Decode(&consentB))
 	resB.Body.Close()
 	tokB, _ := approveAndExchange(b1, cfgB, stateB, nonceB, verB, lpB, consentB)
@@ -363,12 +364,12 @@ func runSSOM14(t *testing.T, engine string) {
 	// --- A04: Concurrent multi-tab interactions in same browser ---
 	{
 		cfg1, s1, n1, v1, r1, lp1 := startAuth(b1, "web")
-		var c1 ax.Prompt
+		var c1 ax.FormPrompt
 		check(t, json.NewDecoder(r1.Body).Decode(&c1))
 		r1.Body.Close()
 
 		cfg2, s2, n2, v2, r2, lp2 := startAuth(b1, "sign")
-		var c2 ax.Prompt
+		var c2 ax.FormPrompt
 		check(t, json.NewDecoder(r2.Body).Decode(&c2))
 		r2.Body.Close()
 
@@ -383,7 +384,7 @@ func runSSOM14(t *testing.T, engine string) {
 		if rR.StatusCode != http.StatusUnauthorized {
 			t.Fatalf("A05 expected 401 for prompt=login, got %d", rR.StatusCode)
 		}
-		var lr ax.Prompt
+		var lr ax.FormPrompt
 		check(t, json.NewDecoder(rR.Body).Decode(&lr))
 		rR.Body.Close()
 		if !lr.Force || lr.Kind != ax.PromptReauthenticate {
@@ -398,7 +399,7 @@ func runSSOM14(t *testing.T, engine string) {
 		// Mark session as freshly reauthenticated for this interaction.
 		reauthByRef.Store(ref1, ax.Identity{ReauthenticatedFor: lr.ID, AuthTime: time.Now().UTC()})
 		okResume := resumeLogin(b1, lr, lpR)
-		var cR ax.Prompt
+		var cR ax.FormPrompt
 		check(t, json.NewDecoder(okResume.Body).Decode(&cR))
 		okResume.Body.Close()
 		_, _ = approveAndExchange(b1, cfgR, sR, nR, vR, lpR, cR)
@@ -410,7 +411,7 @@ func runSSOM14(t *testing.T, engine string) {
 	sess2, ref2 := issueSession()
 	setOPCookie(b2, sess2)
 	cfgD2, sD2, nD2, vD2, rD2, lpD2 := startAuth(b2, "web")
-	var cD2 ax.Prompt
+	var cD2 ax.FormPrompt
 	check(t, json.NewDecoder(rD2.Body).Decode(&cD2))
 	rD2.Body.Close()
 	tokD2, idTokD2 := approveAndExchange(b2, cfgD2, sD2, nD2, vD2, lpD2, cD2)
@@ -491,7 +492,7 @@ func runSSOM14(t *testing.T, engine string) {
 	if _, err := provider.UserInfo(oidc.ClientContext(t.Context(), b2), oauth2.StaticTokenSource(tokD2)); err == nil {
 		t.Fatal("A18 tokD2 must be revoked even when EndSession fails")
 	}
-	pending, err := admin.LogoutPending(t.Context(), ref2)
+	pending, err := admin.LogoutPending(t.Context(), ax.SessionRef(ref2))
 	check(t, err)
 	if !pending {
 		t.Fatal("A18 expected LogoutPending=true for ref2")
@@ -502,14 +503,14 @@ func runSSOM14(t *testing.T, engine string) {
 	sess3, ref3 := issueSession()
 	setOPCookie(b3, sess3)
 	cfgD3, sD3, nD3, vD3, rD3, lpD3 := startAuth(b3, "web")
-	var cD3 ax.Prompt
+	var cD3 ax.FormPrompt
 	check(t, json.NewDecoder(rD3.Body).Decode(&cD3))
 	rD3.Body.Close()
 	tokD3, _ := approveAndExchange(b3, cfgD3, sD3, nD3, vD3, lpD3, cD3)
 
 	// Retry EndSession for ref2 -> clears pending and must NOT touch ref3.
-	check(t, admin.RetryLogout(t.Context(), ref2, endSession))
-	pending, err = admin.LogoutPending(t.Context(), ref2)
+	check(t, admin.RetryLogout(t.Context(), ax.SessionRef(ref2), endSession))
+	pending, err = admin.LogoutPending(t.Context(), ax.SessionRef(ref2))
 	check(t, err)
 	if pending {
 		t.Fatal("A18 expected LogoutPending=false after retry")

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/ledger"
 	"github.com/apus-run/authxly/internal/tokenhttp"
 	"github.com/apus-run/authxly/storage/memory"
 )
@@ -46,11 +47,11 @@ func TestServiceTokenIntrospectAndRevoke(t *testing.T) {
 		},
 	}
 
-	ledger := ax.Ledger{Store: store, Issuer: "https://id.example.org"}
-	if _, err := ledger.SaveClient(ctx, ax.Client{ID: "svc-a", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeClientCredentials}, RedirectURIs: []string{"https://app.example.com/cb"}, Scopes: []string{"case.read"}, Audiences: []string{"case-api"}}); err != nil {
+	book := ledger.Ledger{Store: store, Issuer: "https://id.example.org"}
+	if _, err := book.SaveClient(ctx, ax.Client{ID: "svc-a", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeClientCredentials}, RedirectURIs: []string{"https://app.example.com/cb"}, Scopes: []string{"case.read"}, Audiences: []string{"case-api"}}); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := ledger.PublishService(ctx, ax.ServiceIssue{AccessHash: "tok-svc-1", Identity: ax.ServiceIdentity{ClientID: "svc-a", Audience: "case-api", Scopes: []string{"case.read"}}, TTL: 10 * time.Minute}); err != nil || !ok {
+	if ok, err := book.PublishService(ctx, ledger.ServiceIssue{AccessHash: "tok-svc-1", Identity: ax.ServiceIdentity{ClientID: "svc-a", Audience: "case-api", Scopes: []string{"case.read"}}, TTL: 10 * time.Minute}); err != nil || !ok {
 		t.Fatalf("PublishService: ok=%v err=%v", ok, err)
 	}
 

@@ -2,9 +2,9 @@
 
 Authxly 是可嵌入 Go 应用的 OAuth 2.0、OpenID Connect 和 SSO 协议库。宿主提供账号、会话、授权策略和页面。根模块只使用 Go 标准库，协议引擎和持久存储按需引入。
 
-> **v0.8.0 已发布。** 本次升级引入并发事务、原生队列和后端过期索引。请同步升级根模块和所有使用的子模块。SQL 和 Redis 需要新分区，旧协议凭据需重新申请。升级前先读[切换与回退说明](tasks/spec-authxly-api-migration.md#v080-存储升级与回退)。
+> **v0.9.0 开发版**　安装命令指向正式版 [v0.8.0](https://github.com/apus-run/authxly/tree/v0.8.0)。本分支示例采用新接口，在工作区运行 `./verify.sh --workspace` 验证。请先阅读[迁移说明](tasks/spec-authxly-api-migration.md#v090-升级与回退)。
 
-Fosite 和 ZITADEL 账本适配器共用 [Interactions](interaction.go) 和[同一套宿主页](examples/hostui.go)。策略先裁剪可选范围，用户再选择批准范围。记忆同意和离线授权均需显式选择。
+Fosite 和 ZITADEL 账本适配器共用 [Interactions](interactions.go) 和[同一套宿主页](examples/hostui.go)。策略先裁剪可选范围，用户再选择批准范围。记忆同意和离线授权均需显式选择。
 
 ## 安装与能力范围
 
@@ -38,6 +38,12 @@ go get github.com/apus-run/authxly/contrib/oidcclient@v0.8.0
 
 两个提供方都可以使用 `deps.Browser.UI = ax.FormUI("/interaction", render)`。宿主[渲染登录和同意页面](examples/hostui.go)，库处理浏览器绑定、表单提交和跳转。使用自己的表单协议时，按[自定义交互说明](docs/SPEC.md#42-浏览器授权)直接调用 `Interactions`。
 
+### 独立登录与同意
+
+内置表单使用 `FormPrompt`。自建登录中心可通过 `ax.NewInteractions(cfg.Issuer, cfg.Audience, deps)` 处理登录和同意，无需构造 HTTP 请求。两端共享 issuer、受众、存储和客户端目录。默认目录就在当前 Store 内。
+
+宿主用 `Get(ctx, id)` 读取 `Prompt`，根据 `Kind` 渲染页面。提交时从可信宿主会话取得 `Identity`，调用 `Login`、`Approve` 或 `Deny`。仅向做出决定的浏览器返回 `Completion.ResumeURL`。完整流程见[双引擎测试](internal/providercheck/independent_test.go)和[交互契约](docs/SPEC.md#42-浏览器授权)。
+
 ## 运行机器授权示例
 
 在仓库根目录执行下列命令，无需数据库或上游身份服务。
@@ -58,7 +64,7 @@ if err != nil {
     return err
 }
 deps := ax.Dependencies{
-    Store: store, ClientRegistry: admin.Clients(), Browser: browser,
+    Store: store, Browser: browser,
 }
 h, err := fosite.New(cfg, deps, func(ep ax.Endpoint, next http.Handler) http.Handler {
     if ep == ax.EndpointToken || ep == ax.EndpointIntrospect {
@@ -112,13 +118,13 @@ for {
 
 ## v0.8.0 存储和任务
 
-领域操作和队列共用一次提交。通过 `tx.Enqueue` 写入任务，`tx.Claim` 领取租约，处理完成后用新事务确认。严格顺序投递等待队首，普通领取可越过延期或已租用的任务。外部调用始终放在事务之外。见[队列接口](queue.go)和[存储契约](docs/SPEC.md#6-事务与存储)。
+领域操作和队列共用一次提交。通过 `tx.Enqueue` 写入任务，`tx.Claim` 领取租约，处理完成后用新事务确认。严格顺序投递等待队首，普通领取可越过延期或已租用的任务。外部调用始终放在事务之外。见[队列接口](internal/ledger/queue.go)和[存储契约](docs/SPEC.md#6-事务与存储)。
 
 各实例共享同一权威后端。不相交写入可以并发执行，写回调可能因已回滚的存储冲突而重跑。第三方实现使用 `storetest.Run` 验证。使用 `scripts/bench.sh --protocol` 复测批准、换码、刷新与访问令牌检查，见[协议基准](docs/STORAGE_BENCHMARKS.md)。
 
 ## 运行与集成
 
-- **事件投递**　`admin.Worker` 自动退避，多次失败后转入死信队列。`admin.Outbox(ctx)` 查看积压，`admin.DeadLetter(ctx)` 查看队首，修复消费端后调用 `admin.Requeue(ctx, letter.Event.ID)`。重投保留原事件 ID。确认无需再投递时用 `admin.Discard(ctx, letter.Event.ID)` 永久删除队首死信。需要严格先进先出时使用 `Ledger.DeliverEvents`。[调度与迁移](docs/SPEC.md#10-事件与恢复)
+- **事件投递**　`admin.Worker` 自动退避，多次失败后转入死信队列。`admin.Outbox(ctx)` 查看积压，`admin.DeadLetter(ctx)` 查看队首，修复消费端后调用 `admin.Requeue(ctx, letter.Event.ID)`。重投保留原事件 ID。确认无需再投递时用 `admin.Discard(ctx, letter.Event.ID)` 永久删除队首死信。需要严格先进先出时使用 `admin.DeliverOrdered`。[调度与迁移](docs/SPEC.md#10-事件与恢复)
 - **观测**　使用 `obs := ax.LogObserver(logger)` 或自定义 `ax.Observer`。用 `obs.Store(store)` 包装存储一次并复用，把 `obs.Middleware` 放在端点中间件最外层，把 `obs` 传给 `WorkerConfig.Observer`。[示例](observe_test.go)
 - **远程签名**　用 `ax.NewRemoteKey` 绑定版本化公钥和带上下文的回调，交给 `ax.NewRotatingKeySet`。两个引擎都通过 `deps.KeySet` 使用。参见[签名约定](docs/SPEC.md#7-签名密钥与声明)。
 - **多租户**　可配置 `https://id.example/t/acme`。挂载完整路径，给每个 issuer 分配单独的存储命名空间。参见[按主机与路径分派](examples/multi_issuer.go)和[发现地址](docs/SPEC.md#121-多租户)。

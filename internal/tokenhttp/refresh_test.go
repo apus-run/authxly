@@ -11,6 +11,7 @@ import (
 	"time"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/ledger"
 	"github.com/apus-run/authxly/internal/tokenhttp"
 	"github.com/apus-run/authxly/storage/memory"
 )
@@ -18,10 +19,10 @@ import (
 func TestRefreshTokenIntrospectAndRevoke(t *testing.T) {
 	ctx := context.Background()
 	store := memory.New()
-	ledger := ax.Ledger{Store: store, Issuer: "https://id.example.org"}
+	book := ledger.Ledger{Store: store, Issuer: "https://id.example.org"}
 	now := time.Now()
 
-	if _, err := ledger.SaveClient(ctx, ax.Client{ID: "app-a", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode, ax.GrantTypeRefreshToken}, RedirectURIs: []string{"https://app.example.com/cb"}, Scopes: []string{"case.read", "offline_access"}, Audiences: []string{"orders-api"}}); err != nil {
+	if _, err := book.SaveClient(ctx, ax.Client{ID: "app-a", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode, ax.GrantTypeRefreshToken}, RedirectURIs: []string{"https://app.example.com/cb"}, Scopes: []string{"case.read", "offline_access"}, Audiences: []string{"orders-api"}}); err != nil {
 		t.Fatal(err)
 	}
 	payload, _ := json.Marshal(ax.Access{
@@ -30,7 +31,7 @@ func TestRefreshTokenIntrospectAndRevoke(t *testing.T) {
 		Audience: "orders-api",
 		Scopes:   []string{"case.read", "offline_access"},
 	})
-	if err := ledger.BeginAccess(ctx, "p1", "sess1", "proof1", "scope=case.read+offline_access", now, ax.Access{
+	if err := book.BeginAccess(ctx, "p1", "sess1", "proof1", "scope=case.read+offline_access", now, ax.Access{
 		Subject:  "u1",
 		ClientID: "app-a",
 		Audience: "orders-api",
@@ -38,10 +39,10 @@ func TestRefreshTokenIntrospectAndRevoke(t *testing.T) {
 	}, "https://app.example.com/cb"); err != nil {
 		t.Fatalf("BeginAccess: %v", err)
 	}
-	if ok, err := ledger.Approve(ctx, "c1", "sess1", payload, "p1"); err != nil || !ok {
+	if ok, err := book.Approve(ctx, "c1", "sess1", payload, "p1"); err != nil || !ok {
 		t.Fatalf("Approve: ok=%v err=%v", ok, err)
 	}
-	if ok, err := ledger.PublishWithRefresh(ctx, ax.RefreshIssue{GrantID: "c1", SessionRef: "sess1", AccessHash: "at1", FamilyID: "fam1", RefreshHash: "rt1", TTL: time.Hour, Offline: true, OfflineSurvivesLogout: true}); err != nil || !ok {
+	if ok, err := book.PublishWithRefresh(ctx, ledger.RefreshIssue{GrantID: "c1", SessionRef: "sess1", AccessHash: "at1", FamilyID: "fam1", RefreshHash: "rt1", TTL: time.Hour, Offline: true, OfflineSurvivesLogout: true}); err != nil || !ok {
 		t.Fatalf("PublishWithRefresh: ok=%v err=%v", ok, err)
 	}
 
@@ -102,7 +103,7 @@ func TestRefreshTokenIntrospectAndRevoke(t *testing.T) {
 	}
 
 	// A provider-only observer must not change the local registration.
-	svc.Host.ClientRegistry = ledger
+	svc.Host.ClientRegistry = book
 	svc.Host.Store = ax.Observer(func(context.Context, ax.Observation) {}).Store(store)
 	for _, key := range []string{"at1", "rt1"} {
 		if v := introspect("res-orders", key); v["active"] != true || v["sub"] != "u1" {
@@ -118,7 +119,7 @@ func TestRefreshTokenIntrospectAndRevoke(t *testing.T) {
 
 	// 3. Central logout: offline_access with OfflineSurvivesLogout=true stays active while policy allows.
 	sessionAlive = false
-	if err := ledger.RevokeSession(ctx, "sess1"); err != nil {
+	if err := book.RevokeSession(ctx, "sess1"); err != nil {
 		t.Fatalf("RevokeSession: %v", err)
 	}
 	if active, _ := introspect("res-orders", "rt1")["active"].(bool); !active {

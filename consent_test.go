@@ -7,6 +7,7 @@ import (
 	"time"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/ledger"
 	"github.com/apus-run/authxly/storage/memory"
 )
 
@@ -42,7 +43,7 @@ func TestLedgerConsentStoreLifecycleAndInvalidation(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 27, 2, 0, 0, 0, time.UTC)
 	store := memory.New()
-	l := ax.Ledger{
+	l := ledger.Ledger{
 		Store:  store,
 		Issuer: "https://id.example.org",
 		Now:    func() time.Time { return now },
@@ -50,7 +51,7 @@ func TestLedgerConsentStoreLifecycleAndInvalidation(t *testing.T) {
 	cs := l.ConsentStore()
 
 	// Register a managed client view.
-	client, err := l.SaveClient(ctx, ax.ClientView{GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode},
+	client, err := l.SaveClient(ctx, ax.Client{GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode},
 		ID:           "web",
 		Enabled:      true,
 		RedirectURIs: []string{"https://rp.example.org/callback"},
@@ -179,12 +180,12 @@ func TestLedgerConsentStoreLifecycleAndInvalidation(t *testing.T) {
 func TestApproveSilentAndFromLogin(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 27, 3, 0, 0, 0, time.UTC)
-	l := ax.Ledger{
+	l := ledger.Ledger{
 		Store:  memory.New(),
 		Issuer: "https://id.example.org",
 		Now:    func() time.Time { return now },
 	}
-	web, err := l.SaveClient(ctx, ax.ClientView{GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode},
+	web, err := l.SaveClient(ctx, ax.Client{GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode},
 		ID:           "web",
 		Enabled:      true,
 		RedirectURIs: []string{"https://rp.example.org/callback"},
@@ -214,7 +215,7 @@ func TestApproveSilentAndFromLogin(t *testing.T) {
 	}
 
 	// ApproveSilentFromLogin consumes the login interaction atomically and prevents replay.
-	if err := l.BeginLogin(ctx, "login-1", "browser-1", web, "client_id=web", false, nil, now); err != nil {
+	if err := l.BeginLogin(ctx, "login-1", "browser-1", web, "api", "client_id=web", false, nil, now); err != nil {
 		t.Fatalf("BeginLogin: %v", err)
 	}
 	// Wrong browser must fail without consuming login interaction.

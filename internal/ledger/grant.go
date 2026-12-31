@@ -1,4 +1,4 @@
-package authxly
+package ledger
 
 import (
 	"context"
@@ -41,7 +41,7 @@ func (g Grant) Deadline() time.Time {
 
 // Allows checks an individual token against its approved grant.
 func (g Grant) Allows(audience string, scopes []string) bool {
-	return g.Audience == audience && scopeSubset(scopes, g.Scopes)
+	return g.Audience == audience && ScopeSubset(scopes, g.Scopes)
 }
 
 func (g Grant) Access() Access {
@@ -91,6 +91,8 @@ func (l Ledger) directory() directoryMode {
 	}
 	var local Store
 	switch r := l.Registry.(type) {
+	case localClients:
+		local = r.store
 	case Ledger:
 		local = r.Store
 	case *Ledger:
@@ -111,7 +113,7 @@ func (l Ledger) externalClient(ctx context.Context, id string) (Client, error) {
 	if !l.external() {
 		return Client{}, nil
 	}
-	v, found, err := resolveClient(ctx, l.Registry, id)
+	v, found, err := ResolveClient(ctx, l.Registry, id)
 	if err != nil {
 		return Client{}, err
 	}
@@ -162,7 +164,7 @@ func (l Ledger) externalGrantCurrent(ctx context.Context, g Grant) (bool, error)
 	if !l.external() {
 		return true, nil
 	}
-	v, found, err := resolveClient(ctx, l.Registry, string(g.ClientID))
+	v, found, err := ResolveClient(ctx, l.Registry, string(g.ClientID))
 	return found && g.MatchesClient(v), err
 }
 

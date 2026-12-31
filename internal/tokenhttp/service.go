@@ -13,6 +13,7 @@ import (
 	"time"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/ledger"
 )
 
 type Service struct {
@@ -126,19 +127,19 @@ func (s Service) Handler(revoke bool) http.HandlerFunc {
 		if s.Issuer != nil {
 			issuer = s.Issuer(r)
 		}
-		ledger := ax.Ledger{Store: s.Host.Store, Issuer: issuer, Registry: s.Host.ClientRegistry}
+		book := ledger.Ledger{Store: s.Host.Store, Issuer: issuer, Registry: s.Host.ClientRegistry}
 		if revoke {
 			owns := func(g ax.Grant) bool {
 				return g.Issuer == issuer && string(g.ClientID) == id && (sub == "" || sub == string(g.Subject))
 			}
 			if key != "" && !s.ServiceOnly {
-				e = ledger.RevokeToken(c, key, owns)
+				e = book.RevokeToken(c, key, owns)
 			}
 			if e == nil && key != "" && s.Host.Tokens.AllowService != nil {
-				e = ledger.RevokeServiceToken(c, key, ax.ClientID(id))
+				e = book.RevokeServiceToken(c, key, ax.ClientID(id))
 			}
 			if e == nil && key != "" && s.Host.Tokens.Refresh != nil {
-				e = ledger.RevokeRefreshToken(c, key, owns)
+				e = book.RevokeRefreshToken(c, key, owns)
 			}
 			if e != nil {
 				down()
@@ -153,16 +154,16 @@ func (s Service) Handler(revoke bool) http.HandlerFunc {
 			inactive()
 			return
 		}
-		var token ax.AccessToken
+		var token ledger.AccessToken
 		if !s.ServiceOnly {
-			token, e = ledger.InspectAccessToken(c, key)
+			token, e = book.InspectAccessToken(c, key)
 		}
 		if e != nil {
 			down()
 			return
 		}
 		if token.ID == "" && s.Host.Tokens.AllowService != nil {
-			svc, expiry, err := ledger.InspectServiceToken(c, key)
+			svc, expiry, err := book.InspectServiceToken(c, key)
 			if err != nil {
 				down()
 				return
@@ -186,12 +187,12 @@ func (s Service) Handler(revoke bool) http.HandlerFunc {
 		}
 		kind := "Bearer"
 		if token.ID == "" && s.Host.Tokens.Refresh != nil && !s.ServiceOnly {
-			rg, until, err := ledger.InspectRefreshToken(c, key)
+			rg, until, err := book.InspectRefreshToken(c, key)
 			if err != nil {
 				down()
 				return
 			}
-			token = ax.AccessToken{Grant: rg.Grant, Scopes: rg.Scopes, Expires: until}
+			token = ledger.AccessToken{Grant: rg.Grant, Scopes: rg.Scopes, Expires: until}
 			kind = "refresh_token"
 		}
 		a := token.Access()

@@ -2,15 +2,16 @@ package authxly
 
 import (
 	"context"
-	"crypto/rand"
 	"fmt"
+	"time"
 
 	"github.com/apus-run/authxly/internal/check"
+	"github.com/apus-run/authxly/internal/ledger"
 )
 
 // Admin manages one issuer's local state without exposing protocol issuance.
 // Use a separate store namespace per tenant, issuer and engine.
-type Admin struct{ ledger Ledger }
+type Admin struct{ ledger ledger.Ledger }
 
 // NewAdmin binds management and background work to the same issuer and store.
 // For an external client directory, manage registrations in that directory.
@@ -19,11 +20,11 @@ func NewAdmin(issuer string, store Store) (*Admin, error) {
 	if err != nil || check.Nil(store) {
 		return nil, fmt.Errorf("authxly: canonical HTTPS issuer and store required: %w", ErrInvalid)
 	}
-	return &Admin{ledger: Ledger{Issuer: issuer, Store: store}}, nil
+	return &Admin{ledger: ledger.Ledger{Issuer: issuer, Store: store}}, nil
 }
 
 // Clients returns the local registry for use by the protocol handler.
-func (a *Admin) Clients() ClientRegistry { return a.ledger }
+func (a *Admin) Clients() ClientRegistry { return ledger.LocalClients(a.ledger.Store) }
 
 // Client also returns disabled registrations, so an administrator can edit them.
 func (a *Admin) Client(ctx context.Context, id ClientID) (Client, error) {
@@ -46,23 +47,7 @@ func (a *Admin) SaveClientSecrets(ctx context.Context, id ClientID, secrets []Cl
 // RevokeClientGrants permanently invalidates a local client's credentials
 // and pending authorizations without scanning the grant index.
 func (a *Admin) RevokeClientGrants(ctx context.Context, id ClientID) error {
-	if id == "" {
-		return ErrInvalid
-	}
-	return a.ledger.Store.Update(ctx, func(tx Tx) error {
-		v, found, err := clientAt(ctx, tx, string(id), Client{})
-		if err != nil {
-			return err
-		}
-		if !found {
-			return ErrNotFound
-		}
-		v.SecurityEpoch, v.Revision = rand.Text(), rand.Text()
-		if err := put(ctx, tx, "client/"+string(id), v); err != nil {
-			return err
-		}
-		return a.ledger.emit(ctx, tx, EventClientGrantsRevoked, string(id), a.ledger.now())
-	})
+	return a.ledger.RevokeClientGrants(ctx, id)
 }
 
 // RevokeGrant also revokes the associated refresh family.
@@ -111,43 +96,67 @@ func (a *Admin) Grants(ctx context.Context, q GrantQuery) (GrantPage, error) {
 	return page, nil
 }
 
-type RevocationPage struct {
-	Revoked int
-	Next    string
-}
-
 // RevokeGrants revokes one page and appends its events in the same commit.
 // Continue with Next until empty. Use RevokeSubject for an immediate barrier.
 func (a *Admin) RevokeGrants(ctx context.Context, q GrantQuery, reason string) (RevocationPage, error) {
-	var out RevocationPage
-	q.Issuer = a.ledger.Issuer
-	err := a.ledger.Store.Update(ctx, func(tx Tx) error {
-		out = RevocationPage{}
-		page, err := tx.Grants(ctx, q)
-		if err != nil {
-			return err
-		}
-		now := a.ledger.now()
-		for _, g := range page.Grants {
-			if !q.Match(g) {
-				return ErrConflict
-			}
-			if !g.RevokedAt.IsZero() || !now.Before(g.Deadline()) {
-				continue
-			}
-			if err := tx.RevokeGrant(ctx, GrantRevocation{GrantID: g.ID, At: now, Reason: reason}); err != nil {
-				return err
-			}
-			if err := a.ledger.emit(ctx, tx, EventGrantRevoked, string(g.ID), now); err != nil {
-				return err
-			}
-			out.Revoked++
-		}
-		out.Next = page.Next
-		return nil
-	})
-	if err != nil {
-		return RevocationPage{}, err
+	return a.ledger.RevokeGrants(ctx, q, reason)
+}
+
+// DeliverOrdered stops on the first failed or unavailable head event.
+func (a *Admin) DeliverOrdered(ctx context.Context, limit int, deliver Deliver) (int, error) {
+	return a.ledger.DeliverEvents(ctx, limit, deliver)
+}
+
+// Consents returns this issuer's local remembered decisions.
+func (a *Admin) Consents() ConsentStore { return a.ledger.ConsentStore() }
+
+// DeliverLogoutJobs processes at most limit pending back-channel notifications.
+func (a *Admin) DeliverLogoutJobs(ctx context.Context, limit int, notify NotifyLogout) (LogoutDeliveryReport, error) {
+	return a.ledger.DeliverLogoutJobs(ctx, limit, notify)
+}
+
+// SetEventRecording controls new outbox entries for this entire store
+// partition. Existing events and required logout work are unaffected.
+func (a *Admin) SetEventRecording(ctx context.Context, enabled bool) error {
+	return a.ledger.SetEventRecording(ctx, enabled)
+}
+
+// Outbox reads both queue sizes from one snapshot.
+func (a *Admin) Outbox(ctx context.Context) (OutboxStatus, error) {
+	return a.ledger.Outbox(ctx)
+}
+
+// DeadLetter returns the first quarantined event or ErrNotFound.
+func (a *Admin) DeadLetter(ctx context.Context) (DeadLetter, error) {
+	return a.ledger.DeadLetter(ctx)
+}
+
+// Requeue moves the expected dead-letter head to the live tail atomically.
+// The event ID is unchanged and its retry budget starts over.
+func (a *Admin) Requeue(ctx context.Context, id string) error {
+	return a.ledger.Requeue(ctx, id)
+}
+
+// Discard permanently removes the expected dead-letter head. A successful
+// commit emits outbox.discard to the store observer or the default logger.
+func (a *Admin) Discard(ctx context.Context, id string) error {
+	return a.ledger.Discard(ctx, id)
+}
+
+// Worker creates an independent scheduler. Use Run or schedule RunOnce yourself.
+func (a *Admin) Worker(cfg WorkerConfig) (*Worker, error) {
+	if a == nil {
+		return nil, ErrInvalid
 	}
-	return out, nil
+	return a.ledger.Worker(cfg)
+}
+
+// Backfill repairs a known legacy record while writers are offline.
+func (a *Admin) Backfill(ctx context.Context, kind, id string) error {
+	return a.ledger.Backfill(ctx, kind, id)
+}
+
+// Reclaim archives a receipt or session barrier after its retention deadline.
+func (a *Admin) Reclaim(ctx context.Context, kind, id string, after time.Time) error {
+	return a.ledger.Reclaim(ctx, kind, id, after)
 }

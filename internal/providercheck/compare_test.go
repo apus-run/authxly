@@ -21,13 +21,6 @@ import (
 	"time"
 
 	n "github.com/apus-run/authnly/core"
-	ax "github.com/apus-run/authxly"
-	f "github.com/apus-run/authxly/contrib/fosite"
-	z "github.com/apus-run/authxly/contrib/zitadel"
-	dbstore "github.com/apus-run/authxly/storage/db"
-	"github.com/apus-run/authxly/storage/kv"
-	"github.com/apus-run/authxly/storage/memory"
-	"github.com/apus-run/authxly/storetest"
 	"github.com/apus-run/authzly/core/policy"
 	galadb "github.com/apus-run/gala/components/db"
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -36,6 +29,14 @@ import (
 	"github.com/zitadel/oidc/v3/pkg/op"
 	"golang.org/x/oauth2"
 	gormpg "gorm.io/driver/postgres"
+
+	ax "github.com/apus-run/authxly"
+	f "github.com/apus-run/authxly/contrib/fosite"
+	z "github.com/apus-run/authxly/contrib/zitadel"
+	dbstore "github.com/apus-run/authxly/storage/db"
+	"github.com/apus-run/authxly/storage/kv"
+	"github.com/apus-run/authxly/storage/memory"
+	"github.com/apus-run/authxly/storetest"
 )
 
 const callback = "https://rp.example.org/callback"
@@ -60,11 +61,11 @@ func testClients(t *testing.T, secret string) ax.ClientRegistry {
 	check(t, err)
 	return reg
 }
-func registerSecret(t *testing.T, admin ax.Ledger, id, secret string) {
+func registerSecret(t *testing.T, admin *ax.Admin, id, secret string) {
 	t.Helper()
 	hash, err := ax.HashClientSecret(secret)
 	check(t, err)
-	check(t, admin.SaveClientSecrets(t.Context(), id, []ax.ClientSecret{{ID: "current", Hash: hash}}))
+	check(t, admin.SaveClientSecrets(t.Context(), ax.ClientID(id), []ax.ClientSecret{{ID: "current", Hash: hash}}))
 }
 func build(t *testing.T, name, issuer, secret string, deps ax.Dependencies, ds ...ax.EndpointMiddleware) http.Handler {
 	if deps.ClientRegistry == nil {
@@ -201,13 +202,16 @@ func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue,
 	if mode == "services" || mode == "manage" {
 		deps.Tokens.ResourceAuth = resource
 	}
-	admin := ax.Ledger{Store: deps.Store}
+	directoryStore := deps.Store
 	if mode == "external-revision" {
-		admin.Store = memory.New()
+		directoryStore = memory.New()
 		mode = "revision"
 	}
+	srv := httptest.NewUnstartedServer(nil)
+	issuer := "https://" + srv.Listener.Addr().String()
+	admin := newAdmin(t, directoryStore, issuer)
 	refs := make(chan string, 8)
-	var view ax.ClientView
+	var view ax.Client
 	var lost *ackStore
 	if strings.HasPrefix(mode, "lost-ack") {
 		lost = &ackStore{Store: deps.Store}
@@ -222,7 +226,7 @@ func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue,
 	}
 	if mode == "manage" || mode == "revision" {
 		var err error
-		view, err = admin.SaveClient(t.Context(), ax.ClientView{GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode}, ID: "web", Enabled: true, RedirectURIs: []string{callback}, Scopes: []string{"openid", "profile"}, Audiences: []string{"api"}})
+		view, err = admin.SaveClient(t.Context(), ax.Client{GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode}, ID: "web", Enabled: true, RedirectURIs: []string{callback}, Scopes: []string{"openid", "profile"}, Audiences: []string{"api"}})
 		check(t, err)
 	}
 	var armed atomic.Bool
@@ -232,14 +236,12 @@ func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue,
 			return key == ax.EventCodeExchanged && armed.CompareAndSwap(true, false)
 		}}
 	}
-	srv := httptest.NewUnstartedServer(nil)
-	issuer := "https://" + srv.Listener.Addr().String()
+
 	secret := oauth2.GenerateVerifier()
-	management, err := ax.NewAdmin(issuer, admin.Store)
-	check(t, err)
+
 	if mode == "manage" || mode == "revision" {
 		registerSecret(t, admin, "web", secret)
-		deps.ClientRegistry = management.Clients()
+		deps.ClientRegistry = admin.Clients()
 	}
 	var calls atomic.Int64
 	var tr trace
@@ -292,7 +294,7 @@ func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue,
 		state, nonce, v := oauth2.GenerateVerifier(), oauth2.GenerateVerifier(), oauth2.GenerateVerifier()
 		r, e := cl.Get(cfg.AuthCodeURL(state, oidc.Nonce(nonce), oauth2.S256ChallengeOption(v)))
 		check(t, e)
-		deny := func(endpoint string, v ax.Prompt) {
+		deny := func(endpoint string, v ax.FormPrompt) {
 			for i := 0; i < 2; i++ {
 				req, e := http.NewRequest("POST", endpoint, strings.NewReader(url.Values{"id": {v.ID}, "csrf": {v.CSRF}, "decision": {"deny"}}.Encode()))
 				check(t, e)
@@ -323,7 +325,7 @@ func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue,
 		requestID, endpoint := u.Query().Get("id"), issuer+u.Path
 		r, e = cl.Get(u.String())
 		check(t, e)
-		var consent ax.Prompt
+		var consent ax.FormPrompt
 		check(t, json.NewDecoder(r.Body).Decode(&consent))
 		r.Body.Close()
 		if consent.ID == "" || consent.CSRF == "" || consent.Subject != "alice" || consent.ClientID != clientID || consent.ID != requestID {
@@ -359,7 +361,7 @@ func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue,
 		if mode == "revision" && i == 0 {
 			// A09: change only the revision after rendering. All client
 			// permissions and the browser session remain valid.
-			updated, err := management.SaveClient(ctx, view)
+			updated, err := admin.SaveClient(ctx, view)
 			check(t, err)
 			if updated.Revision == view.Revision {
 				t.Fatal("revision did not advance")
@@ -419,7 +421,7 @@ func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue,
 				t.Fatal("code remained usable after lost acknowledgement")
 			}
 			issued := 0
-			_, err = admin.DeliverEvents(ctx, 10, func(_ context.Context, e ax.Event) error {
+			_, err = admin.DeliverOrdered(ctx, 10, func(_ context.Context, e ax.Event) error {
 				if e.Kind == ax.EventCodeExchanged {
 					issued++
 				}
@@ -498,7 +500,7 @@ func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue,
 				t.Fatalf("retries=%d grant notifications=%d", retries.Load(), len(refs))
 			}
 			var events []string
-			_, err := admin.DeliverEvents(ctx, 10, func(_ context.Context, event ax.Event) error {
+			_, err := admin.DeliverOrdered(ctx, 10, func(_ context.Context, event ax.Event) error {
 				events = append(events, event.Kind)
 				return nil
 			})
@@ -536,7 +538,7 @@ func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue,
 			switch i {
 			case 0:
 				view.Scopes = append(view.Scopes, "more")
-				view, e = management.SaveClient(ctx, view)
+				view, e = admin.SaveClient(ctx, view)
 				check(t, e)
 				assertActive(tok, true)
 				if name == "fosite" {
@@ -546,18 +548,18 @@ func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue,
 					assertActive(tok, false)
 				}
 				for range 2 {
-					check(t, management.RevokeGrant(ctx, ax.GrantID(ref)))
+					check(t, admin.RevokeGrant(ctx, ax.GrantID(ref)))
 				}
 			case 1:
 				for _, on := range []bool{false, true} {
 					view.Enabled = on
-					view, e = management.SaveClient(ctx, view)
+					view, e = admin.SaveClient(ctx, view)
 					check(t, e)
 					assertActive(tok, false)
 				}
 			case 2:
 				for _, on := range []bool{false, true} {
-					check(t, management.SetSubjectEnabled(ctx, ax.SubjectID(id.Subject), on))
+					check(t, admin.SetSubjectEnabled(ctx, ax.SubjectID(id.Subject), on))
 					assertActive(tok, false)
 				}
 			}
@@ -636,4 +638,15 @@ func (b bridge) Token(ctx context.Context, g grant) (*oauth2.Token, error) {
 		return nil, io.ErrUnexpectedEOF
 	}
 	return (&oauth2.Token{AccessToken: data.Access, TokenType: data.Kind}).WithExtra(map[string]any{"id_token": data.ID}), nil
+}
+
+func newAdmin(t *testing.T, store ax.Store, issuers ...string) *ax.Admin {
+	t.Helper()
+	issuer := "https://id.example"
+	if len(issuers) > 0 {
+		issuer = issuers[0]
+	}
+	a, err := ax.NewAdmin(issuer, store)
+	check(t, err)
+	return a
 }

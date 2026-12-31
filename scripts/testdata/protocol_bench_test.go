@@ -13,10 +13,6 @@ import (
 	"testing"
 	"time"
 
-	ax "github.com/apus-run/authxly"
-	dbstore "github.com/apus-run/authxly/storage/db"
-	"github.com/apus-run/authxly/storage/memory"
-	redisstore "github.com/apus-run/authxly/storage/rdb"
 	galadb "github.com/apus-run/gala/components/db"
 	galaredis "github.com/apus-run/gala/components/rdb"
 	"gorm.io/driver/mysql"
@@ -24,6 +20,12 @@ import (
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
+
+	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/ledger"
+	dbstore "github.com/apus-run/authxly/storage/db"
+	"github.com/apus-run/authxly/storage/memory"
+	redisstore "github.com/apus-run/authxly/storage/rdb"
 )
 
 // This harness also compiles against v0.7.0. Count attempts at the public
@@ -88,7 +90,7 @@ func BenchmarkProtocol(b *testing.B) {
 func flow(b *testing.B, name string) {
 	c := b.Context()
 	s := &counted{Store: backend(b, name)}
-	l := ax.Ledger{Store: s, Issuer: "https://op.example"}
+	l := ledger.Ledger{Store: s, Issuer: "https://op.example"}
 	const callback = "https://app.example/cb"
 	for i := 0; i < b.N; i++ {
 		_, err := l.SaveClient(c, ax.Client{ID: strconv.Itoa(i), Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode, ax.GrantTypeRefreshToken}, RedirectURIs: []string{callback}, Scopes: []string{"read"}, Audiences: []string{"api"}})
@@ -114,13 +116,13 @@ func flow(b *testing.B, name string) {
 				return
 			}
 			approved := time.Now()
-			ok, err = l.PublishWithRefresh(c, ax.RefreshIssue{GrantID: ax.GrantID("code" + id), SessionRef: ax.SessionRef(id), FamilyID: ax.FamilyID(id), AccessHash: "at" + id, RefreshHash: "rt" + id, TTL: time.Hour})
+			ok, err = l.PublishWithRefresh(c, ledger.RefreshIssue{GrantID: ax.GrantID("code" + id), SessionRef: ax.SessionRef(id), FamilyID: ax.FamilyID(id), AccessHash: "at" + id, RefreshHash: "rt" + id, TTL: time.Hour})
 			if err != nil || !ok {
 				b.Error("redeem", err)
 				return
 			}
 			redeemed := time.Now()
-			_, ok, err = l.RotateRefresh(c, ax.Rotation{RefreshHash: "rt" + id, NextRefreshHash: "next" + id, AccessHash: "fresh" + id, ClientID: ax.ClientID(id), TTL: time.Hour})
+			_, ok, err = l.RotateRefresh(c, ledger.Rotation{RefreshHash: "rt" + id, NextRefreshHash: "next" + id, AccessHash: "fresh" + id, ClientID: ax.ClientID(id), TTL: time.Hour})
 			if err != nil || !ok {
 				b.Error("rotate", err)
 				return

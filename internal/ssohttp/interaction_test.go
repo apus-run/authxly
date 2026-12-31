@@ -5,52 +5,13 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	ax "github.com/apus-run/authxly"
-	"github.com/apus-run/authxly/storage/memory"
+	"github.com/apus-run/authxly/internal/interaction"
 )
-
-type unavailableConsent struct {
-	ax.ConsentStore
-	writes int
-}
-
-func (*unavailableConsent) Find(context.Context, ax.ConsentKey) (ax.RememberedConsent, bool, error) {
-	return ax.RememberedConsent{}, false, context.DeadlineExceeded
-}
-
-func (s *unavailableConsent) Save(context.Context, ax.ConsentKey, ax.RememberedConsent) error {
-	s.writes++
-	return nil
-}
-
-func TestConsentReadFailure(t *testing.T) {
-	db := ax.Ledger{Store: memory.New()}
-	client, err := db.SaveClient(t.Context(), ax.Client{
-		ID: "web", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode},
-		Scopes: []string{"read"}, Audiences: []string{"api"}, RedirectURIs: []string{"https://app.example/cb"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	store := &unavailableConsent{}
-	c := Flow{Issuer: func(context.Context) string { return "" }, Audience: "api", Host: ax.Dependencies{
-		Store:   db.Store,
-		Browser: ax.Browser{Consents: store},
-	}}
-	if _, _, err := c.rememberedConsent(t.Context(), "alice", client); err != context.DeadlineExceeded {
-		t.Fatalf("missing lookup failure: %v", err)
-	}
-	c.saveRememberedConsent(t.Context(), "alice", client, client.Scopes)
-	if store.writes != 0 {
-		t.Fatal("overwrote prior consent after a failed lookup")
-	}
-}
 
 func TestIssuerBoundary(t *testing.T) {
 	issuer := "https://one.example"
 	f := Flow{Issuer: func(context.Context) string { return issuer }, Audience: "api"}
-	proof := func(sub string) string { return consentProof(f.proof(t.Context(), "browser"), sub) }
+	proof := func(sub string) string { return interaction.ConsentProof(f.proof(t.Context(), "browser"), sub) }
 	a := proof("alice")
 	if proof("bob") == a {
 		t.Fatal("subject mismatch accepted")

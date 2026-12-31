@@ -1,8 +1,6 @@
 package fosite
 
 import (
-	ax "github.com/apus-run/authxly"
-
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -11,23 +9,23 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	dbstore "github.com/apus-run/authxly/storage/db"
-	"github.com/apus-run/authxly/storage/memory"
-
-	"github.com/coreos/go-oidc/v3/oidc"
-
-	"golang.org/x/oauth2"
-
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
-
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/coreos/go-oidc/v3/oidc"
+	"golang.org/x/oauth2"
+
+	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/ledger"
+	dbstore "github.com/apus-run/authxly/storage/db"
+	"github.com/apus-run/authxly/storage/memory"
 )
 
 const callback = "https://rp.example.org/callback"
@@ -96,7 +94,7 @@ func exchange(in input) result {
 		},
 	}
 	must(c.prepareClients(&d))
-	_, token := c.tokenHandler(ax.Ledger{Store: st, Issuer: c.Issuer, Registry: d.ClientRegistry}, d)
+	_, token := c.tokenHandler(ledger.Ledger{Store: st, Issuer: c.Issuer, Registry: d.ClientRegistry}, d)
 	token(w, r)
 	return result{w.Code, os.Getpid(), w.Body.Bytes()}
 }
@@ -209,7 +207,7 @@ func runFlow(t *testing.T, db *sql.DB, backend ax.Store) {
 		if res.StatusCode != 200 {
 			t.Fatalf("interaction %d", res.StatusCode)
 		}
-		var prompt ax.Prompt
+		var prompt ax.FormPrompt
 		must(json.NewDecoder(res.Body).Decode(&prompt))
 		res = approve(t, cl, c, prompt)
 		defer res.Body.Close()

@@ -13,13 +13,15 @@ import (
 	"strings"
 	"time"
 
-	ax "github.com/apus-run/authxly"
 	jose "github.com/go-jose/go-jose/v3"
 	f "github.com/ory/fosite"
 	"github.com/ory/fosite/compose"
 	"github.com/ory/fosite/handler/openid"
 	"github.com/ory/fosite/storage"
 	"github.com/ory/fosite/token/jwt"
+
+	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/ledger"
 )
 
 type snapshot struct {
@@ -115,7 +117,7 @@ func (c Config) protocol(cl ax.Client, redirectURI string, active *ax.SigningKey
 	return compose.Compose(cfg, m, strategy, compose.OAuth2AuthorizeExplicitFactory, compose.OpenIDConnectExplicitFactory, compose.OAuth2PKCEFactory), m
 }
 
-func (c Config) redeem(w http.ResponseWriter, r *http.Request, db ax.Ledger, h Dependencies, v url.Values) {
+func (c Config) redeem(w http.ResponseWriter, r *http.Request, db ledger.Ledger, h Dependencies, v url.Values) {
 	// tokenHandler already checked grant_type. Only client_id is optional.
 	fields := 4
 	if ids, ok := v["client_id"]; ok {
@@ -231,7 +233,7 @@ func (c Config) redeem(w http.ResponseWriter, r *http.Request, db ax.Ledger, h D
 		offline := slices.Contains(access.Scopes, "offline_access")
 		ttl := h.Tokens.Refresh.TTL(offline)
 		res.SetExpiresIn(min(599*time.Second, ttl))
-		ok, e = db.PublishWithRefresh(ctx, ax.RefreshIssue{
+		ok, e = db.PublishWithRefresh(ctx, ledger.RefreshIssue{
 			GrantID: g.ID, SessionRef: g.SessionRef, FamilyID: ax.FamilyID(random()),
 			AccessHash: digest(res.GetAccessToken()), RefreshHash: digest(refreshTok),
 			Offline: offline, OfflineSurvivesLogout: h.Tokens.Refresh.OfflineSurvivesLogout, TTL: ttl,

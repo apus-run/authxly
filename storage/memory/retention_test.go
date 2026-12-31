@@ -6,6 +6,7 @@ import (
 	"time"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/ledger"
 )
 
 // Look below the domain adapter after draining the queues. A read through
@@ -14,7 +15,7 @@ func TestRetentionInventory(t *testing.T) {
 	ctx := t.Context()
 	s := New()
 	now := time.Unix(1800000000, 0).UTC()
-	l := ax.Ledger{Store: s, Issuer: "https://op.example", Now: func() time.Time { return now }}
+	l := ledger.Ledger{Store: s, Issuer: "https://op.example", Now: func() time.Time { return now }}
 	check := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -34,9 +35,9 @@ func TestRetentionInventory(t *testing.T) {
 	a := ax.Access{Subject: "alice", ClientID: "web", Audience: "api", Scopes: []string{"read"}}
 	for _, ref := range []string{"stay", "leave"} {
 		yes(l.ApproveSilent(ctx, ref, ref, nil, a, "https://web.example/cb"))
-		yes(l.PublishWithRefresh(ctx, ax.RefreshIssue{GrantID: ax.GrantID(ref), SessionRef: ax.SessionRef(ref), AccessHash: "at-" + ref, RefreshHash: "rt-" + ref, FamilyID: ax.FamilyID(ref), TTL: time.Hour}))
+		yes(l.PublishWithRefresh(ctx, ledger.RefreshIssue{GrantID: ax.GrantID(ref), SessionRef: ax.SessionRef(ref), AccessHash: "at-" + ref, RefreshHash: "rt-" + ref, FamilyID: ax.FamilyID(ref), TTL: time.Hour}))
 	}
-	result, err := l.PublishExchange(ctx, ax.ExchangeIssue{SubjectTokenHash: "at-stay", AccessHash: "child", GrantID: "child-grant", SessionRef: "stay", Subject: "alice", ClientID: "web", Audience: "api", Scopes: []string{"read"}, TTL: time.Minute})
+	result, err := l.PublishExchange(ctx, ledger.ExchangeIssue{SubjectTokenHash: "at-stay", AccessHash: "child", GrantID: "child-grant", SessionRef: "stay", Subject: "alice", ClientID: "web", Audience: "api", Scopes: []string{"read"}, TTL: time.Minute})
 	yes(result.Issued, err)
 	check(l.RevokeGrant(ctx, "stay"))
 	check(l.RevokeSession(ctx, "leave"))

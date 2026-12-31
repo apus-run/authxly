@@ -18,10 +18,11 @@ import (
 	"testing"
 	"time"
 
-	ax "github.com/apus-run/authxly"
-	"github.com/apus-run/authxly/storage/memory"
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
+
+	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/storage/memory"
 )
 
 // Sign via an opaque callback. Verify the result through the advertised JWKS.
@@ -94,7 +95,7 @@ func TestRemoteSigning(t *testing.T) {
 						resp, err := client.Get(cfg.AuthCodeURL(oauth2.GenerateVerifier(), oidc.Nonce(oauth2.GenerateVerifier()), oauth2.S256ChallengeOption(v)))
 						check(t, err)
 						page := follow(t, client, resp)
-						var prompt ax.Prompt
+						var prompt ax.FormPrompt
 						check(t, json.NewDecoder(page.Body).Decode(&prompt))
 						page.Body.Close()
 						if prompt.Action != prefix+"/choose" {

@@ -22,3 +22,16 @@ func ExampleEndpointMiddleware() {
 	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("POST", "/tenant/exchange", nil))
 	// Output: token POST
 }
+
+func ExampleClient() {
+	client := ax.Client{
+		ID: "web", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode},
+		RedirectURIs: []string{"https://rp.example/callback"},
+		Audiences:    []string{"api"}, Scopes: []string{"openid", "profile"},
+	}
+	fmt.Println(client.Allows(ax.GrantTypeAuthorizationCode, "api", []string{"openid"}))
+	fmt.Println(client.MatchesRedirect("https://rp.example/callback"))
+	// Output:
+	// true
+	// true
+}

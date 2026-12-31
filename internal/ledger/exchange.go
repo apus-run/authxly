@@ -1,8 +1,7 @@
-package authxly
+package ledger
 
 import (
 	"context"
-	"slices"
 	"time"
 )
 
@@ -67,80 +66,6 @@ func (c *ExchangeConfig) TokenTTL() time.Duration {
 		return c.AccessTTL
 	}
 	return defaultExchangeAccessTTL
-}
-
-// AuthorizeExchange evaluates the host AllowExchange policy and enforces
-// fail-closed scope and token-type invariants.
-func (h Dependencies) AuthorizeExchange(ctx context.Context, req TokenExchangeRequest) (TokenExchangeDecision, error) {
-	if err := ctx.Err(); err != nil {
-		return TokenExchangeDecision{}, err
-	}
-	if h.Extensions.Exchange == nil || h.Extensions.Exchange.Allow == nil {
-		return TokenExchangeDecision{}, ErrDenied
-	}
-	if req.ClientID == "" || req.Subject == "" || req.TargetAudience == "" {
-		return TokenExchangeDecision{}, ErrDenied
-	}
-	if req.ChainDepth == 0 {
-		req.ChainDepth = 1
-	}
-	if !h.Extensions.Exchange.AllowsDepth(req.ChainDepth) {
-		return TokenExchangeDecision{}, ErrDenied
-	}
-	if req.RequestedTokenType == "" {
-		req.RequestedTokenType = TokenTypeAccessToken
-	}
-	if req.RequestedTokenType != TokenTypeAccessToken {
-		return TokenExchangeDecision{}, ErrDenied
-	}
-	if (req.ActorSubject != "" || req.ActorClientID != "") && !h.Extensions.Exchange.AllowDelegation {
-		return TokenExchangeDecision{}, ErrDenied
-	}
-	seen := make(map[string]bool, len(req.RequestedScopes))
-	for _, sc := range req.RequestedScopes {
-		if !validScope(sc) || seen[sc] {
-			return TokenExchangeDecision{}, ErrDenied
-		}
-		seen[sc] = true
-	}
-	in := req
-	in.SourceScopes = slices.Clone(req.SourceScopes)
-	in.RequestedScopes = slices.Clone(req.RequestedScopes)
-
-	dec, ok, err := h.Extensions.Exchange.Allow(ctx, in)
-	if err != nil {
-		return TokenExchangeDecision{}, err
-	}
-	if !ok || dec.Audience != req.TargetAudience || len(dec.Scopes) == 0 {
-		return TokenExchangeDecision{}, ErrDenied
-	}
-	clear(seen)
-	outScopes := make([]string, 0, len(dec.Scopes))
-	for _, sc := range dec.Scopes {
-		if !validScope(sc) || seen[sc] {
-			return TokenExchangeDecision{}, ErrDenied
-		}
-		if !slices.Contains(req.SourceScopes, sc) {
-			return TokenExchangeDecision{}, ErrDenied
-		}
-		if len(req.RequestedScopes) > 0 && !slices.Contains(req.RequestedScopes, sc) {
-			return TokenExchangeDecision{}, ErrDenied
-		}
-		seen[sc] = true
-		outScopes = append(outScopes, sc)
-	}
-	ttl := dec.TTL
-	if ttl <= 0 {
-		ttl = h.Extensions.Exchange.TokenTTL()
-	}
-	if err := ctx.Err(); err != nil {
-		return TokenExchangeDecision{}, err
-	}
-	return TokenExchangeDecision{
-		Audience: dec.Audience,
-		Scopes:   outScopes,
-		TTL:      ttl,
-	}, nil
 }
 
 const maxExchangeDepth = 32
@@ -225,7 +150,7 @@ func (l Ledger) PublishExchange(ctx context.Context, in ExchangeIssue) (Exchange
 		if err != nil || source.ID == "" || source.SessionRef != in.SessionRef || source.Subject != in.Subject {
 			return err
 		}
-		if !scopeSubset(in.Scopes, source.Scopes) {
+		if !ScopeSubset(in.Scopes, source.Scopes) {
 			return ErrDenied
 		}
 		parent := ParentRef{GrantID: source.ID, FamilyID: source.FamilyID, TokenHash: Digest(in.SubjectTokenHash), Depth: source.Parent.Depth + 1}

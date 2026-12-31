@@ -2,7 +2,7 @@
 
 本文说明当前实现的输入、状态变化和失败语义。[README](../README.md)提供安装与示例，[轻量接入决策](../tasks/spec-authxly-kiss.md)记录取舍，[发布记录](RELEASE_CANDIDATE.md)维护版本、引擎差异和测试证据。公开签名以 [Go 源码](../provider.go) 和[根模块 API 快照](../PUBLIC-API.txt)为准。
 
-> **v0.8.0**　从 v0.7.0 和更早版本升级需要迁移持久化布局，请先看[存储升级与回退](../tasks/spec-authxly-api-migration.md#v080-存储升级与回退)。
+> **v0.9.0 开发版**　升级前请阅读[接口迁移与回退](../tasks/spec-authxly-api-migration.md#v090-升级与回退)。v0.7.0 及更早版本还需完成存储交接。
 
 ## 1. 角色与扩展
 
@@ -13,7 +13,7 @@
 | 挂载协议入口 | `http.Handler`、`Wrap` | 保留引擎完整路由。中间件按从外到内的顺序传入 |
 | 包装特定端点 | [EndpointMiddleware](../endpoint.go) | 构造时按端点名调用一次，第一个中间件位于最外层。返回空处理器、重复路径或非法路径导致构造失败 |
 | 管理授权和会话 | [NewAdmin](../admin.go) | 传入固定 issuer 和已隔离的 Store。客户端、主体、授权、刷新族和会话使用各自的 ID 类型 |
-| 执行后台任务 | [Admin.Worker](../worker.go) | 调用 RunOnce 或 Run。未提供回调的队列保留原任务 |
+| 执行后台任务 | [Admin.Worker](../internal/ledger/worker.go) | 调用 RunOnce 或 Run。未提供回调的队列保留原任务 |
 | 替换存储 | [Store、Reader 和 Tx](../store.go) | 见 §6，使用领域事务或 KV 适配器 |
 
 `fosite.New`、`fosite.NewService` 和 `zitadel.New` 在最后接收可变数量的端点中间件，返回 `(http.Handler, error)`。端点名与 URL 独立，支持 ZITADEL 自定义路径。登录与同意页共用 `EndpointInteraction`，由请求方法区分展示和提交。见[端点对照测试](../internal/providercheck/assembly_test.go)。
@@ -41,21 +41,21 @@
 
 **发现文档**　使用 `*zitadel.Storage` 时，仅声明 `authorization_code`、`code` 和 `client_secret_basic`，保留已配置的 S256 与自定义路径。过滤 `offline_access`，保留其他已配置的 scope。移除设备授权地址、请求对象、客户端签名算法和后通道退出声明。内省与撤销仍由 `ResourceAuth` 控制，浏览器退出由 `EndSession` 控制。使用其他原生存储时不改写 OP 的发现文档。
 
-此模式要求 `openid`、`nonce`，拒绝 `offline_access`。确认标记和批准授权码分两步写入，标记本身不能换码。原生 OP 的后续签名和 HTTP 输出不在 Ledger 事务内。若直接传入其他原生存储，不能假设 Authxly 会接管内省、撤销、退出及其发现字段。
+此模式要求 `openid`、`nonce`，拒绝 `offline_access`。确认标记和批准授权码分两步写入，标记本身不能换码。原生 OP 的后续签名和 HTTP 输出不在账本事务内。若直接传入其他原生存储，不能假设 Authxly 会接管内省、撤销、退出及其发现字段。
 
 ## 3. 客户端、会话与策略
 
 ### 3.1 每个实例选择一个客户端目录
 
-[`ClientRegistry`](../registry.go) 包含 `Client(ctx, ClientID) (Client, error)` 和 `VerifySecret(ctx, ClientID, string) error`。查询只返回登记信息的独立副本，不含密钥。客户端不存在时返回 `ErrNotFound`，凭据不匹配返回 `ErrDenied`，依赖故障保留错误。未找到、停用或查询故障都不会触发目录回退。返回的 ID 与查询不符，或启用的登记缺少版本、字段无效时，按目录故障处理。明确未登记请返回 `ErrNotFound`。
+[`ClientRegistry`](../internal/ledger/registry.go) 包含 `Client(ctx, ClientID) (Client, error)` 和 `VerifySecret(ctx, ClientID, string) error`。查询只返回登记信息的独立副本，不含密钥。客户端不存在时返回 `ErrNotFound`，凭据不匹配返回 `ErrDenied`，依赖故障保留错误。未找到、停用或查询故障都不会触发目录回退。返回的 ID 与查询不符，或启用的登记缺少版本、字段无效时，按目录故障处理。明确未登记请返回 `ErrNotFound`。
 
 | 来源 | 接入方式 |
 |---|---|
 | 静态 | `NewStaticClients` 接收 `StaticClient{Client, Secret}`。Fosite 的 `Config.Clients` 是同一构造过程的简写。机密客户端密钥至少 32 字节，公共客户端不得提供密钥。见[机器授权示例](../examples/service_test.go) |
-| 账本 | 将 `admin.Clients()` 作为 `Dependencies.ClientRegistry`，用 `SaveClient` 管理登记，用 `SaveClientSecrets` 替换哈希凭据。新建时版本为空，更新时提交读到的版本，冲突返回 `ErrConflict`。每次成功保存都产生新版本 |
-| 宿主 | 实现两方法接口，替换旧的 `LookupClient` 与 `AuthenticateClient` 回调。元数据、登录、令牌、退出与通知共用此实例。直接调用账本时，以 `Ledger.Registry` 指向相同目录，漏传外部目录时其授予的凭据不可用 |
+| 账本 | 省略注册表和静态列表时使用协议 Store 内的本地目录，用 `SaveClient` 管理登记，用 `SaveClientSecrets` 替换哈希凭据。新建时版本为空，更新时提交读到的版本，冲突返回 `ErrConflict`。每次成功保存都产生新版本 |
+| 宿主 | 实现两方法接口，替换旧的 `LookupClient` 与 `AuthenticateClient` 回调。元数据、登录、令牌、退出与通知共用此实例。已选中的目录故障时不回退到本地目录 |
 
-`ClientView` 是 `Client` 的类型别名。登记须显式设置 `Enabled`、`GrantTypes`、`Scopes`、`Audiences`。静态和宿主目录必须提供非空且不复用的 `Revision`，授权相关配置变化时更换。公共客户端设置 `Public`，其余客户端使用 Basic。授权码必须有已登记回调地址，公共客户端的 IP 回环与私有 URI 匹配规则见 [MatchRedirectURI](../client.go)。
+登记须显式设置 `Enabled`、`GrantTypes`、`Scopes`、`Audiences`。静态和宿主目录必须提供非空且不复用的 `Revision`，授权相关配置变化时更换。公共客户端设置 `Public`，其余客户端使用 Basic。授权码必须有已登记回调地址，公共客户端的 IP 回环与私有 URI 匹配规则见 [MatchRedirectURI](../internal/ledger/client.go)。
 
 **存储包装与同库判定**　v0.6.1 比较目录和协议 Store 时，仅剥离内置 `Observer.Store`，支持单侧包装和嵌套包装。`kv.Namespace` 和 `kv.Protect` 保留隔离边界。自定义包装必须向 provider 和 Admin 传入同一实例。
 
@@ -113,7 +113,20 @@
 
 [Fosite 授权端点](../contrib/fosite/interaction.go)限制原始查询串为 8 KiB。常规请求要求 `response_type=code`、客户端 ID、回调、范围、`state` 和 PKCE S256。OIDC 必须有 `nonce`。纯 OAuth 不接受 `nonce`、`profile` 或 `email`。重复参数或未登记的回调在本地拒绝。ZITADEL 入口见 §2.2。
 
-两端共用 [Interactions](../interaction.go)。装配时调用一次 `Dependencies.Browser.UI`，宿主返回一个站内绝对路径及其 HTTP 处理器。路径须规范且不能覆盖协议端点。需要交互时浏览器转到该路径，只携带不透明 `id`。示例见 [InteractionUI](../examples/hostui.go)。
+**独立交互**　可信宿主用 `NewInteractions(issuer, audience, deps)` 获取四个操作。使用与提供方一致的目录、会话状态、策略及同意配置。静态客户端可将 `NewStaticClients` 的结果放入共享的 `deps.ClientRegistry`。宿主通过 `Browser.UI` 挂载页面入口，在自己的后端处理交互。宿主须保护自己的表单和会话，不要将可信服务直接暴露给前端。
+
+| 操作 | 输入与结果 |
+|---|---|
+| `Get(ctx, id)` | 返回纯协议 `Prompt`，包含步骤、客户端、主体、可选范围和认证约束 |
+| `Login(ctx, id, who)` | 核对身份、认证时间和会话。强制认证须提供本次交互的 `ReauthenticatedFor`，认证时间不得早于请求所在秒 |
+| `Approve(ctx, id, who, decision)` | 接受有效非空子集，复核身份、会话和授权策略 |
+| `Deny(ctx, id, who)` | 拒绝当前同意请求，恢复后返回协议拒绝结果 |
+
+后三项在同一事务中更换交互标识并保留到期时间。将 `Completion.ResumeURL` 仅交还做出决定的浏览器。`GET /interaction/resume`（`EndpointResume`）在 issuer 路径下校验原始 cookie、一次性 verifier、当前身份和会话。登录恢复时必须保留相同的 `AuthTime`。缺少凭据或重复恢复均失败。恢复句柄只保存摘要，下一步落库时原子消费。ZITADEL 原生回调使用独立 verifier，读取请求时只核验，写入授权码时消费。禁止记录恢复地址及查询串。
+
+`errors.Is(err, ax.ErrDenied)` 仍可判断拒绝。用 `errors.As` 读取可选的 `*ax.Denial` 原因，仅供内部诊断。优先判断 `ErrCommitUnknown`，或使用 `ax.IsDenied` 排除未知提交。
+
+**表单适配**　两端共用 [FormInteractions](../interaction.go)。装配时调用一次 `Dependencies.Browser.UI`，宿主返回一个站内绝对路径及其 HTTP 处理器。路径须规范且不能覆盖协议端点。需要交互时浏览器转到该路径，只携带不透明 `id`。示例见 [InteractionUI](../examples/hostui.go)。
 
 | 方法 | 宿主调用与状态变化 |
 |---|---|
@@ -122,13 +135,13 @@
 | `Approve` | 同源 POST，`GrantDecision.Scopes` 必须是展示范围的非空无重复子集。OIDC 保留 `openid`。离线访问必须同时选择 `offline_access`、单独确认 `Offline`、启用刷新并得到客户端许可。可以放弃离线范围继续在线授权 |
 | `Deny` | 同源 POST 拒绝待确认授权，向已验证回调返回 `access_denied` 和原 `state`。确认与拒绝互斥 |
 
-**标准表单**　用 `ax.FormUI("/interaction", render)` 装配。渲染函数接收 `http.ResponseWriter`、`*http.Request` 和 `ax.Prompt`。将提示中的 `id`、`csrf` 放入隐藏字段，同源 POST 提交唯一的 `decision`，取值为 `resume`、`approve` 或 `deny`。批准时每个选中范围提交一个 `scope`。离线访问只能通过 `offline=yes` 单独选择，库自动补入 `offline_access`。勾选 `remember=yes` 表示记忆同意，未勾选时省略该字段。处理器负责绑定、分派、错误映射和跳转。
+**标准表单**　用 `ax.FormUI("/interaction", render)` 装配。渲染函数接收 `http.ResponseWriter`、`*http.Request` 和 `ax.FormPrompt`。将提示中的 `id`、`csrf` 放入隐藏字段，同源 POST 提交唯一的 `decision`，取值为 `resume`、`approve` 或 `deny`。批准时每个选中范围提交一个 `scope`。离线访问只能通过 `offline=yes` 单独选择，库自动补入 `offline_access`。勾选 `remember=yes` 表示记忆同意，未勾选时省略该字段。处理器负责绑定、分派、错误映射和跳转。
 
 **自定义交互**　宿主在读取请求表单前调用 `b, err := ax.Bind(r)`。绑定对象携带原始请求上下文和已解析的交互 ID，无需从表单再次取值。调用 `ui.Get(b)`、`ui.Resume(b)`、`ui.Approve(b, decision)` 或 `ui.Deny(b)`。POST 只接受不带查询串的 URL 编码表单，上限 16 KiB，必须有唯一的 `id` 和 `csrf`。库核对方法、Origin、浏览器绑定 Cookie、交互 ID、有效期、主体、会话与登记版本。Cookie `__Host-ax_bind` 使用 Secure、HttpOnly 和 SameSite=Lax。页面自行定义选择控件，不能从表单读取身份、回调或受众。成功后调用 `Redirect.ServeHTTP(w,r)`。Fosite 直达 RP，ZITADEL 先经原生回调。零值绑定和跳转均无效。明确拒绝可用 `IsDenied` 判断，依赖故障或提交结果未知返回 503，不泄露底层错误。
 
 **记忆同意**　两端仅在启用 `Consents` 且用户明确选择 `Remember` 时，签发成功后将实际批准范围合入未过期的历史记录。读取失败不覆盖原记录。静默授权须匹配主体、客户端、登记版本、受众和当前允许的全部范围。原生公共客户端和请求离线访问时要求交互。`prompt=consent` 强制确认，`prompt=none` 不展示页面，缺少登录或同意分别返回 `login_required` 或 `consent_required`。
 
-**授权上限**　`Ledger.ApproveScopes` 在消费待确认记录的事务内复核范围并保存实际选择。RP 核对原 `state`，凭原回调和 `code_verifier` 换码。响应、授权通知、内省、声明和刷新族上限均以实际批准范围为准。同意前登记版本发生变化需要重新申请。有效期内重用已兑换的授权码会触发撤权。
+**授权上限**　协议核心在消费待确认记录的事务内复核范围并保存实际选择。RP 核对原 `state`，凭原回调和 `code_verifier` 换码。响应、授权通知、内省、声明和刷新族上限均以实际批准范围为准。同意前登记版本发生变化需要重新申请。有效期内重用已兑换的授权码会触发撤权。
 
 ### 4.3 上游登录与资源访问
 
@@ -148,18 +161,18 @@
 
 | 依赖 | 运行约束 |
 |---|---|
-| [`Refresh`](../refresh.go) | 授权码兑换时，客户端获准刷新才创建刷新族。刷新请求的 `scope` 只能取原授权的非空子集，省略时沿用原范围。收窄仅影响本次访问令牌，不改变刷新族和已签发令牌的范围。轮换不延长族的原始期限。若同一客户端重用已轮换但尚未到期的凭据，账本撤销整族并记录一次重用事件。过期凭据即使尚未清理，也不能影响后继凭据。只有离线授权且显式配置 `OfflineSurvivesLogout` 才允许跨中央退出存续，仍需复核策略和版本 |
-| [`Device`](../contrib/fosite/device.go) | 用 `fosite.NewDevices(cfg, deps)` 构造独立服务。调用 `Lookup` 展示客户端、受众和范围，提交时调用 `Approve(ctx, fosite.DeviceApproval{...})` 或 `Deny(ctx, userCode)`。发起后若所选目录的客户端版本变化，必须重新申请。过快轮询返回 `slow_down` |
+| [`Refresh`](../internal/ledger/refresh.go) | 授权码兑换时，客户端获准刷新才创建刷新族。刷新请求的 `scope` 只能取原授权的非空子集，省略时沿用原范围。收窄仅影响本次访问令牌，不改变刷新族和已签发令牌的范围。轮换不延长族的原始期限。若同一客户端重用已轮换但尚未到期的凭据，账本撤销整族并记录一次重用事件。过期凭据即使尚未清理，也不能影响后继凭据。只有离线授权且显式配置 `OfflineSurvivesLogout` 才允许跨中央退出存续，仍需复核策略和版本 |
+| [`Device`](../contrib/fosite/device.go) | 用 `fosite.NewDevices(cfg, deps)` 装配。`Lookup(ctx, code)` 返回请求和 RequestID。批准时传 `fosite.DeviceDecision{UserCode: code, RequestID: offer.RequestID, Identity: who, Scopes: selected}`，拒绝时调用 `Deny(ctx, code, offer.RequestID)`。两者均返回 error。展示与提交都先运行可选的 `DeviceConfig.AllowLookup(ctx)`。签发及内省仅保留批准范围 |
 | [`Exchange`](../contrib/fosite/exchange.go) | 仅机密客户端。以访问令牌作为输入，由 `Exchange.Allow` 审批。使用 actor 还需 `AllowDelegation` |
 | [`PAR`](../contrib/fosite/par.go) | `request_uri` 绑定推送客户端并一次性消费。`RequirePAR` 要求授权入口使用已推送请求 |
 | [`JAR`](../jar.go) | 必须提供 `ClientKeys`。校验签名、客户端、受众和有效期，不允许嵌套请求。与强制 PAR 组合时在推送端点提交签名请求 |
-| [`DPoP`](../dpop.go) | `RequireDPoP` 要求提交证明。入口只检查头部数量及必填条件。机密客户端认证成功后才消费证明。公共客户端须先通过授权码与 PKCE 校验，或通过刷新凭据、设备码的归属检查。访问和刷新令牌未绑定证明密钥，资源端不验此证明，发现文档省略 `dpop_signing_alg_values_supported` |
+| [`DPoP`](../internal/ledger/dpop.go) | `RequireDPoP` 要求提交证明。入口只检查头部数量及必填条件。机密客户端认证成功后才消费证明。公共客户端须先通过授权码与 PKCE 校验，或通过刷新凭据、设备码的归属检查。访问和刷新令牌未绑定证明密钥，资源端不验此证明，发现文档省略 `dpop_signing_alg_values_supported` |
 
-设备轮询使用 [`PollDeviceChecked`](../device.go)。批准记录必须与设备请求的客户端、主体、受众和范围一致。会话与策略在写事务外检查，提交时重新核对批准记录、有效期、版本和会话阻断状态。记录无法解析或检查未通过时不签发令牌。宿主无需构造 Fosite 的内部 JSON。
+设备轮询使用 [`PollDeviceChecked`](../internal/ledger/device.go)。批准记录必须与设备请求的客户端、主体、受众和范围一致。会话与策略在写事务外检查，提交时重新核对批准记录、有效期、版本和会话阻断状态。记录无法解析或检查未通过时不签发令牌。宿主无需构造 Fosite 的内部 JSON。
 
 令牌交换只支持一个目标。省略 `audience` 和 `resource` 时使用提供方默认受众。显式值不能为空，两者同时提供时须一致。策略返回的受众必须等于目标，请求客户端须在所选目录登记该受众。授予范围须同时属于源访问令牌的实际范围和请求客户端的登记范围。指定 `scope` 时不得为空或重复，结果还须是本次请求范围的子集。
 
-**换发链**　[ExchangeConfig](../exchange.go) 的 MaxChainDepth 默认为 3，允许配置 1 至 32。ChainDepth 表示拟签发的层数，首次为 1。超过上限时端点返回 invalid_grant。策略可以读取 SourceExpiresAt 和 ChainDepth。发布事务复核来源、可选 actor 及各自的父链。外部目录在事务外查询，跨库无法保证同一提交点。
+**换发链**　[ExchangeConfig](../internal/ledger/exchange.go) 的 MaxChainDepth 默认为 3，允许配置 1 至 32。ChainDepth 表示拟签发的层数，首次为 1。超过上限时端点返回 invalid_grant。策略可以读取 SourceExpiresAt 和 ChainDepth。发布事务复核来源、可选 actor 及各自的父链。外部目录在事务外查询，跨库无法保证同一提交点。
 
 实际到期时间取签发时刻加策略 TTL 与来源到期时间的较早者。expires_in 使用已提交的有效时长，向下取整到秒。每个子授权仅保存直接来源的令牌摘要、授权、刷新族、深度和本次委托身份。读取时在同一快照逐层复核。撤销来源令牌、授权、刷新族或客户端会使依赖它的后代不可用，刷新重用触发的整族撤销同样生效。父链缺失或不一致时不交付后代权限。无需批量改写所有子记录。
 
@@ -169,7 +182,7 @@
 
 [内省与撤销](../internal/tokenhttp/service.go)接收表单正文中的 `token`，可附 `token_type_hint`。内省由 `ResourceAuth` 认证资源服务并返回其受众。两个引擎的内省均使用请求上下文复核客户端登记和策略。目录查询故障时，内省与撤销均返回 503。未知、无效或受众不符时只返回 `{"active":false}`。撤销验证令牌所属客户端。未知、已撤销或不属于调用方的令牌按幂等成功处理。撤销访问令牌只删除该令牌，撤销有效刷新凭据会使所属族失效。
 
-内省、UserInfo 和令牌交换读取该枚访问令牌的实际范围。[`RotateRefresh`](../refresh.go) 接收 `Rotation`，由核心校验刷新族所有者和范围子集。`Scopes=nil` 沿用原授权，显式空列表、重复或越界范围均拒绝且不消费原凭据。刷新时移除 `openid` 后不能使用 UserInfo，移除 `profile` 后不返回姓名。浏览器授权继续核对回调地址。设备和交换令牌由明确的授权类型标识，内省按实际目标受众隔离，撤销按客户端归属判断。
+内省、UserInfo 和令牌交换读取该枚访问令牌的实际范围。[`RotateRefresh`](../internal/ledger/refresh.go) 接收 `Rotation`，由核心校验刷新族所有者和范围子集。`Scopes=nil` 沿用原授权，显式空列表、重复或越界范围均拒绝且不消费原凭据。刷新时移除 `openid` 后不能使用 UserInfo，移除 `profile` 后不返回姓名。浏览器授权继续核对回调地址。设备和交换令牌由明确的授权类型标识，内省按实际目标受众隔离，撤销按客户端归属判断。
 
 ### 5.4 默认时间窗口
 
@@ -177,14 +190,14 @@
 |---|---|
 | 登录、待同意、退出确认 | 10 分钟。登录转同意不重置计时 |
 | 授权码 | 批准后 1 分钟 |
-| Ledger 授权码兑换与刷新后的访问令牌 | 最长 599 秒，不超过授权到期时间。客户端以实际响应和在线验证为准 |
+| 账本授权码兑换与刷新后的访问令牌 | 最长 599 秒，不超过授权到期时间。客户端以实际响应和在线验证为准 |
 | 换发令牌 | 策略未指定时默认 599 秒，始终受来源到期时间约束 |
 | 机器访问令牌 | 600 秒 |
 | 在线、离线刷新族 | 分别默认 24 小时、30 天 |
 | 记住的同意、上游 RP 状态 | 分别默认 30 天、10 分钟 |
 | PAR、设备授权 | PAR 默认 60 秒，最长 10 分钟。设备授权默认 10 分钟，初始轮询间隔 5 秒 |
 
-Ledger 在到达有效期时即排除过期记录，物理清理由宿主另行调度。协议验证器允许的时钟偏差按各自配置处理。
+账本在到达有效期时即排除过期记录，物理清理由宿主另行调度。协议验证器允许的时钟偏差按各自配置处理。
 
 ## 6. 事务与存储
 
@@ -231,11 +244,11 @@ SQL 执行回调时不持有数据库写锁。同一 Store 内，单键且无队
 
 宿主按 issuer、租户、角色和引擎为 KV 后端分配稳定的 `kv.Namespace`，分区不能替代数据库权限控制。多实例须共享权威状态。可用 `kv.Protect` 加密记录值，密钥必须恰好 32 字节。若要把分区前缀也绑定到密文，先包装物理存储，再在外层应用命名空间。更改密钥、前缀或包装顺序前需迁移已有记录。
 
-**记录回收**　每条记录只有一个可替换的回收期限。SQL 使用期限列与索引，Redis 使用按纳秒排序的有序集合。过期提示只决定何时可以回收，Ledger 仍按领域记录判断有效性。时间须能表示为有符号 Unix 纳秒，最小值保留为空时间。越界时返回 ErrInvalid。session 参与方随批准、兑换和设备轮询延长至最晚相关期限，退出入队时一并删除。已消费刷新令牌保留到族到期，单枚访问令牌撤销状态至少保留到它到期。任何派生令牌都不会晚于对应来源到期。旧的重复退出事件标记停止写入，退出待办、会话屏障和精确归档仍独立保存。
+**记录回收**　每条记录只有一个可替换的回收期限。SQL 使用期限列与索引，Redis 使用按纳秒排序的有序集合。过期提示只决定何时可以回收，账本仍按领域记录判断有效性。时间须能表示为有符号 Unix 纳秒，最小值保留为空时间。越界时返回 ErrInvalid。session 参与方随批准、兑换和设备轮询延长至最晚相关期限，退出入队时一并删除。已消费刷新令牌保留到族到期，单枚访问令牌撤销状态至少保留到它到期。任何派生令牌都不会晚于对应来源到期。旧的重复退出事件标记停止写入，退出待办、会话屏障和精确归档仍独立保存。
 
 上游 RP 客户端在创建状态的同一事务登记过期时间。宿主须为其分配独立分区并按周期调用 `client.Cleanup(ctx, limit)`。该方法使用客户端的时钟和分区级 DeleteExpired。未提供 HTTPClient 时，默认超时为 10 秒。
 
-**事务队列**　[QueueReader 和 QueueTx](../queue.go) 由领域 Reader 和 Tx 嵌入。应用队列应避开内置的 events、sessions、notifications、dead。队列名和调度元数据可见，kv.Protect 只加密任务内容及记录值。
+**事务队列**　[QueueReader 和 QueueTx](../internal/ledger/queue.go) 由领域 Reader 和 Tx 嵌入。应用队列应避开内置的 events、sessions、notifications、dead。队列名和调度元数据可见，kv.Protect 只加密任务内容及记录值。
 
 | 操作 | 语义 |
 |---|---|
@@ -248,9 +261,9 @@ SQL 执行回调时不持有数据库写锁。同一 Store 内，单键且无队
 
 ### 6.1 授权事实与协议数据
 
-[Grant 和 AccessToken](../grant.go) 使用不同的 `GrantID`、`ClientID`、`SubjectID`、`SessionRef` 和 `FamilyID`。账本保存授权类型、issuer、受众、范围、已验证的回调、客户端和主体版本。刷新族保留批准上限，访问令牌保存本次实际范围、受众、到期时间和归属。机器令牌使用独立的 `ServiceIdentity`，不填充用户信息。
+[Grant 和 AccessToken](../internal/ledger/grant.go) 使用不同的 `GrantID`、`ClientID`、`SubjectID`、`SessionRef` 和 `FamilyID`。账本保存授权类型、issuer、受众、范围、已验证的回调、客户端和主体版本。刷新族保留批准上限，访问令牌保存本次实际范围、受众、到期时间和归属。机器令牌使用独立的 `ServiceIdentity`，不填充用户信息。
 
-[Interaction](../records.go) 在 Login、Consent 和 Logout 中只持有一种状态。确认随 Consent 消费或清理。批准时创建待兑换授权和授权码，RedeemBy 限定兑换窗口。首次兑换在同一事务中消费授权码、激活 Grant、写入凭据和事件。设备与交换直接创建已激活授权。ExpiresAt 在激活时固定，轮换不会延长。每个刷新族最多有一枚未消费的刷新凭据，已消费记录保留至授权到期。令牌验证依据 ExpiresAt，物理清理依据 RetainUntil。
+[Interaction](../internal/ledger/records.go) 在 Login、Consent 和 Logout 中只持有一种状态。确认随 Consent 消费或清理。批准时创建待兑换授权和授权码，RedeemBy 限定兑换窗口。首次兑换在同一事务中消费授权码、激活 Grant、写入凭据和事件。设备与交换直接创建已激活授权。ExpiresAt 在激活时固定，轮换不会延长。每个刷新族最多有一枚未消费的刷新凭据，已消费记录保留至授权到期。令牌验证依据 ExpiresAt，物理清理依据 RetainUntil。
 
 | 操作 | 领域调用约定 |
 |---|---|
@@ -313,7 +326,7 @@ Fosite 的令牌、设备授权和 PAR 入口只读取不超过 16 KiB 的 `appl
 
 授权码兑换时，目录的 `VerifySecret`、会话检查、策略或签名密钥读取发生服务故障均返回 503，不交付令牌。ZITADEL 适配器在 `Publish` 前读取签名密钥，仅在本次请求复用。上述提交前故障恢复后，仍有效的原授权码可继续兑换。两个引擎在换码提交结果未知时返回 503，不交付令牌。ZITADEL 在换码提交后清理确认记录，清理结果未知时返回 503，其他清理故障返回 500。两种清理故障下授权码都已消费。原生签名和网络交付也可能在提交后失败，不能仅凭 HTTP 状态判断授权码是否已消费。
 
-**存储错误**　无效参数（如空事务回调）返回 `ErrInvalid`。发生 `ErrConflict` 时重新读取状态，禁止自动覆盖旧客户端版本。后端无法判定提交结果时保留底层错误并附加 `ErrCommitUnknown`。即使底层错误同时匹配 `ErrDenied`，也要优先用 `errors.Is` 判断 `ErrCommitUnknown`。可用 `IsDenied(err)` 判断明确拒绝。提交结果未知时它返回 false，两个引擎的换码、UserInfo、内省和撤销端点均将这类目录故障映射为 503。Fosite 在设备授权、令牌交换和 DPoP 证明写入等路径返回 503，不交付凭据、不自动重放签发。`Ledger.Committed` 可按记录种类和内部引用核对当前记录是否存在。查不到可能源于过期、撤销或清理，不能据此证明先前事务未提交。
+**存储错误**　无效参数（如空事务回调）返回 `ErrInvalid`。发生 `ErrConflict` 时重新读取状态，禁止自动覆盖旧客户端版本。后端无法判定提交结果时保留底层错误并附加 `ErrCommitUnknown`。即使底层错误同时匹配 `ErrDenied`，也要优先用 `errors.Is` 判断 `ErrCommitUnknown`。可用 `IsDenied(err)` 判断明确拒绝。提交结果未知时它返回 false，两个引擎的换码、UserInfo、内省和撤销端点均将这类目录故障映射为 503。Fosite 在设备授权、令牌交换和 DPoP 证明写入等路径返回 503，不交付凭据、不自动重放签发。可通过 Store.View 核对已有记录和宿主回执。查不到可能源于过期、撤销或清理，不能据此证明先前事务未提交。
 
 Fosite 在发布授权码兑换结果前构建响应，事务成功后才写给客户端。事务不包含网络交付、宿主策略变更或外部副作用。只有能确定未提交时，才可按协议条件重新尝试。
 
@@ -336,7 +349,7 @@ Fosite 在发布授权码兑换结果前构建响应，事务成功后才写给�
 
 [RP 发起的退出](../internal/ssohttp/ssohttp.go)先查询宿主会话。未登录时，GET 返回 200，提交确认返回 403。若 `Login.Current` 报告服务故障，GET 和 POST 都返回 503，不重定向、不调用 `EndSession`，也不消费已有确认。服务恢复后仍可提交有效的原确认。
 
-已登录时展示确认页。提交确认或取消时核对 Origin、浏览器、会话、交互 ID 和 CSRF。展示和提交时均核对目录中的 HTTPS 退出回调。移除地址、停用或目录故障时仅完成本地退出，不向外重定向。取消只消费确认记录。确认先在事务内阻断会话，再调用宿主 `EndSession`。若 `EndSession` 失败，返回 503，阻断状态和待办保留。此时确认已消费，宿主用 `RetryLogout` 或 `RetryLogouts` 重试，不能重复提交表单。结束会话操作必须幂等，且只作用于原 `SessionRef`。
+已登录时展示确认页。提交确认或取消时核对 Origin、浏览器、会话、交互 ID 和 CSRF。展示和提交时均核对目录中的 HTTPS 退出回调。移除地址、停用或目录故障时仅完成本地退出，不向外重定向。取消只消费确认记录。确认先在事务内阻断会话，再调用宿主 `EndSession`。若 `EndSession` 失败，返回 503，阻断状态和待办保留。此时确认已消费，宿主用 `Admin.RetryLogout` 或 `Worker.RunOnce` 重试，不能重复提交表单。结束会话操作必须幂等，且只作用于原 `SessionRef`。
 
 Fosite 的[后通道退出](../contrib/fosite/logout.go)由宿主通过 `fosite.NewLogoutNotifier(cfg, deps, httpClient)` 构造回调，传给 `WorkerConfig.NotifyLogout`。启用 `Config.BackChannelLogout` 时必须配置 `EndSession`。发现文档按该能力开关公布支持。投递时查询同一目录的最新地址，停用、未登记或无目标时记入 `Skipped`，查询故障或登记无效时记入 `Failed` 并保留任务。重试时重新查询最新地址。RP 负责验签、校验声明、去重和清除本地会话。`ValidateLogoutTokenClaims` 只检查声明。中央退出不能保证立即清除所有 RP 的本地 Cookie。
 
@@ -358,10 +371,10 @@ Fosite 的[后通道退出](../contrib/fosite/logout.go)由宿主通过 `fosite.
 
 | 调用 | 处理规则 |
 |---|---|
-| [`DeliverEvents`](../recovery.go) | 使用实例 issuer 补充旧记录的空值。已记录的非空 issuer 与实例冲突时停止投递，返回 ErrConflict。事件至少一次投递，回调返回错误时释放租约，失败项保留在队首 |
-| `RetryLogouts` | 批量重试结束宿主会话。失败项移到队尾，本轮返回错误。它与事件队列使用 30 秒租约，回调上下文超时为 25 秒 |
-| [`DeliverLogoutJobs`](../backchannel.go) | 独立投递 RP 后通道通知。失败保留 `EventID` 并重新排队。检查报告中的失败数，允许重复投递 |
-| `Cleanup` | 调用 Store.DeleteExpired，所有记录共用一个上限。记录到期即失效，物理删除可能滞后 |
+| [`Admin.DeliverOrdered`](../admin.go) | 使用实例 issuer 补充旧记录的空值。已记录的非空 issuer 与实例冲突时停止投递，返回 ErrConflict。事件至少一次投递，回调返回错误时释放租约，失败项保留在队首 |
+| `Worker.RunOnce` | 批量重试结束宿主会话。失败项移到队尾，本轮返回错误。它与事件队列使用 30 秒租约，回调上下文超时为 25 秒 |
+| [`Admin.DeliverLogoutJobs`](../admin.go) | 独立投递 RP 后通道通知。失败保留 `EventID` 并重新排队。检查报告中的失败数，允许重复投递 |
+| `Store.DeleteExpired` | 调用 Store.DeleteExpired，所有记录共用一个上限。记录到期即失效，物理删除可能滞后 |
 
 若消费者写入业务数据后、确认投递前退出，持久化队列会在租约到期后按原 `Event.ID` 重投，再处理后续事件。用 `UpdateOnce` 将去重记录和业务写入放进同一存储事务。回调可能重新执行，只有一次写入会提交。提交结果未知时只通过权威存储中的成功回执确认。外部服务调用仍需独立保证幂等。
 
@@ -382,7 +395,7 @@ Worker 按每轮开始时的队列长度与 BatchSize 的较小值限制领取�
 
 会话结束和后通道通知失败时延迟到队尾，继续本批其他任务，始终保留重试机会。只有事件达到尝试上限后才原子移入死信队列。RunOnce 同时返回 WorkReport 和错误，Events、Retried、Dead 分别统计本轮已确认的成功、重排与死信数量。Admin.Outbox 查看待投递和死信数量，Admin.DeadLetter 查看首条死信及失败时间。修复消费端后，用 Admin.Requeue 提交预期事件 ID，重置该记录的重试预算。不再需要投递的死信可用 `Admin.Discard(ctx, id)` 永久删除。两项操作都校验 issuer 和队首 ID。队首已变化返回 ErrConflict，空队列返回 ErrNotFound。Discard 提交成功后通过 Admin 存储上的 Observer.Store 上报一次 `outbox.discard`。没有该包装时使用默认 slog。死信不写入错误文本。迁移时须单独交接原生队列及其顺序。回退旧程序前先处理或单独封存死信与延期事件，旧版本不会遵守这些重试期限。
 
-失败隔离允许后续事件先完成。必须按顺序处理时继续使用 Ledger.DeliverEvents，并为其分配独立队列。两种方式不要混用。OutboxOldest 读取当前队首时间，重排后不保证它是全部事件中最早的时间。
+失败隔离允许后续事件先完成。必须按顺序处理时继续使用 Admin.DeliverOrdered，并为其分配独立队列。两种方式不要混用。
 
 ### 10.2 观测接口
 
@@ -396,7 +409,7 @@ Observer 同步接收 Observation，支持并发调用。端点记录名称、�
 
 ### 12.1 多租户
 
-[多 issuer 示例](../examples/multi_issuer.go)按预先配置的主机名和完整路径段匹配。未知租户返回 404，选择处理器后保留原始路径。ParseIssuer 要求 HTTPS，路径由非空的 ASCII 非保留字符段组成，不带尾斜杠、查询串、用户信息、片段、点段或转义。保留 /.well-known 前缀。Origin 只匹配浏览器序列化的源，交互记录与令牌仍使用完整 issuer。表单应使用 Prompt.Action 或 LogoutConfirmation.Action 作为提交地址。
+[多 issuer 示例](../examples/multi_issuer.go)按预先配置的主机名和完整路径段匹配。未知租户返回 404，选择处理器后保留原始路径。ParseIssuer 要求 HTTPS，路径由非空的 ASCII 非保留字符段组成，不带尾斜杠、查询串、用户信息、片段、点段或转义。保留 /.well-known 前缀。Origin 只匹配浏览器序列化的源，交互记录与令牌仍使用完整 issuer。表单应使用 FormPrompt.Action 或 LogoutConfirmation.Action 作为提交地址。
 
 以 `https://id.example/t/acme` 为例，[OIDC Discovery](https://openid.net/specs/openid-connect-discovery-1_0.html#ProviderConfigurationRequest) 地址为 `/t/acme/.well-known/openid-configuration`，[RFC 8414 §3](https://www.rfc-editor.org/rfc/rfc8414.html#section-3) 元数据地址为 `/.well-known/oauth-authorization-server/t/acme`。浏览器提供方在这两个地址提供发现文档，机器入口仅提供后者。协议端点和宿主交互路径置于 `/t/acme` 下。ZITADEL 使用固定 issuer 的账本模式，其他原生 OP 仍按自身约定。宿主负责可信主机与代理配置，为每个 issuer、引擎分配独立命名空间，禁止从查询参数选择租户。
 

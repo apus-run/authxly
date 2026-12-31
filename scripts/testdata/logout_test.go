@@ -33,7 +33,7 @@ func TestLogoutFailure(t *testing.T) {
 			}),
 			Status: ax.StatusFunc(func(context.Context, string, string) (bool, error) { return true, nil }),
 			Policy: ax.PolicyFunc(func(context.Context, ax.Access) (bool, error) { return true, nil }),
-			UI:     func(ax.Interactions) (string, http.Handler) { return "/interaction", http.NotFoundHandler() },
+			UI:     func(ax.FormInteractions) (string, http.Handler) { return "/interaction", http.NotFoundHandler() },
 			Logout: func(_ http.ResponseWriter, _ *http.Request, c ax.LogoutConfirmation) { confirmation = c },
 			EndSession: func(_ context.Context, ref string) error {
 				if ref != "session" {
@@ -110,9 +110,12 @@ func TestLogoutFailure(t *testing.T) {
 	if ends != 1 {
 		t.Fatal("replayed confirmation called EndSession")
 	}
-	ledger := ax.Ledger{Store: deps.Store, Issuer: issuer}
+	admin, err := ax.NewAdmin(issuer, deps.Store)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for range 2 {
-		if err := ledger.RetryLogout(t.Context(), "session", deps.Browser.EndSession); err != nil {
+		if err := admin.RetryLogout(t.Context(), "session", deps.Browser.EndSession); err != nil {
 			t.Fatal(err)
 		}
 	}

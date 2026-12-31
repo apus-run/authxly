@@ -14,6 +14,7 @@ import (
 	"time"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/ledger"
 	"github.com/apus-run/authxly/storage/memory"
 	"github.com/apus-run/authxly/storetest"
 )
@@ -95,7 +96,7 @@ func TestDPoPProofVerificationAndReplayProtection(t *testing.T) {
 		"nonce": "srv-nonce-1",
 	})
 
-	l := ax.Ledger{
+	l := ledger.Ledger{
 		Store:  memory.New(),
 		Issuer: "https://" + "id.example.org",
 		Now:    func() time.Time { return now },
@@ -109,7 +110,7 @@ func TestDPoPProofVerificationAndReplayProtection(t *testing.T) {
 	}
 	t.Run("expired-on-retry", func(t *testing.T) {
 		at := now
-		retry := ax.Ledger{Store: storetest.RetryOnce(memory.New(), func() error { at = at.Add(time.Minute); return nil }), Now: func() time.Time { return at }}
+		retry := ledger.Ledger{Store: storetest.RetryOnce(memory.New(), func() error { at = at.Add(time.Minute); return nil }), Now: func() time.Time { return at }}
 		request := in
 		request.MaxAge = time.Minute
 		if got, err := retry.ConsumeDPoP(ctx, request); !ax.IsDenied(err) || got.JTI != "" {

@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/ledger"
 	"github.com/apus-run/authxly/storage/memory"
 )
 
@@ -43,7 +43,7 @@ func shaHex(s string) string {
 func newTestProvider(t *testing.T) http.Handler {
 	t.Helper()
 	store := memory.New()
-	ledger := ax.Ledger{Store: store, Issuer: testIssuer}
+	book := ledger.Ledger{Store: store, Issuer: testIssuer}
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
@@ -97,7 +97,7 @@ func newTestProvider(t *testing.T) http.Handler {
 			return
 		}
 		handle := "h-" + shaHex(q.Get("state"))[:12]
-		if err := ledger.Begin(r.Context(), shaHex(handle), "sess-1", "proof-1", q.Encode(), time.Now()); err != nil {
+		if err := book.Begin(r.Context(), shaHex(handle), "sess-1", "proof-1", q.Encode(), time.Now()); err != nil {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
@@ -109,14 +109,14 @@ func newTestProvider(t *testing.T) http.Handler {
 		_ = r.ParseForm()
 		handle := r.FormValue("id")
 		decision := r.FormValue("decision")
-		rawQ, _, err := ledger.Pending(r.Context(), shaHex(handle), "sess-1", "proof-1")
+		rawQ, _, err := book.Pending(r.Context(), shaHex(handle), "sess-1", "proof-1")
 		if err != nil || rawQ == "" {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
 		q, _ := url.ParseQuery(rawQ)
 		if decision == "deny" {
-			dest, err := ledger.Deny(r.Context(), shaHex(handle), "sess-1", "proof-1", q.Get("redirect_uri"), q.Get("state"))
+			dest, err := book.Deny(r.Context(), shaHex(handle), "sess-1", "proof-1", q.Get("redirect_uri"), q.Get("state"))
 			if err != nil {
 				w.WriteHeader(http.StatusForbidden)
 				return
@@ -137,7 +137,7 @@ func newTestProvider(t *testing.T) http.Handler {
 			Nonce:       q.Get("nonce"),
 			Scope:       q.Get("scope"),
 		})
-		ok, err := ledger.Approve(r.Context(), shaHex(code), "sess-1", rec, shaHex(handle))
+		ok, err := book.Approve(r.Context(), shaHex(code), "sess-1", rec, shaHex(handle))
 		if err != nil || !ok {
 			w.WriteHeader(http.StatusForbidden)
 			return
@@ -171,7 +171,7 @@ func newTestProvider(t *testing.T) http.Handler {
 			return
 		}
 		code := r.FormValue("code")
-		grant, body, err := ledger.CodeGrant(r.Context(), shaHex(code))
+		grant, body, err := book.CodeGrant(r.Context(), shaHex(code))
 		ref := string(grant.SessionRef)
 		if err != nil || body == nil {
 			w.WriteHeader(http.StatusBadRequest)
@@ -187,7 +187,7 @@ func newTestProvider(t *testing.T) http.Handler {
 			return
 		}
 		tok := "at-" + shaHex(code + r.FormValue("code_verifier"))[:24]
-		published, err := ledger.Publish(r.Context(), shaHex(code), ref, shaHex(tok))
+		published, err := book.Publish(r.Context(), shaHex(code), ref, shaHex(tok))
 		if err != nil || !published {
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = w.Write([]byte(`{"error":"invalid_grant"}`))
@@ -208,7 +208,7 @@ func newTestProvider(t *testing.T) http.Handler {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		token, err := ledger.InspectAccessToken(r.Context(), shaHex(raw))
+		token, err := book.InspectAccessToken(r.Context(), shaHex(raw))
 		if err != nil || token.ID == "" {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="authxly", error="invalid_token"`)
 			w.WriteHeader(http.StatusUnauthorized)

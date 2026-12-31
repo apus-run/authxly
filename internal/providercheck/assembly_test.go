@@ -7,12 +7,13 @@ import (
 	"strings"
 	"testing"
 
+	s "github.com/zitadel/oidc/v3/example/server/storage"
+	"github.com/zitadel/oidc/v3/pkg/op"
+
 	ax "github.com/apus-run/authxly"
 	f "github.com/apus-run/authxly/contrib/fosite"
 	z "github.com/apus-run/authxly/contrib/zitadel"
 	"github.com/apus-run/authxly/storage/memory"
-	s "github.com/zitadel/oidc/v3/example/server/storage"
-	"github.com/zitadel/oidc/v3/pkg/op"
 )
 
 func TestAssembly(t *testing.T) {
@@ -86,7 +87,7 @@ func TestNamedEndpoints(t *testing.T) {
 			routes := map[ax.Endpoint]string{
 				ax.EndpointDiscovery: "/.well-known/openid-configuration", ax.EndpointAuthorize: "/authorize",
 				ax.EndpointToken: "/token", ax.EndpointJWKS: "/jwks", ax.EndpointUserInfo: "/userinfo",
-				ax.EndpointInteraction: "/choose", ax.EndpointLogout: "/logout", ax.EndpointIntrospect: "/introspect", ax.EndpointRevoke: "/revoke",
+				ax.EndpointInteraction: "/choose", ax.EndpointResume: "/interaction/resume", ax.EndpointLogout: "/logout", ax.EndpointIntrospect: "/introspect", ax.EndpointRevoke: "/revoke",
 			}
 			if engine == "fosite" {
 				routes[ax.EndpointDevice] = "/device/authorize"

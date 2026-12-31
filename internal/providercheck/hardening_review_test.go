@@ -28,12 +28,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coreos/go-oidc/v3/oidc"
+	"golang.org/x/oauth2"
+
 	ax "github.com/apus-run/authxly"
 	f "github.com/apus-run/authxly/contrib/fosite"
 	"github.com/apus-run/authxly/storage/kv"
 	"github.com/apus-run/authxly/storage/memory"
-	"github.com/coreos/go-oidc/v3/oidc"
-	"golang.org/x/oauth2"
 )
 
 // perOriginJar isolates cookies by scheme + host:port so local test servers
@@ -142,8 +143,8 @@ func newHardeningEnv(t *testing.T, withConsents bool) *hardeningEnv {
 		},
 	}
 	if withConsents {
-		ledger := ax.Ledger{Store: deps.Store, Issuer: e.issuer}
-		deps.Browser.Consents = ledger.ConsentStore()
+		ledger := newAdmin(t, deps.Store, e.issuer)
+		deps.Browser.Consents = ledger.Consents()
 	}
 
 	op, err := f.New(f.Config{
@@ -297,7 +298,7 @@ func TestReviewApprovalTiedToDisplayedSession(t *testing.T) {
 	res, err := b.Get(u)
 	check(t, err)
 	res = follow(t, b, res)
-	var consent ax.Prompt
+	var consent ax.FormPrompt
 	check(t, json.NewDecoder(res.Body).Decode(&consent))
 	res.Body.Close()
 
@@ -331,7 +332,7 @@ func TestReviewRevocationIgnoresWrongHintAndOutagesDoNotLeakOrBurnRefresh(t *tes
 		res, err := b.Get(u)
 		check(t, err)
 		res = follow(t, b, res)
-		var consent ax.Prompt
+		var consent ax.FormPrompt
 		check(t, json.NewDecoder(res.Body).Decode(&consent))
 		res.Body.Close()
 
@@ -417,7 +418,7 @@ func TestReviewGrantIssuedPanicIsolated(t *testing.T) {
 	res, err := b.Get(u)
 	check(t, err)
 	res = follow(t, b, res)
-	var consent ax.Prompt
+	var consent ax.FormPrompt
 	check(t, json.NewDecoder(res.Body).Decode(&consent))
 	res.Body.Close()
 
@@ -450,7 +451,7 @@ func TestReviewNativePublicClientNeverSilentConsents(t *testing.T) {
 	res1, err := b.Get(u1)
 	check(t, err)
 	res1 = follow(t, b, res1)
-	var consent1 ax.Prompt
+	var consent1 ax.FormPrompt
 	check(t, json.NewDecoder(res1.Body).Decode(&consent1))
 	res1.Body.Close()
 	if consent1.ID == "" {
@@ -471,7 +472,7 @@ func TestReviewNativePublicClientNeverSilentConsents(t *testing.T) {
 	res3, err := b.Get(u2)
 	check(t, err)
 	res3 = follow(t, b, res3)
-	var consent2 ax.Prompt
+	var consent2 ax.FormPrompt
 	check(t, json.NewDecoder(res3.Body).Decode(&consent2))
 	res3.Body.Close()
 	if res3.StatusCode != http.StatusOK || consent2.ID == "" {
@@ -487,7 +488,7 @@ func TestOfflineConsentSelection(t *testing.T) {
 	res, err := b.Get(u)
 	check(t, err)
 	res = follow(t, b, res)
-	var p ax.Prompt
+	var p ax.FormPrompt
 	check(t, json.NewDecoder(res.Body).Decode(&p))
 	res.Body.Close()
 	approve := func(scopes []string, offline bool) *http.Response {

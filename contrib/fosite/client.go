@@ -61,6 +61,7 @@ func (c *Config) prepareClients(h *Dependencies) error {
 			return fmt.Errorf("fosite: invalid static registration: %w", err)
 		}
 	}
+	h.ClientRegistry = h.Registry()
 	if check.Nil(h.ClientRegistry) {
 		return fmt.Errorf("fosite: missing ClientRegistry")
 	}

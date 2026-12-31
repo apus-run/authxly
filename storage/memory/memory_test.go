@@ -9,6 +9,7 @@ import (
 	"time"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/ledger"
 	"github.com/apus-run/authxly/internal/storebench"
 	"github.com/apus-run/authxly/storage/kv"
 	"github.com/apus-run/authxly/storetest"
@@ -28,7 +29,7 @@ func TestContract(t *testing.T) {
 func TestReadSnapshotDoesNotBlockOnOpenWriteTx(t *testing.T) {
 	ctx := t.Context()
 	scoped := kv.Namespace(New(), "tenant-a")
-	l := ax.Ledger{Store: scoped}
+	l := ledger.Ledger{Store: scoped}
 
 	if err := l.Begin(ctx, "p1", "ref", "proof", "q", time.Now()); err != nil {
 		t.Fatal(err)
@@ -100,7 +101,7 @@ func TestCleanupRetryCountsOnlyCommittedRemoval(t *testing.T) {
 	ctx := t.Context()
 	s := New()
 	now := time.Now()
-	l := ax.Ledger{Store: s}
+	l := ledger.Ledger{Store: s}
 	if err := l.Begin(ctx, "expired", "sid", "proof", "q", now.Add(-time.Hour)); err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +140,7 @@ func TestRedemptionReadsEachOwnerOnce(t *testing.T) {
 	ctx := t.Context()
 	reads := map[string]int{}
 	store := kv.New(countedBackend{driver{New()}, reads})
-	l := ax.Ledger{Store: store}
+	l := ledger.Ledger{Store: store}
 	if err := l.Begin(ctx, "i", "s", "p", "q", time.Now()); err != nil {
 		t.Fatal(err)
 	}

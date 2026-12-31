@@ -1,11 +1,12 @@
 package fosite
 
 import (
-	ax "github.com/apus-run/authxly"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/apus-run/authxly/internal/ledger"
 )
 
 // Compare single-use semantics, not the durability of the two implementations.
@@ -36,7 +37,7 @@ func TestApprovalContract(t *testing.T) {
 	t.Run("postgres", func(t *testing.T) {
 		db := setup(t)
 		ref, pending := random(), random()
-		e := ax.Ledger{Store: pgStore(db)}.Begin(t.Context(), pending, ref, "fixture", "fixture", time.Now())
+		e := ledger.Ledger{Store: pgStore(db)}.Begin(t.Context(), pending, ref, "fixture", "fixture", time.Now())
 		must(e)
 		oneApproval(t, func(k string) bool { return save(db, k, ref, []byte("{}"), pending) })
 		var n int
@@ -45,4 +46,23 @@ func TestApprovalContract(t *testing.T) {
 			t.Fatal("approval event count")
 		}
 	})
+}
+
+func TestSameSecondPromptOrdering(t *testing.T) {
+	second := time.Unix(1800000000, 0)
+	requested := second.Add(500 * time.Millisecond)
+	authenticated := second.Add(100 * time.Millisecond)
+	for _, prompt := range []string{"login", "consent login"} {
+		if requestedAt(prompt, requested, second).After(second) {
+			t.Fatalf("%q rejected whole-second auth_time", prompt)
+		}
+		if !requestedAt(prompt, requested, second.Add(-time.Second)).Equal(requested) {
+			t.Fatalf("%q changed an older login", prompt)
+		}
+	}
+	for _, prompt := range []string{"none", "", "consent"} {
+		if !requestedAt(prompt, requested, authenticated).Equal(requested) {
+			t.Fatalf("%q changed request ordering", prompt)
+		}
+	}
 }

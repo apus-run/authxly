@@ -1,4 +1,4 @@
-package authxly
+package ledger
 
 import (
 	"context"
@@ -15,43 +15,6 @@ import (
 	"time"
 	"unicode"
 )
-
-// AllowMachine checks whether a client_credentials request is permitted.
-// Identity scopes (openid, profile, email) are always rejected so machine tokens
-// never impersonate a human user or OIDC session.
-func (h Dependencies) AllowMachine(ctx context.Context, id ServiceIdentity) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if h.Tokens.AllowService == nil || id.ClientID == "" || id.Audience == "" || len(id.Scopes) == 0 {
-		return ErrDenied
-	}
-	seen := make(map[string]bool, len(id.Scopes))
-	scopes := make([]string, 0, len(id.Scopes))
-	for _, sc := range id.Scopes {
-		if sc == "" || strings.ContainsAny(sc, " \t\r\n") || seen[sc] {
-			return ErrDenied
-		}
-		switch sc {
-		case "openid", "profile", "email":
-			return ErrDenied
-		}
-		seen[sc] = true
-		scopes = append(scopes, sc)
-	}
-	ok, err := h.Tokens.AllowService(ctx, ServiceIdentity{
-		ClientID: id.ClientID,
-		Audience: id.Audience,
-		Scopes:   scopes,
-	})
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return ErrDenied
-	}
-	return nil
-}
 
 type ServiceIssue struct {
 	ClientRevision string // Registration used for authentication, if supplied.
@@ -118,7 +81,7 @@ func (l Ledger) InspectServiceToken(c context.Context, hash string) (ServiceIden
 		return ServiceIdentity{}, time.Time{}, err
 	}
 	if mode == externalDirectory {
-		cl, found, e := resolveClient(c, l.Registry, string(st.ClientID))
+		cl, found, e := ResolveClient(c, l.Registry, string(st.ClientID))
 		if e != nil || !found || !cl.acceptsEpoch(st.SecurityEpoch, st.ClientRevision) || !cl.Allows(GrantTypeClientCredentials, st.Audience, st.Scopes) {
 			return ServiceIdentity{}, time.Time{}, e
 		}
@@ -352,7 +315,7 @@ type storedClientSecrets struct {
 }
 
 // SaveClientSecrets atomically replaces the decoupled hashed credentials for
-// clientID under a dedicated storage key separate from ClientView metadata.
+// clientID under a dedicated storage key separate from Client metadata.
 // Passing an empty slice removes all stored dynamic secrets for clientID.
 func (l Ledger) SaveClientSecrets(c context.Context, clientID string, creds []ClientSecret) error {
 	if err := c.Err(); err != nil {
@@ -387,7 +350,7 @@ func (l Ledger) SaveClientSecrets(c context.Context, clientID string, creds []Cl
 }
 
 // VerifyClientSecret verifies clientID and secret against the decoupled secret
-// store and checks that any registered ClientView is enabled and confidential.
+// store and checks that any registered Client is enabled and confidential.
 func (l Ledger) VerifyClientSecret(c context.Context, clientID, secret string) error {
 	if err := c.Err(); err != nil {
 		return err
@@ -397,7 +360,7 @@ func (l Ledger) VerifyClientSecret(c context.Context, clientID, secret string) e
 	}
 	var ok bool
 	err := l.Store.View(c, func(r Reader) error {
-		var v ClientView
+		var v Client
 		foundView, e := load(c, r, "client/"+clientID, &v)
 		if e != nil {
 			return e

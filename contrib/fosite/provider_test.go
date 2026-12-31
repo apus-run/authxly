@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/ledger"
 	"github.com/apus-run/authxly/storage/memory"
 )
 
@@ -56,7 +57,7 @@ func TestGrantRegistration(t *testing.T) {
 	const secret = "example-client-secret-0123456789abcdef"
 	for _, path := range []string{"/par", "/device/authorize"} {
 		t.Run(strings.TrimPrefix(path, "/"), func(t *testing.T) {
-			dir := ax.Ledger{Store: memory.New()}
+			dir := ledger.Ledger{Store: memory.New()}
 			client, err := dir.SaveClient(t.Context(), ax.Client{
 				ID: "app", Enabled: true, RedirectURIs: []string{callback},
 				GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode, ax.GrantTypeDeviceCode},
@@ -77,7 +78,7 @@ func TestGrantRegistration(t *testing.T) {
 			if err := c.prepareClients(&h); err != nil {
 				t.Fatal(err)
 			}
-			db := ax.Ledger{Store: memory.New(), Registry: registry, Issuer: c.Issuer}
+			db := ledger.Ledger{Store: memory.New(), Registry: registry, Issuer: c.Issuer}
 			form := url.Values{"scope": {"read"}}
 			handle := c.beginDeviceAuth
 			if path == "/par" {
@@ -103,7 +104,7 @@ func TestGrantRegistration(t *testing.T) {
 }
 
 type changingClient struct {
-	ax.Ledger
+	ledger.Ledger
 	client ax.Client
 }
 

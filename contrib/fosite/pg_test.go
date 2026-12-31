@@ -7,16 +7,18 @@ import (
 	"os"
 	"testing"
 
-	ax "github.com/apus-run/authxly"
-	"github.com/apus-run/authxly/internal/storebench"
-	dbstore "github.com/apus-run/authxly/storage/db"
-	"github.com/apus-run/authxly/storage/kv"
-	"github.com/apus-run/authxly/storetest"
 	galadb "github.com/apus-run/gala/components/db"
 	_ "github.com/lib/pq"
 	gormpg "gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
+
+	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/ledger"
+	"github.com/apus-run/authxly/internal/storebench"
+	dbstore "github.com/apus-run/authxly/storage/db"
+	"github.com/apus-run/authxly/storage/kv"
+	"github.com/apus-run/authxly/storetest"
 )
 
 func dbopen() *sql.DB {
@@ -71,12 +73,12 @@ create constraint trigger inject_commit after insert on authxly_kv deferrable in
 	return db
 }
 func save(db *sql.DB, k, ref string, b []byte, id string) bool {
-	ok, e := ax.Ledger{Store: pgStore(db)}.Approve(context.Background(), k, ref, b, id)
+	ok, e := ledger.Ledger{Store: pgStore(db)}.Approve(context.Background(), k, ref, b, id)
 	must(e)
 	return ok
 }
 func stop(db *sql.DB, ref string) {
-	must(ax.Ledger{Store: pgStore(db)}.RevokeSession(context.Background(), ref))
+	must(ledger.Ledger{Store: pgStore(db)}.RevokeSession(context.Background(), ref))
 }
 func active(db *sql.DB, token string) bool {
 	var b bool

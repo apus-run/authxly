@@ -2,11 +2,14 @@ package authxly
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/apus-run/authxly/internal/check"
+	"github.com/apus-run/authxly/internal/ledger"
 )
 
 // Dependencies groups host services shared by the protocol adapters.
@@ -86,92 +89,153 @@ func Wrap(h http.Handler, outerToInner ...Middleware) http.Handler {
 	return h
 }
 
-func validScope(scope string) bool {
-	if scope == "" {
-		return false
+// AllowMachine checks whether a client_credentials request is permitted.
+// Identity scopes (openid, profile, email) are always rejected so machine tokens
+// never impersonate a human user or OIDC session.
+func (h Dependencies) AllowMachine(ctx context.Context, id ServiceIdentity) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	for _, r := range scope {
-		if r < 0x21 || r > 0x7e || r == 0x22 || r == 0x5c {
-			return false
+	if h.Tokens.AllowService == nil || id.ClientID == "" || id.Audience == "" || len(id.Scopes) == 0 {
+		return ErrDenied
+	}
+	seen := make(map[string]bool, len(id.Scopes))
+	scopes := make([]string, 0, len(id.Scopes))
+	for _, sc := range id.Scopes {
+		if sc == "" || strings.ContainsAny(sc, " \t\r\n") || seen[sc] {
+			return ErrDenied
 		}
+		switch sc {
+		case "openid", "profile", "email":
+			return ErrDenied
+		}
+		seen[sc] = true
+		scopes = append(scopes, sc)
 	}
-	return true
-}
-
-// Check requires every scope, including at redemption and token use.
-func Check(ctx context.Context, p Policy, a Access) error {
-	d, err := Decide(ctx, p, a)
+	ok, err := h.Tokens.AllowService(ctx, ServiceIdentity{
+		ClientID: id.ClientID,
+		Audience: id.Audience,
+		Scopes:   scopes,
+	})
 	if err != nil {
 		return err
 	}
-	if len(d.Scopes) != len(a.Scopes) {
+	if !ok {
 		return ErrDenied
 	}
 	return nil
 }
 
-// Decide validates the requested scopes and accepts only a nonempty subset.
-func Decide(ctx context.Context, p Policy, a Access) (Decision, error) {
+// AuthorizeExchange evaluates the host AllowExchange policy and enforces
+// fail-closed scope and token-type invariants.
+func (h Dependencies) AuthorizeExchange(ctx context.Context, req TokenExchangeRequest) (TokenExchangeDecision, error) {
 	if err := ctx.Err(); err != nil {
-		return Decision{}, err
+		return TokenExchangeDecision{}, err
 	}
-	if check.Nil(p) || a.Subject == "" || a.ClientID == "" || a.Audience == "" || !scopeSubset(a.Scopes, a.Scopes) {
-		return Decision{}, ErrDenied
+	if h.Extensions.Exchange == nil || h.Extensions.Exchange.Allow == nil {
+		return TokenExchangeDecision{}, ErrDenied
 	}
-	requested := a.Scopes
-	a.Scopes = slices.Clone(requested)
-	d, err := p.Decide(ctx, a)
+	if req.ClientID == "" || req.Subject == "" || req.TargetAudience == "" {
+		return TokenExchangeDecision{}, ErrDenied
+	}
+	if req.ChainDepth == 0 {
+		req.ChainDepth = 1
+	}
+	if !h.Extensions.Exchange.AllowsDepth(req.ChainDepth) {
+		return TokenExchangeDecision{}, ErrDenied
+	}
+	if req.RequestedTokenType == "" {
+		req.RequestedTokenType = TokenTypeAccessToken
+	}
+	if req.RequestedTokenType != TokenTypeAccessToken {
+		return TokenExchangeDecision{}, ErrDenied
+	}
+	if (req.ActorSubject != "" || req.ActorClientID != "") && !h.Extensions.Exchange.AllowDelegation {
+		return TokenExchangeDecision{}, ErrDenied
+	}
+	seen := make(map[string]bool, len(req.RequestedScopes))
+	for _, sc := range req.RequestedScopes {
+		if !ledger.ValidScope(sc) || seen[sc] {
+			return TokenExchangeDecision{}, ErrDenied
+		}
+		seen[sc] = true
+	}
+	in := req
+	in.SourceScopes = slices.Clone(req.SourceScopes)
+	in.RequestedScopes = slices.Clone(req.RequestedScopes)
+
+	dec, ok, err := h.Extensions.Exchange.Allow(ctx, in)
 	if err != nil {
-		return Decision{}, err
+		return TokenExchangeDecision{}, err
+	}
+	if !ok || dec.Audience != req.TargetAudience || len(dec.Scopes) == 0 {
+		return TokenExchangeDecision{}, ErrDenied
+	}
+	clear(seen)
+	outScopes := make([]string, 0, len(dec.Scopes))
+	for _, sc := range dec.Scopes {
+		if !ledger.ValidScope(sc) || seen[sc] {
+			return TokenExchangeDecision{}, ErrDenied
+		}
+		if !slices.Contains(req.SourceScopes, sc) {
+			return TokenExchangeDecision{}, ErrDenied
+		}
+		if len(req.RequestedScopes) > 0 && !slices.Contains(req.RequestedScopes, sc) {
+			return TokenExchangeDecision{}, ErrDenied
+		}
+		seen[sc] = true
+		outScopes = append(outScopes, sc)
+	}
+	ttl := dec.TTL
+	if ttl <= 0 {
+		ttl = h.Extensions.Exchange.TokenTTL()
 	}
 	if err := ctx.Err(); err != nil {
-		return Decision{}, err
+		return TokenExchangeDecision{}, err
 	}
-	if !scopeSubset(d.Scopes, requested) {
-		return Decision{Reason: d.Reason}, ErrDenied
-	}
-	d.Scopes = slices.Clone(d.Scopes)
-	return d, nil
+	return TokenExchangeDecision{
+		Audience: dec.Audience,
+		Scopes:   outScopes,
+		TTL:      ttl,
+	}, nil
 }
 
-// WithSession checks the active session before evaluating the policy.
-func WithSession(next Policy, status SessionStatus, ref string) Policy {
-	return DecisionFunc(func(ctx context.Context, a Access) (Decision, error) {
-		if check.Nil(next) || check.Nil(status) || ref == "" || a.Subject == "" {
-			return Decision{}, ErrDenied
-		}
-		if err := ctx.Err(); err != nil {
-			return Decision{}, err
-		}
-		ok, err := status.Active(ctx, ref, a.Subject)
-		if err != nil || !ok {
-			return Decision{}, err
-		}
-		if err := ctx.Err(); err != nil {
-			return Decision{}, err
-		}
-		return next.Decide(ctx, a)
-	})
+// BoundRefresh checks authorization for a refresh token or its derived access token.
+// Online tokens always verify both host session liveness and policy.
+// Offline tokens skip the browser session liveness check only when
+// Dependencies.Tokens.Refresh.OfflineSurvivesLogout is explicitly enabled, while still
+// enforcing policy, subject/client revisions, and grant/family revocations.
+func (h Dependencies) BoundRefresh(ctx context.Context, ref string, a Access, offline bool) error {
+	if offline && h.Tokens.Refresh != nil && h.Tokens.Refresh.OfflineSurvivesLogout {
+		return Check(ctx, h.Browser.Policy, a)
+	}
+	return h.Bound(ctx, ref, a)
 }
 
-// AllOf intersects decisions about the same original request.
-func AllOf(policies ...Policy) Policy {
-	ps := slices.Clone(policies)
-	return DecisionFunc(func(ctx context.Context, a Access) (Decision, error) {
-		if len(ps) == 0 {
-			return Decision{}, ErrDenied
-		}
-		scopes := slices.Clone(a.Scopes)
-		for _, p := range ps {
-			d, err := Decide(ctx, p, a)
-			if err != nil {
-				return d, err
-			}
-			scopes = slices.DeleteFunc(scopes, func(s string) bool { return !slices.Contains(d.Scopes, s) })
-			if len(scopes) == 0 {
-				return Decision{Reason: d.Reason}, ErrDenied
-			}
-		}
-		return Decision{Scopes: scopes}, nil
-	})
+// ResolveClient validates registry output before it reaches either protocol engine.
+func (h Dependencies) ResolveClient(ctx context.Context, id string) (Client, bool, error) {
+	return ledger.ResolveClient(ctx, h.Registry(), id)
+}
+
+func (h Dependencies) VerifyClient(ctx context.Context, id, secret string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	registry := h.Registry()
+	if check.Nil(registry) || id == "" || secret == "" {
+		return ErrDenied
+	}
+	err := registry.VerifySecret(ctx, ClientID(id), secret)
+	if errors.Is(err, ErrNotFound) && !errors.Is(err, ErrCommitUnknown) {
+		return ErrDenied
+	}
+	return err
+}
+
+// Registry resolves the sole directory for this protocol store.
+func (h Dependencies) Registry() ClientRegistry {
+	if h.ClientRegistry == nil && !check.Nil(h.Store) {
+		return ledger.LocalClients(h.Store)
+	}
+	return h.ClientRegistry
 }

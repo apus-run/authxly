@@ -5,11 +5,12 @@ import (
 	"html/template"
 	"net/http"
 
+	galadb "github.com/apus-run/gala/components/db"
+
 	ax "github.com/apus-run/authxly"
 	opimpl "github.com/apus-run/authxly/contrib/fosite"
 	dbstore "github.com/apus-run/authxly/storage/db"
 	"github.com/apus-run/authxly/storage/kv"
-	galadb "github.com/apus-run/gala/components/db"
 )
 
 var (
@@ -71,11 +72,11 @@ func setSafeHTMLHeaders(w http.ResponseWriter) {
 
 // InteractionUI is shared by both providers. The host authenticates at /login
 // with its own CSRF protection and returns to /interaction?id=… after login.
-var InteractionUI = ax.FormUI("/interaction", func(w http.ResponseWriter, _ *http.Request, p ax.Prompt) {
+var InteractionUI = ax.FormUI("/interaction", func(w http.ResponseWriter, _ *http.Request, p ax.FormPrompt) {
 	renderPrompt(w, p)
 })
 
-func renderPrompt(w http.ResponseWriter, p ax.Prompt) {
+func renderPrompt(w http.ResponseWriter, p ax.FormPrompt) {
 	setSafeHTMLHeaders(w)
 	if p.Kind == ax.PromptConsent {
 		_ = consentPage.Execute(w, p)

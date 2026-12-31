@@ -8,10 +8,12 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
+
+	"github.com/ory/fosite/handler/openid"
 
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/internal/ssohttp"
-	"github.com/ory/fosite/handler/openid"
 )
 
 func (c Config) validateRegistration(client ax.Client, q url.Values, refresh *ax.RefreshConfig) error {
@@ -77,7 +79,7 @@ func (c Config) authorize(ctx context.Context, flow *ssohttp.Flow, approval ssoh
 	session.Subject = id.Subject
 	session.Claims.Subject = id.Subject
 	session.Claims.AuthTime = id.AuthTime
-	session.Claims.RequestedAt = approval.At
+	session.Claims.RequestedAt = requestedAt(q.Get("prompt"), approval.At, id.AuthTime)
 	session.Claims.AuthenticationContextClassReference = id.ACR
 	session.Claims.AuthenticationMethodsReferences = slices.Clone(id.AMR)
 	if ar.GetGrantedScopes().Has("openid") {
@@ -134,4 +136,13 @@ func (c Config) authorize(ctx context.Context, flow *ssohttp.Flow, approval ssoh
 	}
 	dest.RawQuery = params.Encode()
 	return dest.String(), nil
+}
+
+// Upstream auth_time may have only second precision. Match the core's
+// prompt=login check without changing prompt=none's ordering requirement.
+func requestedAt(prompt string, requested, authenticated time.Time) time.Time {
+	if slices.Contains(strings.Fields(prompt), "login") && authenticated.Before(requested) && authenticated.Unix() == requested.Unix() {
+		return requested.Truncate(time.Second)
+	}
+	return requested
 }

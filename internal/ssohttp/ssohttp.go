@@ -5,9 +5,6 @@ package ssohttp
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"html/template"
@@ -16,81 +13,22 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/interaction"
+	"github.com/apus-run/authxly/internal/ledger"
 )
 
 const (
 	// BrowserCookieName is the host-only, Secure, HttpOnly browser binding cookie.
 	BrowserCookieName = "__Host-ax_bind"
 	maxFormBytes      = 16384
-	maxMaxAgeSeconds  = int64(1) << 32
 )
 
-// ParsePrompt validates the OIDC prompt parameter.
-// Allowed values: none, login, consent (space-separated, no duplicates).
-// none MUST NOT be combined with any other value.
-func ParsePrompt(raw string) (force, consent, none bool, err error) {
-	if raw == "" {
-		return false, false, false, nil
-	}
-	parts := strings.Split(raw, " ")
-	seen := make(map[string]bool, len(parts))
-	for _, p := range parts {
-		if p == "" || seen[p] {
-			return false, false, false, ax.ErrDenied
-		}
-		seen[p] = true
-		switch p {
-		case "none":
-			none = true
-		case "login":
-			force = true
-		case "consent":
-			consent = true
-		default:
-			return false, false, false, ax.ErrDenied
-		}
-	}
-	if none && (force || consent) {
-		return false, false, false, ax.ErrDenied
-	}
-	return force, consent, none, nil
-}
-
-// ParseMaxAge parses the OIDC max_age parameter (non-negative integer seconds).
-func ParseMaxAge(raw string) (*time.Duration, error) {
-	if raw == "" {
-		return nil, nil
-	}
-	for i := range len(raw) {
-		if raw[i] < '0' || raw[i] > '9' {
-			return nil, ax.ErrDenied
-		}
-	}
-	secs, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || secs < 0 || secs > maxMaxAgeSeconds {
-		return nil, ax.ErrDenied
-	}
-	d := time.Duration(secs) * time.Second
-	return &d, nil
-}
-
-// Digest returns the lowercase hex SHA-256 digest of s.
-func Digest(s string) string {
-	b := sha256.Sum256([]byte(s))
-	return hex.EncodeToString(b[:])
-}
-
-// RandomToken returns a 256-bit cryptographically random hex string.
-func RandomToken() string {
-	var b [32]byte
-	_, _ = rand.Read(b[:])
-	return hex.EncodeToString(b[:])
-}
+func Digest(s string) string { return interaction.Digest(s) }
+func RandomToken() string    { return interaction.RandomToken() }
 
 // EnsureBrowserCookie returns the SHA-256 digest of the browser binding cookie,
 // issuing a new Secure, HttpOnly, host-only cookie if absent.
@@ -166,7 +104,7 @@ func (s LogoutService) Handler() http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Pragma", "no-cache")
 		issuer := s.Issuer(r)
-		db := ax.Ledger{Store: s.Host.Store, Issuer: issuer}
+		db := ledger.Ledger{Store: s.Host.Store, Issuer: issuer}
 
 		switch r.Method {
 		case http.MethodGet:
@@ -224,7 +162,7 @@ func (s LogoutService) current(r *http.Request) (ax.Identity, error) {
 	return id, err
 }
 
-func (s LogoutService) renderConfirm(w http.ResponseWriter, r *http.Request, db ax.Ledger, issuer string, params url.Values) {
+func (s LogoutService) renderConfirm(w http.ResponseWriter, r *http.Request, db ledger.Ledger, issuer string, params url.Values) {
 	for k, vals := range params {
 		switch k {
 		case "id_token_hint", "client_id", "post_logout_redirect_uri", "state":
@@ -318,7 +256,7 @@ func (s LogoutService) logoutRedirect(ctx context.Context, clientID, target stri
 	return u
 }
 
-func (s LogoutService) executeConfirm(w http.ResponseWriter, r *http.Request, db ax.Ledger, issuer string, form url.Values) {
+func (s LogoutService) executeConfirm(w http.ResponseWriter, r *http.Request, db ledger.Ledger, issuer string, form url.Values) {
 	if r.URL.RawQuery != "" || !sameOrigin(r, issuer) {
 		w.WriteHeader(http.StatusForbidden)
 		return

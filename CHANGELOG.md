@@ -2,6 +2,13 @@
 
 All notable changes to `authxly` are documented in this file.
 
+## [Unreleased] — 0.9.0
+
+- **Breaking**. Internalize Ledger and issuance inputs. Use Admin for management, Consents and DeliverOrdered. Replace ClientView with Client. An omitted directory selects the local store.
+- Split trusted Interactions from FormInteractions. Login and consent resume once in the original browser. Reserve the issuer-relative /interaction/resume endpoint. Use FormPrompt for HTTP pages.
+- Require the displayed request ID, identity, explicit scopes and live policy checks for device approval. Add AllowLookup for host rate limiting and typed denial reasons for diagnostics.
+- Preserve the v0.8.0 long-lived storage layout. Drain pending interactions before switching. See [migration and rollback](tasks/spec-authxly-api-migration.md#v090-升级与回退).
+
 ## [0.8.0] - 2026-12-31
 
 - **Breaking**. Reader and Tx include transactional queues. The KV backend now owns namespaces, expiration indexes and ordered jobs. Remove WithLockKey, WithLockTTL and ErrLockLost. Upgrade all modules together using a fresh partition. See [migration and rollback](tasks/spec-authxly-api-migration.md#v080-存储升级与回退).

@@ -12,21 +12,22 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/oauth2"
+
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/storage/memory"
-	"golang.org/x/oauth2"
 )
 
 // The host uses only the public interaction API, independent of the protocol engine.
-func testUI(render func(http.ResponseWriter, *http.Request, ax.Prompt)) ax.UI {
-	return func(ui ax.Interactions) (string, http.Handler) {
+func testUI(render func(http.ResponseWriter, *http.Request, ax.FormPrompt)) ax.UI {
+	return func(ui ax.FormInteractions) (string, http.Handler) {
 		return "/choose", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			b, err := ax.Bind(r)
 			var next ax.Redirect
 			if err == nil {
 				switch {
 				case r.Method == "GET":
-					var prompt ax.Prompt
+					var prompt ax.FormPrompt
 					prompt, err = ui.Get(b)
 					if err == nil {
 						if render != nil {
@@ -78,8 +79,8 @@ func TestPartialConsent(t *testing.T) {
 					return ax.Profile{}, nil
 				}),
 				Browser: ax.Browser{
-					Consents: ax.Ledger{Store: store}.ConsentStore(),
-					UI: ax.FormUI("/choose", func(w http.ResponseWriter, _ *http.Request, p ax.Prompt) {
+					Consents: newAdmin(t, store).Consents(),
+					UI: ax.FormUI("/choose", func(w http.ResponseWriter, _ *http.Request, p ax.FormPrompt) {
 						_ = json.NewEncoder(w).Encode(p)
 					}),
 					Login: ax.CurrentFunc(func(*http.Request) (ax.Identity, error) {
@@ -142,7 +143,7 @@ func TestPartialConsent(t *testing.T) {
 				return dest.String()
 			}
 			target := location(call(u, nil, ""))
-			var p ax.Prompt
+			var p ax.FormPrompt
 			check(t, json.Unmarshal(call(target, nil, "").Body.Bytes(), &p))
 			if p.Kind != ax.PromptConsent || !slices.Equal(p.Scopes, []string{"openid", "profile"}) {
 				t.Fatalf("prompt scopes %v", p.Scopes)
@@ -263,7 +264,7 @@ func follow(t *testing.T, cl *http.Client, res *http.Response) *http.Response {
 	return next
 }
 
-func resume(t *testing.T, cl *http.Client, issuer string, p ax.Prompt, path string) *http.Response {
+func resume(t *testing.T, cl *http.Client, issuer string, p ax.FormPrompt, path string) *http.Response {
 	t.Helper()
 	req, err := http.NewRequest("POST", issuer+path, strings.NewReader(url.Values{"action": {"resume"}, "id": {p.ID}, "csrf": {p.CSRF}}.Encode()))
 	check(t, err)

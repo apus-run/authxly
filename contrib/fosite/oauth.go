@@ -7,6 +7,7 @@ import (
 
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/internal/endpoints"
+	"github.com/apus-run/authxly/internal/ledger"
 	"github.com/apus-run/authxly/internal/tokenhttp"
 )
 
@@ -15,7 +16,7 @@ func jsonout(w http.ResponseWriter, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-func (c Config) mountOAuth(mux *endpoints.Router, db ax.Ledger, h Dependencies) map[string]any {
+func (c Config) mountOAuth(mux *endpoints.Router, db ledger.Ledger, h Dependencies) map[string]any {
 	grantTypes, token := c.tokenHandler(db, h)
 	mux.HandleFunc(ax.EndpointToken, "POST "+tokenPath, token)
 	methods := []string{"client_secret_basic"}

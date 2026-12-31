@@ -48,9 +48,9 @@ type formActions struct {
 	choice ax.GrantDecision
 }
 
-func (a *formActions) Get(ax.Binding) (ax.Prompt, error) {
+func (a *formActions) Get(ax.Binding) (ax.FormPrompt, error) {
 	a.action = "get"
-	return ax.Prompt{ID: "one"}, nil
+	return ax.FormPrompt{Prompt: ax.Prompt{ID: "one"}}, nil
 }
 func (a *formActions) Resume(ax.Binding) (ax.Redirect, error) {
 	a.action = "resume"
@@ -86,7 +86,7 @@ func TestFormUI(t *testing.T) {
 	} {
 		t.Run(tc.form, func(t *testing.T) {
 			a := new(formActions)
-			path, h := ax.FormUI("/choose", func(w http.ResponseWriter, r *http.Request, p ax.Prompt) {
+			path, h := ax.FormUI("/choose", func(w http.ResponseWriter, r *http.Request, p ax.FormPrompt) {
 				if r.Method != "GET" || p.ID != "one" {
 					t.Fatal("unexpected prompt")
 				}

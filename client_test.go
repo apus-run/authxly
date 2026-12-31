@@ -7,6 +7,7 @@ import (
 	"time"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/ledger"
 	"github.com/apus-run/authxly/storage/memory"
 )
 
@@ -73,16 +74,16 @@ func TestPublicRedirectURIValidationAndMatching(t *testing.T) {
 	}
 }
 
-func TestPublicClientViewLedgerAndServiceRejection(t *testing.T) {
+func TestPublicClientLedgerAndServiceRejection(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
-	l := ax.Ledger{Store: memory.New(), Now: func() time.Time { return now }}
+	l := ledger.Ledger{Store: memory.New(), Now: func() time.Time { return now }}
 	const schemeHTTP = "http://"
 	loopbackReg := schemeHTTP + "127.0.0.1/cb"
 	loopbackEphemeral := schemeHTTP + "127.0.0.1:54321/cb"
 
 	// SaveClient rejects loopback URI for confidential client, accepts for Public client.
-	if _, err := l.SaveClient(ctx, ax.ClientView{GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode},
+	if _, err := l.SaveClient(ctx, ax.Client{GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode},
 		ID:           "desktop",
 		Enabled:      true,
 		Public:       false,
@@ -93,7 +94,7 @@ func TestPublicClientViewLedgerAndServiceRejection(t *testing.T) {
 		t.Fatalf("confidential SaveClient must reject loopback URI, got %v", err)
 	}
 
-	view, err := l.SaveClient(ctx, ax.ClientView{GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode},
+	view, err := l.SaveClient(ctx, ax.Client{GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode},
 		ID:           "desktop",
 		Enabled:      true,
 		Public:       true,
@@ -120,7 +121,7 @@ func TestPublicClientViewLedgerAndServiceRejection(t *testing.T) {
 	}
 
 	// Public client MUST be rejected from client_credentials PublishService.
-	if ok, err := l.PublishService(ctx, ax.ServiceIssue{AccessHash: "st-pub", Identity: ax.ServiceIdentity{ClientID: "desktop", Audience: "api", Scopes: []string{"case.read"}}, TTL: 10 * time.Minute}); ok || !errors.Is(err, ax.ErrDenied) {
+	if ok, err := l.PublishService(ctx, ledger.ServiceIssue{AccessHash: "st-pub", Identity: ax.ServiceIdentity{ClientID: "desktop", Audience: "api", Scopes: []string{"case.read"}}, TTL: 10 * time.Minute}); ok || !errors.Is(err, ax.ErrDenied) {
 		t.Fatalf("public client must be denied PublishService: ok=%v err=%v", ok, err)
 	}
 }
@@ -179,15 +180,15 @@ func TestAllowMachineValidationAndIsolation(t *testing.T) {
 func TestServiceTokenLifecycleAndClientRevocation(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 26, 14, 0, 0, 0, time.UTC)
-	l := ax.Ledger{
+	l := ledger.Ledger{
 		Store:  memory.New(),
 		Issuer: "https://id.example.org",
 		Now:    func() time.Time { return now },
 	}
 
 	// A machine client needs no synthetic browser callback.
-	client := ax.ClientView{GrantTypes: []ax.GrantType{ax.GrantTypeClientCredentials}, ID: "svc-a", Enabled: true, Scopes: []string{"case.read"}, Audiences: []string{"case-api"}}
-	for _, invalid := range []ax.ClientView{
+	client := ax.Client{GrantTypes: []ax.GrantType{ax.GrantTypeClientCredentials}, ID: "svc-a", Enabled: true, Scopes: []string{"case.read"}, Audiences: []string{"case-api"}}
+	for _, invalid := range []ax.Client{
 		{ID: "public", Public: true, Scopes: client.Scopes, Audiences: client.Audiences},
 		{ID: "logout", LogoutRedirectURIs: []string{"https://rp.example/logout"}, Scopes: client.Scopes, Audiences: client.Audiences},
 		{ID: "backchannel", BackChannelLogoutURI: "https://rp.example/end", Scopes: client.Scopes, Audiences: client.Audiences},
@@ -206,13 +207,13 @@ func TestServiceTokenLifecycleAndClientRevocation(t *testing.T) {
 		t.Errorf("client without redirect entered browser flow: %v", err)
 	}
 
-	// Wrong audience rejected by ClientView.
-	if ok, err := l.PublishService(ctx, ax.ServiceIssue{AccessHash: "st-bad-aud", Identity: ax.ServiceIdentity{ClientID: "svc-a", Audience: "other-api", Scopes: []string{"case.read"}}, TTL: 10 * time.Minute}); !errors.Is(err, ax.ErrDenied) || ok {
+	// Wrong audience rejected by Client.
+	if ok, err := l.PublishService(ctx, ledger.ServiceIssue{AccessHash: "st-bad-aud", Identity: ax.ServiceIdentity{ClientID: "svc-a", Audience: "other-api", Scopes: []string{"case.read"}}, TTL: 10 * time.Minute}); !errors.Is(err, ax.ErrDenied) || ok {
 		t.Fatalf("PublishService wrong aud = (%v, %v), want (false, ErrDenied)", ok, err)
 	}
 
 	// Valid service token issuance + Committed check + outbox event.
-	ok, err := l.PublishService(ctx, ax.ServiceIssue{AccessHash: "st-1", Identity: ax.ServiceIdentity{ClientID: "svc-a", Audience: "case-api", Scopes: []string{"case.read"}}, TTL: 10 * time.Minute})
+	ok, err := l.PublishService(ctx, ledger.ServiceIssue{AccessHash: "st-1", Identity: ax.ServiceIdentity{ClientID: "svc-a", Audience: "case-api", Scopes: []string{"case.read"}}, TTL: 10 * time.Minute})
 	if err != nil || !ok {
 		t.Fatalf("PublishService st-1 = (%v, %v)", ok, err)
 	}
@@ -251,7 +252,7 @@ func TestServiceTokenLifecycleAndClientRevocation(t *testing.T) {
 	}
 
 	// Second token: disabling client immediately invalidates it.
-	if ok, err := l.PublishService(ctx, ax.ServiceIssue{AccessHash: "st-2", Identity: ax.ServiceIdentity{ClientID: "svc-a", Audience: "case-api", Scopes: []string{"case.read"}}, TTL: 10 * time.Minute}); err != nil || !ok {
+	if ok, err := l.PublishService(ctx, ledger.ServiceIssue{AccessHash: "st-2", Identity: ax.ServiceIdentity{ClientID: "svc-a", Audience: "case-api", Scopes: []string{"case.read"}}, TTL: 10 * time.Minute}); err != nil || !ok {
 		t.Fatalf("PublishService st-2 = (%v, %v)", ok, err)
 	}
 	view.Enabled = false
@@ -262,9 +263,9 @@ func TestServiceTokenLifecycleAndClientRevocation(t *testing.T) {
 		t.Fatalf("InspectServiceToken after client disable = (%v, %v), want nil", body, err)
 	}
 
-	// Third token (no ClientView): owner-checked RevokeServiceToken deletes it and emits EventTokenRevoked.
+	// Third token (no Client): owner-checked RevokeServiceToken deletes it and emits EventTokenRevoked.
 	registerTestClient(t, l, "svc-b", ax.GrantTypeClientCredentials)
-	if ok, err := l.PublishService(ctx, ax.ServiceIssue{AccessHash: "st-3", Identity: ax.ServiceIdentity{ClientID: "svc-b", Audience: "case-api", Scopes: []string{"case.read"}}, TTL: 10 * time.Minute}); err != nil || !ok {
+	if ok, err := l.PublishService(ctx, ledger.ServiceIssue{AccessHash: "st-3", Identity: ax.ServiceIdentity{ClientID: "svc-b", Audience: "case-api", Scopes: []string{"case.read"}}, TTL: 10 * time.Minute}); err != nil || !ok {
 		t.Fatalf("PublishService st-3 = (%v, %v)", ok, err)
 	}
 	// Non-owner revoke is a no-op.
@@ -348,9 +349,9 @@ func TestClientSecretHashAndOverlapRotation(t *testing.T) {
 func TestDecoupledClientCredentialsAndDependencies(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
-	l := ax.Ledger{Store: memory.New(), Now: func() time.Time { return now }}
+	l := ledger.Ledger{Store: memory.New(), Now: func() time.Time { return now }}
 
-	view, err := l.SaveClient(ctx, ax.ClientView{GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode},
+	view, err := l.SaveClient(ctx, ax.Client{GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode},
 		ID:           "dyn-web",
 		Enabled:      true,
 		RedirectURIs: []string{"https://app.example.com/cb"},
@@ -432,7 +433,7 @@ func TestDecoupledClientCredentialsAndDependencies(t *testing.T) {
 	}
 
 	// Public client is always rejected by VerifyClientSecret.
-	if _, err := l.SaveClient(ctx, ax.ClientView{GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode},
+	if _, err := l.SaveClient(ctx, ax.Client{GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode},
 		ID:           "dyn-pub",
 		Enabled:      true,
 		Public:       true,

@@ -121,3 +121,23 @@ func TestPolicyScopeIntersection(t *testing.T) {
 		}
 	}
 }
+
+func TestBoundDenialReasons(t *testing.T) {
+	deps := ax.Dependencies{Browser: ax.Browser{Policy: ax.PolicyFunc(func(context.Context, ax.Access) (bool, error) { return false, nil })}}
+	a := ax.Access{Subject: "user", ClientID: "web", Audience: "api", Scopes: []string{"read"}}
+	for _, tc := range []struct {
+		active bool
+		want   ax.Reason
+	}{{false, ax.ReasonSessionInactive}, {true, ax.ReasonScopeDenied}} {
+		deps.Browser.Status = ax.StatusFunc(func(context.Context, string, string) (bool, error) { return tc.active, nil })
+		err := deps.Bound(t.Context(), "s", a)
+		var d *ax.Denial
+		if !errors.Is(err, ax.ErrDenied) || !errors.As(err, &d) || d.Reason != tc.want || err.Error() != ax.ErrDenied.Error() {
+			t.Errorf("want diagnostic %v, got %v", tc.want, err)
+		}
+	}
+	deps.Browser.Status = ax.StatusFunc(func(context.Context, string, string) (bool, error) { return false, context.DeadlineExceeded })
+	if err := deps.Bound(t.Context(), "s", a); !errors.Is(err, context.DeadlineExceeded) || ax.IsDenied(err) {
+		t.Fatalf("lost host failure: %v", err)
+	}
+}
