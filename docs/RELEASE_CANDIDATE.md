@@ -1,6 +1,6 @@
 # Authxly 发布与验收记录
 
-[v1.0.0-rc.2](#v100-rc2-候选版验收) 已发布，沿用 [v0.10.2](#53-正式版本安装验收) 的公开接口和存储布局。升级前请阅读[切换与回退方案](../tasks/spec-authxly-api-migration.md#v0100-升级与回退)。稳定版复验见 [v0.10.2 验收报告](https://github.com/apus-run/authxly/blob/1ec639c5ef072bfd5d24000392c2f3046259ec78/docs/RELEASE_CANDIDATE.md)。
+v1.0.0 已发布，八个模块使用相同版本号。安装与验证命令见[接口冻结约定](API_FREEZE.md#验证)。升级前请阅读[切换与回退方案](../tasks/spec-authxly-api-migration.md#v0100-升级与回退)。历史稳定版复验见 [v0.10.2 验收报告](https://github.com/apus-run/authxly/blob/1ec639c5ef072bfd5d24000392c2f3046259ec78/docs/RELEASE_CANDIDATE.md)。
 
 ## v1.0.0 发布前验收
 
@@ -459,7 +459,7 @@ python3 scripts/check_api.py
 
 ### 5.3 正式版本安装验收
 
-以下 §5.3 至 §5.5 对应稳定版 v0.10.2。复跑使用该标签下的脚本和示例。当前候选版请使用[候选版命令](#v100-rc2-候选版验收)。
+以下 §5.3 至 §5.5 对应稳定版 v0.10.2。复跑使用该标签下的脚本和示例。当前正式版请使用[验证命令](API_FREEZE.md#验证)。
 
 根模块与七个公开子模块统一使用 `v0.10.2`，例如数据库适配器标签为 `storage/db/v0.10.2`。脚本从 [Fosite 清单](../contrib/fosite/go.mod)读取目标版本并检查各模块的内部依赖。
 
