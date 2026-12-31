@@ -2,6 +2,12 @@
 
 All notable changes to `authxly` are documented in this file.
 
+## [0.10.2] - Unreleased
+
+- After a small backward clock step, close the read snapshot and wait up to 100 ms before rechecking a user access or refresh token once. Preserve revocation on reuse of a consumed refresh token.
+- Pin the upstream Ristretto revision used with Fosite and remove the retraction exception. See [dependency checks](docs/DEPENDENCIES.md).
+- Exercise clock rollback across six stores, concurrent JWKS reads during periodic refresh and unchanged v0.10.1 host upgrades. See [stability checks](docs/STABILITY.md).
+
 ## [0.10.1] - 2026-12-31
 
 - Queue SQLite publication per Store after releasing the read snapshot. Reuse SQL transaction contexts and repeated point reads. Public signatures and storage layouts are unchanged.

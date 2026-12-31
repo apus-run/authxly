@@ -10,7 +10,6 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 CORE = "github.com/apus-run/authxly"
 CACHE = "github.com/dgraph-io/ristretto"
-ENGINE = "github.com/ory/fosite"
 LOCAL = {"examples", "internal/providercheck"}
 
 
@@ -29,16 +28,10 @@ def validate_replacements(directory, replacements):
             raise ValueError(f"{directory}: unapproved replacement of {old['Path']}")
 
 
-def validate_requirement(directory, req):
-    if req["Path"] == CACHE and req["Version"] == "v1.0.0" and not req.get("Indirect"):
-        raise ValueError(f"{directory}: retracted cache must not be a direct dependency")
-
-
-def known_retraction(path, version, uses):
-    # Fosite v0.49.0 requires the generic v1 Cache API. Review this exception
-    # whenever its version or importing projects change. See docs/DEPENDENCIES.md.
-    return (path == CACHE and version == "v1.0.0" and "contrib/fosite" in uses
-            and set(uses) <= LOCAL | {"contrib/fosite"} and set(uses.values()) == {"v0.49.0"})
+def validate_version(directory, path, version):
+    # Keep the two withdrawn tags out of offline builds as well.
+    if path == CACHE and version in {"v1.0.0", "v1.0.1"}:
+        raise ValueError(f"{directory}: retracted {path}@{version}")
 
 
 def audit_retractions(deps, metadata):
@@ -48,12 +41,8 @@ def audit_retractions(deps, metadata):
         if item.get("Error") or key not in deps or key in seen:
             raise ValueError(f"invalid dependency metadata for {key}")
         seen.add(key)
-        if known_retraction(*key, deps[key]) and not item.get("Retracted"):
-            raise ValueError(f"missing retraction for known pin {key}; check proxy and review exception")
         if item.get("Retracted"):
-            if not known_retraction(*key, deps[key]):
-                raise ValueError(f"retracted {key} used by {sorted(deps[key])}: {item['Retracted']}")
-            print(f"KNOWN RETRACTION {key[0]}@{key[1]} via {ENGINE}@v0.49.0", flush=True)
+            raise ValueError(f"retracted {key} used by {sorted(deps[key])}: {item['Retracted']}")
     if seen != set(deps):
         raise ValueError(f"missing dependency metadata: {sorted(set(deps) - seen)}")
 
@@ -87,7 +76,7 @@ def main():
     tracked = subprocess.check_output(["git", "ls-files", "-z", "*go.mod"], cwd=ROOT).decode()
     if dirs != {Path(f).parent for f in tracked.split("\0") if f}:
         raise ValueError("go.work and tracked module list differ")
-    deps = defaultdict(dict)
+    deps = defaultdict(set)
     pins = {}
     for directory in sorted(dirs):
         cwd = ROOT / directory
@@ -96,7 +85,7 @@ def main():
         if mod.get("Exclude") or (directory == Path(".") and mod.get("Require")):
             raise ValueError(f"{directory}: unexpected exclusions or root dependencies")
         for req in mod.get("Require") or []:
-            validate_requirement(directory, req)
+            validate_version(directory, req["Path"], req["Version"])
             if req["Path"] == CORE or req["Path"].startswith(CORE + "/"):
                 pins[f"{directory}: {req['Path']}"] = req["Version"]
         subprocess.run([Path(goroot) / "bin/go", "mod", "tidy", "-diff"], cwd=cwd, env=env, check=True)
@@ -108,7 +97,8 @@ def main():
             if path == CORE or path.startswith(CORE + "/"):
                 pins[f"{directory}: selected {path}"] = version
             else:
-                deps[path, version][str(directory)] = versions.get(ENGINE)
+                validate_version(directory, path, version)
+                deps[path, version].add(str(directory))
         print(f"OK {directory}: {len(versions)} selected dependencies", flush=True)
     validate_pins(pins)
     print(f"verified {len(dirs)} manifests, {len(deps)} external module versions")
@@ -118,7 +108,7 @@ def main():
     with tempfile.TemporaryDirectory() as temp:
         raw = go(temp, "list", "-m", "-json", "-retracted", *[f"{m}@{v}" for m, v in sorted(deps)])
         audit_retractions(deps, decode_stream(raw))
-    print("no unapproved retractions")
+    print("no retracted versions selected")
 
 
 if __name__ == "__main__":

@@ -54,7 +54,8 @@ func (l Ledger) PublishExchange(ctx context.Context, in ExchangeIssue) (Exchange
 	err = l.Store.Update(ctx, func(tx store.Tx) error {
 		result = ExchangeResult{}
 		now := l.now()
-		source, _, err := l.resolveAccess(ctx, tx, model.Digest(in.SubjectTokenHash), now)
+		s := tokenSnapshot{reader: tx, now: now}
+		source, _, err := l.resolveAccess(ctx, &s, model.Digest(in.SubjectTokenHash))
 		if err != nil || source.ID == "" || source.SessionRef != in.SessionRef || source.Subject != in.Subject {
 			return err
 		}
@@ -66,7 +67,7 @@ func (l Ledger) PublishExchange(ctx context.Context, in ExchangeIssue) (Exchange
 			return model.ErrDenied
 		}
 		if in.ActorTokenHash != "" {
-			actor, _, err := l.resolveAccess(ctx, tx, model.Digest(in.ActorTokenHash), now)
+			actor, _, err := l.resolveAccess(ctx, &s, model.Digest(in.ActorTokenHash))
 			if err != nil || actor.ID == "" || actor.Subject == "" || actor.ClientID == "" {
 				return err
 			}

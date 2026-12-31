@@ -43,11 +43,14 @@ func TestSoak(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = admin.SaveClient(t.Context(), ax.Client{
+			client := ax.Client{
 				ID: "web", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode, ax.GrantTypeRefreshToken},
 				RedirectURIs: []string{soakRedirect}, Audiences: []string{"api"}, Scopes: []string{"read"},
-			})
-			if err != nil {
+			}
+			if !t.Run("clock", func(t *testing.T) { checkClockStep(t, backend(t, name), client) }) {
+				return
+			}
+			if _, err = admin.SaveClient(t.Context(), client); err != nil {
 				t.Fatal(err)
 			}
 			l := ledger.Ledger{Store: s, Issuer: soakIssuer}
@@ -259,8 +262,14 @@ func soakFlow(ctx context.Context, l ledger.Ledger, id string) error {
 	if err != nil || !ok {
 		return fmt.Errorf("rotate: %v", err)
 	}
-	var inspected time.Time
-	l.Now = func() time.Time { inspected = time.Now(); return inspected }
+	var first, inspected time.Time
+	l.Now = func() time.Time {
+		inspected = time.Now()
+		if first.IsZero() {
+			first = inspected
+		}
+		return inspected
+	}
 	tok, err := l.InspectAccessToken(ctx, "fresh"+id)
 	if err != nil || tok.Subject != a.Subject {
 		if err != nil {
@@ -278,7 +287,7 @@ func soakFlow(ctx context.Context, l ledger.Ledger, id string) error {
 			token, err = r.Token(ctx, model.Digest("fresh"+id))
 			return err
 		})
-		return fmt.Errorf("inactive flow %s: read=%v activation=%v issued=%v expiry=%v revoked=%v owner_matches=%t diagnostic=%v", id, inspected.UTC(), grant.ActivatedAt, token.IssuedAt, token.ExpiresAt, grant.RevokedAt, grant.Subject == a.Subject, snapshot)
+		return fmt.Errorf("inactive flow %s: first=%v last=%v activation=%v issued=%v expiry=%v revoked=%v owner_matches=%t diagnostic=%v", id, first.UTC(), inspected.UTC(), grant.ActivatedAt, token.IssuedAt, token.ExpiresAt, grant.RevokedAt, grant.Subject == a.Subject, snapshot)
 	}
 	if err := l.RevokeGrant(ctx, "code"+id); err != nil {
 		return err
@@ -288,4 +297,40 @@ func soakFlow(ctx context.Context, l ledger.Ledger, id string) error {
 		return fmt.Errorf("revoked token: %v", err)
 	}
 	return nil
+}
+
+// Reproduce a wall clock correction between refresh commit and the first
+// access read. Use an separate store so the probe cannot affect counts.
+func checkClockStep(t *testing.T, s ax.Store, client ax.Client) {
+	t.Helper()
+	ctx := t.Context()
+	l := ledger.Ledger{Store: s, Issuer: soakIssuer}
+	activated := time.Date(2026, 12, 31, 3, 42, 14, 557670000, time.UTC)
+	now := activated
+	l.Now = func() time.Time { return now }
+	if _, err := l.SaveClient(ctx, client); err != nil {
+		t.Fatal(err)
+	}
+	a := ax.Access{ClientID: "web", Subject: "alice", Audience: "api", Scopes: []string{"read"}}
+	if ok, err := l.ApproveSilent(ctx, "code", "session", nil, a, soakRedirect); err != nil || !ok {
+		t.Fatalf("clock approval: %v", err)
+	}
+	if ok, err := l.PublishWithRefresh(ctx, ledger.RefreshIssue{GrantID: "code", SessionRef: "session", FamilyID: "fam", AccessHash: "at", RefreshHash: "rt", TTL: time.Hour}); err != nil || !ok {
+		t.Fatalf("clock exchange: %v", err)
+	}
+	now = activated.Add(8715 * time.Microsecond)
+	if _, ok, err := l.RotateRefresh(ctx, ledger.Rotation{RefreshHash: "rt", NextRefreshHash: "next", AccessHash: "fresh", ClientID: "web", TTL: time.Hour}); err != nil || !ok {
+		t.Fatalf("clock rotation: %v", err)
+	}
+	issued := now
+	now = issued.Add(-89 * time.Millisecond)
+	l.Now = func() time.Time {
+		at := now
+		now = issued
+		return at
+	}
+	got, err := l.InspectAccessToken(ctx, "fresh")
+	if err != nil || got.Subject != a.Subject {
+		t.Fatalf("clock rollback after rotation: active=%t owner_matches=%t err=%v", got.ID != "", got.Subject == a.Subject, err)
+	}
 }

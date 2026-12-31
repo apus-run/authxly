@@ -19,24 +19,23 @@ class Dependencies(unittest.TestCase):
         with self.assertRaises(ValueError):
             policy.validate_replacements(Path("internal/providercheck"), [replacement])
 
-    def test_exception_is_specific_to_the_engine_and_version(self):
-        uses = {"contrib/fosite": "v0.49.0"}
-        self.assertTrue(policy.known_retraction(policy.CACHE, "v1.0.0", uses))
-        self.assertFalse(policy.known_retraction(policy.CACHE, "v1.0.1", uses))
-        self.assertFalse(policy.known_retraction(policy.CACHE, "v1.0.0", {"contrib/fosite": "v0.50.0"}))
-        self.assertFalse(policy.known_retraction(policy.CACHE, "v1.0.0", {"storage/db": "v0.49.0"}))
+    def test_fosite_has_no_retraction_exception(self):
+        deps = {(policy.CACHE, "v1.0.0"): {"contrib/fosite"}}
+        with self.assertRaisesRegex(ValueError, "retracted"):
+            policy.audit_retractions(deps, [{"Path": policy.CACHE, "Version": "v1.0.0",
+                                             "Retracted": ["withdrawn"]}])
 
-    def test_retraction_exception_does_not_cover_direct_import(self):
-        with self.assertRaises(ValueError):
-            policy.validate_requirement("contrib/fosite", {"Path": policy.CACHE, "Version": "v1.0.0"})
+    def test_offline_check_rejects_both_withdrawn_versions(self):
+        for version in ("v1.0.0", "v1.0.1"):
+            with self.subTest(version=version), self.assertRaises(ValueError):
+                policy.validate_version("contrib/fosite", policy.CACHE, version)
 
-    def test_missing_upstream_notice_is_not_a_pass(self):
-        deps = {(policy.CACHE, "v1.0.0"): {"contrib/fosite": "v0.49.0"}}
-        with self.assertRaises(ValueError):
-            policy.audit_retractions(deps, [{"Path": policy.CACHE, "Version": "v1.0.0"}])
+    def test_version_match_in_another_module_is_allowed(self):
+        policy.validate_version("examples", "example.org/lib", "v1.0.0")
+        policy.validate_version("examples", policy.CACHE + "/v2", "v2.0.0")
 
     def test_retraction_lookup_must_be_complete(self):
-        deps = {("example.org/a", "v1.0.0"): {"storage/db": None}}
+        deps = {("example.org/a", "v1.0.0"): {"storage/db"}}
         with self.assertRaises(ValueError):
             policy.audit_retractions(deps, [])
         with self.assertRaises(ValueError):

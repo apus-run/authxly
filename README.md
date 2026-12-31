@@ -140,7 +140,7 @@ GOPROXY=direct python3 scripts/check_consumer.py --released
 GOPROXY=direct python3 scripts/check_consumer.py --migration
 ```
 
-- v0.10.1 的验证结果和已知限制见[性能对照](docs/STORAGE_BENCHMARKS.md)、[依赖检查](docs/DEPENDENCIES.md)和[长测与故障恢复记录](docs/STABILITY.md)。
+- v0.10.2 开发版调整了[内省时间校验](docs/SPEC.md#53-内省与撤销)和 Fosite 的间接依赖。当前正式版仍为 v0.10.1。详见[性能对照](docs/STORAGE_BENCHMARKS.md)、[依赖检查](docs/DEPENDENCIES.md)和[长测与故障恢复记录](docs/STABILITY.md)。
 - [协议规格](docs/SPEC.md)说明路由、交互、存储和恢复契约。[轻量接入决策](tasks/spec-authxly-kiss.md)记录参考项目与取舍。
 - [发布与验收记录](docs/RELEASE_CANDIDATE.md)列出测试证据、复跑条件、[正式版本](docs/RELEASE_CANDIDATE.md#53-正式版本安装验收)和已知限制。
 - [公开 API 快照](PUBLIC-API.txt)覆盖八个模块的十五个公开包。迁移演练需要完整历史标签。开发时可用 `python3 scripts/check_consumer.py --preview` 预演。版本变更见 [CHANGELOG](CHANGELOG.md)。

@@ -10,9 +10,41 @@ import (
 	"github.com/apus-run/authxly/store"
 )
 
+// A token and its entire grant chain must be checked at one instant.
+type tokenSnapshot struct {
+	reader store.Reader
+	now    time.Time
+	wait   time.Duration
+}
+
+// A small backward wall-clock step can put a just-committed grant in the
+// future. Close the read transaction before waiting. Recheck every binding
+// once in a fresh snapshot. Never advance validation time artificially.
+func (l Ledger) inspect(ctx context.Context, read func(*tokenSnapshot) error) error {
+	const maxWait = 100 * time.Millisecond
+	for attempt := 0; ; attempt++ {
+		var delay time.Duration
+		err := l.Store.View(ctx, func(r store.Reader) error {
+			s := tokenSnapshot{reader: r, now: l.now()}
+			err := read(&s)
+			delay = s.wait
+			return err
+		})
+		if err != nil || delay <= 0 || delay > maxWait || attempt > 0 {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
+	}
+}
+
 // resolve binds every user credential to a live grant in the same snapshot.
 // A used code or refresh token is returned so the owner can detect reuse.
-func (l Ledger) resolve(ctx context.Context, r store.Reader, id model.Digest, kind model.TokenKind, now time.Time) (model.Token, model.Grant, error) {
+func (l Ledger) resolve(ctx context.Context, s *tokenSnapshot, id model.Digest, kind model.TokenKind) (model.Token, model.Grant, error) {
+	r, now := s.reader, s.now
 	tok, err := r.Token(ctx, id)
 	if errors.Is(err, model.ErrNotFound) {
 		return model.Token{}, model.Grant{}, nil
@@ -33,8 +65,25 @@ func (l Ledger) resolve(ctx context.Context, r store.Reader, id model.Digest, ki
 	if g.ID != tok.GrantID || g.Issuer != l.Issuer || !g.RevokedAt.IsZero() || !now.Before(g.Deadline()) {
 		return model.Token{}, model.Grant{}, nil
 	}
-	if kind != model.KindCode && !g.Active(now) || kind == model.KindRefresh && g.FamilyID == "" {
+	if kind == model.KindRefresh && (g.FamilyID == "" || g.ActivatedAt.IsZero() || g.ExpiresAt.IsZero()) {
 		return model.Token{}, model.Grant{}, nil
+	}
+	// A consumed refresh token is evidence of reuse, never a credential
+	// for issuance. A backward step must not hide it from its owner.
+	reused := kind == model.KindRefresh && !tok.UsedAt.IsZero()
+	if kind != model.KindCode && !reused {
+		// After rotation the credential can be newer than its grant.
+		start := g.ActivatedAt
+		if tok.IssuedAt.After(start) {
+			start = tok.IssuedAt
+		}
+		if now.Before(start) {
+			s.wait = start.Sub(now)
+			return model.Token{}, model.Grant{}, nil
+		}
+		if !g.Active(now) {
+			return model.Token{}, model.Grant{}, nil
+		}
 	}
 	if !g.Standalone && !g.Allows(tok.Audience, tok.Scopes) {
 		return model.Token{}, model.Grant{}, nil
@@ -53,9 +102,9 @@ func (l Ledger) resolve(ctx context.Context, r store.Reader, id model.Digest, ki
 func (l Ledger) lookup(ctx context.Context, id model.Digest, kind model.TokenKind) (model.Token, model.Grant, error) {
 	var tok model.Token
 	var g model.Grant
-	err := l.Store.View(ctx, func(r store.Reader) error {
+	err := l.inspect(ctx, func(s *tokenSnapshot) error {
 		var err error
-		tok, g, err = l.resolve(ctx, r, id, kind, l.now())
+		tok, g, err = l.resolve(ctx, s, id, kind)
 		return err
 	})
 	if err != nil || g.ID == "" {
@@ -90,7 +139,7 @@ func (l Ledger) publish(ctx context.Context, in RefreshIssue) (bool, error) {
 	err := l.Store.Update(ctx, func(t store.Tx) error {
 		issued = false
 		now := l.now()
-		code, g, err := l.resolve(ctx, t, model.Digest(in.GrantID), model.KindCode, now)
+		code, g, err := l.resolve(ctx, &tokenSnapshot{reader: t, now: now}, model.Digest(in.GrantID), model.KindCode)
 		if err != nil || g.ID != in.GrantID || g.SessionRef != in.SessionRef || !g.Standalone && g.GrantType != model.GrantTypeAuthorizationCode {
 			return err
 		}
@@ -171,9 +220,9 @@ func issueAccess(ctx context.Context, tx store.Tx, g model.Grant, id model.Diges
 func (l Ledger) InspectAccessToken(ctx context.Context, key string) (AccessToken, error) {
 	var out AccessToken
 	var parents []model.Grant
-	err := l.Store.View(ctx, func(r store.Reader) error {
+	err := l.inspect(ctx, func(s *tokenSnapshot) error {
 		var err error
-		out, parents, err = l.resolveAccess(ctx, r, model.Digest(key), l.now())
+		out, parents, err = l.resolveAccess(ctx, s, model.Digest(key))
 		return err
 	})
 	if err != nil || out.ID == "" {
@@ -191,8 +240,8 @@ func (l Ledger) InspectAccessToken(ctx context.Context, key string) (AccessToken
 
 // Walk a bounded chain in one snapshot. Parent revocation takes effect
 // immediately without a fan-out write or an additional reverse index.
-func (l Ledger) resolveAccess(ctx context.Context, r store.Reader, id model.Digest, now time.Time) (AccessToken, []model.Grant, error) {
-	tok, g, err := l.resolve(ctx, r, id, model.KindAccess, now)
+func (l Ledger) resolveAccess(ctx context.Context, s *tokenSnapshot, id model.Digest) (AccessToken, []model.Grant, error) {
+	tok, g, err := l.resolve(ctx, s, id, model.KindAccess)
 	if err != nil || g.ID == "" {
 		return AccessToken{}, nil, err
 	}
@@ -205,7 +254,7 @@ func (l Ledger) resolveAccess(ctx context.Context, r store.Reader, id model.Dige
 		if !g.ValidParent() {
 			return AccessToken{}, nil, nil
 		}
-		t, owner, err := l.resolve(ctx, r, p.TokenHash, model.KindAccess, now)
+		t, owner, err := l.resolve(ctx, s, p.TokenHash, model.KindAccess)
 		if err != nil || owner.ID != p.GrantID || owner.FamilyID != p.FamilyID || owner.Parent.Depth != p.Depth-1 ||
 			owner.Subject != g.Subject || owner.SessionRef != g.SessionRef || tok.ExpiresAt.After(t.ExpiresAt) || !model.ScopeSubset(tok.Scopes, t.Scopes) {
 			return AccessToken{}, nil, err

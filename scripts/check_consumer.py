@@ -13,7 +13,7 @@ parser.add_argument("--preview", action="store_true", help="assemble all local m
 source = parser.add_mutually_exclusive_group()
 source.add_argument("--released", action="store_true", help="test the coordinated stable release pinned by the adapters")
 source.add_argument("--candidate", action="store_true", help="test the coordinated RC pinned by the adapters, including storetest and both engines")
-source.add_argument("--migration", action="store_true", help="check mixed versions and rehearse migration from v0.1.x through v0.10.0")
+source.add_argument("--migration", action="store_true", help="check mixed versions and rehearse migration from v0.1.x through v0.10.1")
 source.add_argument("--version", help="override the version for all selected modules")
 parser.add_argument("modules", nargs="*", help="module directories (default: all public modules, submodules only for --version)")
 args = parser.parse_args()
@@ -81,7 +81,7 @@ def migrations():
         if len(versions) != 1:
             parser.error(f"expected one maintenance version for {path}")
         legacy[manifest_at(mod.parent)["Module"]["Path"]] = versions[0]
-    for version in ("v0.10.0", "v0.9.0", "v0.8.0", "v0.7.0", "v0.6.1", "v0.6.0", "v0.5.0", "v0.4.0", "v0.3.0", "v0.2.0", None):
+    for version in ("v0.10.1", "v0.10.0", "v0.9.0", "v0.8.0", "v0.7.0", "v0.6.1", "v0.6.0", "v0.5.0", "v0.4.0", "v0.3.0", "v0.2.0", None):
         if version == target:
             continue
         baseline = dict.fromkeys(legacy, version) if version else legacy
@@ -102,6 +102,15 @@ def verify(work, env, expected, tests):
     for test in tests:
         if f"--- PASS: {test} " not in result.stdout:
             raise SystemExit(f"{work.name}: {test} did not run")
+    if use_local and core_name + "/contrib/fosite" in expected:
+        # The independent host must inherit the cache selection from the
+        # adapter, without a workspace, local replacement or host-side pin.
+        from dependencies import CACHE, validate_version
+
+        for req in manifest_at(root / "contrib/fosite")["Require"]:
+            if req["Path"] == CACHE:
+                validate_version(work.name, CACHE, req["Version"])
+                expected[CACHE] = req["Version"]
     for module, want in expected.items():
         selected = json.loads(subprocess.check_output([go, "list", "-m", "-json", module],
                                                       cwd=work, env=env))

@@ -10,7 +10,7 @@ from pathlib import Path
 
 
 def run(go, env, core, stable, current):
-    patch = stable[core] == "v0.10.0"
+    patch = stable[core] in ("v0.10.0", "v0.10.1")
     previous_release = patch or stable[core] == "v0.9.0"
     in_place = previous_release or stable[core] == "v0.8.0"
     domain_api = in_place or stable[core] in ("v0.6.0", "v0.6.1", "v0.7.0")
@@ -99,7 +99,7 @@ def run(go, env, core, stable, current):
                         "contrib/fosite", "contrib/zitadel", "storage/db", "storage/rdb"):
             errors[adapter] = f"{errors[adapter]}|{changed_id}" if adapter in errors else changed_id
         if patch:
-            # Every v0.10.0 pairing must build. Never classify a failed
+            # Every v0.10.x pairing must build. Never classify a failed
             # build as expected merely because an older baseline rejects it.
             errors.clear()
         for module, old in stable.items():
@@ -148,7 +148,7 @@ def run(go, env, core, stable, current):
                       r"has no field or method (?:Set|Get|Delete|UI|LookupClient|Consent)\b|too many arguments in call to fosite.NewService")
                 if patch:
                     selected(host, versions)
-                    print("PASS v0.10.0 host source unchanged", flush=True)
+                    print("PASS", stable[core], "host source unchanged", flush=True)
             name = "old" if legacy else "new"
             (host / "host_test.go").write_bytes(fixture("host_test.go", legacy))
             (host / "directory.go").write_bytes(fixture(previous if legacy else "current.go", legacy))

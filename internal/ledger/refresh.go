@@ -86,7 +86,7 @@ func (l Ledger) RotateRefresh(c context.Context, in Rotation) (RefreshGrant, boo
 		rotated = false
 		out = RefreshGrant{}
 		now := l.now()
-		rt, g, e := l.resolve(c, t, model.Digest(oldRefreshHash), model.KindRefresh, now)
+		rt, g, e := l.resolve(c, &tokenSnapshot{reader: t, now: now}, model.Digest(oldRefreshHash), model.KindRefresh)
 		if e != nil || g.ID == "" || g.ClientID != in.ClientID {
 			return e
 		}
