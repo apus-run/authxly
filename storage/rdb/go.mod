@@ -4,7 +4,7 @@ go 1.27
 
 require (
 	github.com/alicebob/miniredis/v2 v2.40.0
-	github.com/apus-run/authxly v1.0.0-rc.1
+	github.com/apus-run/authxly v1.0.0-rc.2
 	github.com/apus-run/gala/components/rdb v0.21.3
 	github.com/redis/go-redis/v9 v9.23.0
 )

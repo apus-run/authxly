@@ -2,7 +2,7 @@
 
 All notable changes to `authxly` are documented in this file.
 
-## [1.0.0-rc.2] - Unreleased
+## [1.0.0-rc.2] - 2026-12-31
 
 - Stop back-channel logout delivery at any redirect. Register the final HTTPS URL. Only HTTP 200 and 204 acknowledge delivery.
 - Reject missing OIDC success callbacks before consuming state. Distinguish misconfigured Authnly sessions from inactive sessions and fail closed for typed-nil host dependencies.

@@ -8,11 +8,11 @@ replace github.com/apus-run/authxly/contrib/fosite => ../../contrib/fosite
 
 require (
 	github.com/apus-run/authnly v0.2.1
-	github.com/apus-run/authxly v1.0.0-rc.1
-	github.com/apus-run/authxly/contrib/fosite v1.0.0-rc.1
-	github.com/apus-run/authxly/contrib/oidcclient v1.0.0-rc.1
-	github.com/apus-run/authxly/contrib/zitadel v1.0.0-rc.1
-	github.com/apus-run/authxly/storage/db v1.0.0-rc.1
+	github.com/apus-run/authxly v1.0.0-rc.2
+	github.com/apus-run/authxly/contrib/fosite v1.0.0-rc.2
+	github.com/apus-run/authxly/contrib/oidcclient v1.0.0-rc.2
+	github.com/apus-run/authxly/contrib/zitadel v1.0.0-rc.2
+	github.com/apus-run/authxly/storage/db v1.0.0-rc.2
 	github.com/apus-run/authzly v1.0.0
 	github.com/apus-run/gala/components/db v0.21.3
 	github.com/coreos/go-oidc/v3 v3.14.1

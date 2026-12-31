@@ -1,10 +1,10 @@
 # Authxly 发布与验收记录
 
-[v1.0.0-rc.1](#v100-rc1-候选版验收) 已发布，沿用 [v0.10.2](#53-正式版本安装验收) 的公开接口和存储布局。升级前请阅读[切换与回退方案](../tasks/spec-authxly-api-migration.md#v0100-升级与回退)。稳定版复验见 [v0.10.2 验收报告](https://github.com/apus-run/authxly/blob/1ec639c5ef072bfd5d24000392c2f3046259ec78/docs/RELEASE_CANDIDATE.md)。
+[v1.0.0-rc.2](#v100-rc2-候选版验收) 已发布，沿用 [v0.10.2](#53-正式版本安装验收) 的公开接口和存储布局。升级前请阅读[切换与回退方案](../tasks/spec-authxly-api-migration.md#v0100-升级与回退)。稳定版复验见 [v0.10.2 验收报告](https://github.com/apus-run/authxly/blob/1ec639c5ef072bfd5d24000392c2f3046259ec78/docs/RELEASE_CANDIDATE.md)。
 
-## v1.0.0-rc.2 本地验收
+## v1.0.0-rc.2 候选版验收
 
-本节对应开发分支的 `v1.0.0-rc.2` 文件代理，已发布的候选版仍为 rc.1。Go 公开接口、最低版本、SQL 表和索引、Redis 键与版本格式、队列载荷均保持不变。无需重建存储。切换时仍须停写并交接最新检查点。
+根模块及七个子模块统一发布为 `v1.0.0-rc.2`。Go 公开接口、最低版本、SQL 表和索引、Redis 键与版本格式、队列载荷均保持不变。无需重建存储。切换时仍须停写并交接最新检查点。
 
 | 升级核对 | rc.2 的行为 |
 |---|---|
@@ -14,9 +14,19 @@
 | 存储 | SQL 队列出现无效负计数返回冲突。MySQL 只有核实原行及租约内容后才接受零变化。内存按键稳定处理相同到期时间。Redis 复用本次事务已读取的值和缺失结果 |
 | 性能 | [重复读基准与协议对照](STORAGE_BENCHMARKS.md)记录适用场景和分配成本。SQL 会话反射实验未显示稳定耗时收益，保留原有上下文判断 |
 
-### rc.2 候选包与回退
+### rc.2 远端复验
 
-2026-12-31，macOS arm64。先运行 `python3 scripts/check_consumer.py --preview`，随后在隔离副本中将八个模块统一为 `v1.0.0-rc.2`，按依赖顺序生成本地文件代理，再执行 `--candidate` 和 `--migration`。主工作区的模块清单保持 rc.1。以下是本地候选包验证，未推送 rc.2 标签。
+在 `v1.0.0-rc.2` 标签下执行。显式指定候选版本，检查独立宿主和从 rc.1 到维护版的各条迁移与回退路径。
+
+```sh
+python3 scripts/check_api.py
+GOPROXY=direct python3 scripts/check_consumer.py --candidate
+GOPROXY=direct python3 scripts/check_consumer.py --migration
+```
+
+### rc.2 发布前本地验收
+
+2026-12-31，macOS arm64。先运行 `python3 scripts/check_consumer.py --preview`，随后在隔离副本中将八个模块统一为 `v1.0.0-rc.2`，按依赖顺序生成本地文件代理，再执行 `--candidate` 和 `--migration`。本节仅记录发布前使用本地候选包进行的验证。
 
 | 项目 | 复验结果 |
 |---|---|
@@ -397,7 +407,7 @@ python3 scripts/check_api.py
 
 ### 5.3 正式版本安装验收
 
-以下 §5.3 至 §5.5 对应稳定版 v0.10.2。复跑使用该标签下的脚本和示例。当前候选版请使用[候选版命令](#v100-rc1-候选版验收)。
+以下 §5.3 至 §5.5 对应稳定版 v0.10.2。复跑使用该标签下的脚本和示例。当前候选版请使用[候选版命令](#v100-rc2-候选版验收)。
 
 根模块与七个公开子模块统一使用 `v0.10.2`，例如数据库适配器标签为 `storage/db/v0.10.2`。脚本从 [Fosite 清单](../contrib/fosite/go.mod)读取目标版本并检查各模块的内部依赖。
 

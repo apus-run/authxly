@@ -1,6 +1,6 @@
 # Authxly 破坏性 API 改版与迁移方案
 
-> **v1.0.0-rc.1 候选版已发布。** 从 v0.10.x 升级可沿用宿主源码和原存储分区。切换或回退时先停写，交接检查点并核对在途任务。以下 v0.10.0 接口迁移步骤同样适用于从 v0.9.0 升级到 v1.0.0-rc.1。历史接口见对应 Git 标签。参见[独立安装](../docs/RELEASE_CANDIDATE.md#53-正式版本安装验收)及[迁移回退演练](../docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)。
+> **v1.0.0-rc.2 候选版已发布。** 从 rc.1 或 v0.10.x 升级可沿用宿主源码和原存储分区。切换或回退时先停写，交接检查点并核对在途任务。以下 v0.10.0 接口迁移步骤同样适用于从 v0.9.0 升级到 v1.0.0-rc.2。历史接口见对应 Git 标签。参见[独立安装](../docs/RELEASE_CANDIDATE.md#53-正式版本安装验收)及[迁移回退演练](../docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)。
 
 ## v0.10.0 升级与回退
 
@@ -244,7 +244,7 @@ type Store interface {
 
 ```sh
 export GOWORK=off
-version=v1.0.0-rc.1
+version=v1.0.0-rc.2
 base=github.com/apus-run/authxly
 go get "$base@$version" "$base/storage/db@$version" "$base/storage/rdb@$version" \
   "$base/contrib/authnly@$version" "$base/contrib/authzly@$version" \

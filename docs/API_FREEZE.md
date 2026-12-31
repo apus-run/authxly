@@ -1,6 +1,6 @@
-# v1.0.0-rc.1 公开接口冻结
+# v1.0.0-rc.2 公开接口冻结
 
-本轮保留 [v0.10.2](https://github.com/apus-run/authxly/commit/97c515d42a0226d628de2e8b6d131e23dd610856) 的公开接口。候选版到 v1.0.0 正式版期间，连兼容性新增也要先重新评估冻结范围。八个模块已统一到 `v1.0.0-rc.1`。使用候选版时请显式指定该版本，最新稳定版仍为 v0.10.2。
+本轮保留 [v0.10.2](https://github.com/apus-run/authxly/commit/97c515d42a0226d628de2e8b6d131e23dd610856) 的公开接口。候选版到 v1.0.0 正式版期间，连兼容性新增也要先重新评估冻结范围。八个模块已统一到 `v1.0.0-rc.2`。使用候选版时请显式指定该版本，最新稳定版仍为 v0.10.2。
 
 ## 范围
 
@@ -24,7 +24,7 @@
 
 ## rc.2 的兼容边界
 
-rc.2 继续使用 rc.1 冻结的接口和存储布局。错误处理更严格，升级前核对退出地址、签名请求的外层参数、成功回调和会话索引。具体变化见[本地验收](RELEASE_CANDIDATE.md#v100-rc2-本地验收)。开发分支的 `--preview` 只在文件代理中构造 rc.2，发布清单仍引用已发布的 rc.1。
+rc.2 继续使用 rc.1 冻结的接口和存储布局。错误处理更严格，升级前核对退出地址、签名请求的外层参数、成功回调和会话索引。具体变化见[候选版验收](RELEASE_CANDIDATE.md#v100-rc2-候选版验收)。
 
 八个模块保留[既有最低版本](RELEASE_CANDIDATE.md#3-模块与依赖)。根模块为 Go 1.25.0，ZITADEL 为 1.26.0，SQL 和 Redis 为 1.27，其余四个适配器为 1.27.5。按 [Go 工具链规则](https://go.dev/doc/toolchain)复核时，`authnly v0.2.1`、`authzly v1.0.0` 要求 1.27.5，Fosite 适配器也直接依赖二者。对 `contrib/oidcclient` 运行 `GOWORK=off go mod tidy -go=1.27 -diff` 仅显示 go 指令变化。它的 1.27.5 下限沿用冻结决定，未据此宣称更低版本已经得到验证。
 
@@ -43,7 +43,7 @@ python3 scripts/check_consumer.py --preview
 
 [独立宿主验证](../scripts/check_consumer.py)关闭工作区，检查实际选版、模块校验和及执行结果。`--preview` 在临时文件代理中使用候选版本，覆盖独立安装和全量迁移。rc.1 和 v0.10.x 宿主先只升级依赖，用旧宿主源码编译并运行授权、机器授权示例及退出测试，然后在另一个临时目录完成正式切换和回退。旧版本缺少的交接探针由本仓库提供。
 
-在候选标签的检出目录执行以下命令，远端安装及迁移结果见[候选版验收记录](RELEASE_CANDIDATE.md#v100-rc1-候选版验收)。
+在候选标签的检出目录执行以下命令，远端安装及迁移结果见[候选版验收记录](RELEASE_CANDIDATE.md#v100-rc2-候选版验收)。
 
 ```sh
 GOPROXY=direct python3 scripts/check_consumer.py --candidate
