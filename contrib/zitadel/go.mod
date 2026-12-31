@@ -5,7 +5,7 @@ go 1.26.0
 require github.com/zitadel/oidc/v3 v3.56.0
 
 require (
-	github.com/apus-run/authxly v0.7.0
+	github.com/apus-run/authxly v0.8.0
 	github.com/bmatcuk/doublestar/v4 v4.10.7 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/go-chi/chi/v5 v5.5.0 // indirect

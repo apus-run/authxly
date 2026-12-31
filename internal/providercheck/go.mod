@@ -8,11 +8,11 @@ replace github.com/apus-run/authxly/contrib/fosite => ../../contrib/fosite
 
 require (
 	github.com/apus-run/authnly v0.2.1
-	github.com/apus-run/authxly v0.7.0
-	github.com/apus-run/authxly/contrib/fosite v0.7.0
-	github.com/apus-run/authxly/contrib/oidcclient v0.7.0
-	github.com/apus-run/authxly/contrib/zitadel v0.7.0
-	github.com/apus-run/authxly/storage/db v0.7.0
+	github.com/apus-run/authxly v0.8.0
+	github.com/apus-run/authxly/contrib/fosite v0.8.0
+	github.com/apus-run/authxly/contrib/oidcclient v0.8.0
+	github.com/apus-run/authxly/contrib/zitadel v0.8.0
+	github.com/apus-run/authxly/storage/db v0.8.0
 	github.com/apus-run/authzly v1.0.0
 	github.com/apus-run/gala/components/db v0.21.3
 	github.com/coreos/go-oidc/v3 v3.14.1
@@ -24,6 +24,7 @@ require (
 
 require (
 	cel.dev/expr v0.25.2 // indirect
+	filippo.io/edwards25519 v1.2.0 // indirect
 	github.com/antlr4-go/antlr/v4 v4.13.0 // indirect
 	github.com/apus-run/gala/components/retry v0.21.0 // indirect
 	github.com/asaskevich/govalidator v0.0.0-20230301143203-a9d515a09cc2 // indirect
@@ -42,6 +43,7 @@ require (
 	github.com/go-jose/go-jose/v4 v4.1.9 // indirect
 	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
+	github.com/go-sql-driver/mysql v1.11.0 // indirect
 	github.com/go-viper/mapstructure/v2 v2.4.0 // indirect
 	github.com/gobuffalo/pop/v6 v6.1.1 // indirect
 	github.com/gogo/protobuf v1.3.2 // indirect
@@ -61,6 +63,7 @@ require (
 	github.com/jackc/puddle/v2 v2.2.3 // indirect
 	github.com/jinzhu/inflection v1.0.0 // indirect
 	github.com/jinzhu/now v1.1.5 // indirect
+	github.com/mattn/go-sqlite3 v1.14.22 // indirect
 	github.com/mattn/goveralls v0.0.12 // indirect
 	github.com/mohae/deepcopy v0.0.0-20170929034955-c48cc78d4826 // indirect
 	github.com/muhlemmer/gu v0.3.1 // indirect

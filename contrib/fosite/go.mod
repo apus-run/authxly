@@ -4,8 +4,8 @@ go 1.27.5
 
 require (
 	github.com/apus-run/authnly v0.2.1
-	github.com/apus-run/authxly v0.7.0
-	github.com/apus-run/authxly/storage/db v0.7.0
+	github.com/apus-run/authxly v0.8.0
+	github.com/apus-run/authxly/storage/db v0.8.0
 	github.com/apus-run/authzly v1.0.0
 	github.com/apus-run/gala/components/authn v0.21.3
 	github.com/apus-run/gala/components/authz v0.21.3
@@ -69,6 +69,7 @@ require (
 	github.com/jinzhu/inflection v1.0.0 // indirect
 	github.com/jinzhu/now v1.1.5 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
+	github.com/mattn/go-sqlite3 v1.14.22 // indirect
 	github.com/mattn/goveralls v0.0.12 // indirect
 	github.com/microsoft/go-mssqldb v1.9.5 // indirect
 	github.com/mohae/deepcopy v0.0.0-20170929034955-c48cc78d4826 // indirect
