@@ -2,7 +2,7 @@
 
 All notable changes to `authxly` are documented in this file.
 
-## [Unreleased] — 0.10.0
+## [0.10.0] - 2026-12-31
 
 - **Breaking**. Create an Authority with New(Config) and share it between the provider, interactions, device verification, admin and workers. Fosite extensions belong to its HTTP config. Fosite signing uses a single KeySet.
 - Define records in model and transactional ports in store. Use typed IDs for client metadata, decisions and session callbacks. Registration and queue configuration errors are distinguishable from authorization denials.

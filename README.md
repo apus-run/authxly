@@ -2,7 +2,7 @@
 
 Authxly 是可嵌入 Go 应用的 OAuth 2.0、OpenID Connect 和 SSO 协议库。宿主提供账号、会话、授权策略和页面。根模块只使用 Go 标准库，协议引擎和持久存储按需引入。
 
-> **v0.10.0 开发版**　安装命令指向[已发布的 v0.9.0](https://github.com/apus-run/authxly/tree/v0.9.0)。本分支示例使用 Authority 和强类型 ID。试用请在工作区执行 `./verify.sh --workspace`，见[升级与回退](tasks/spec-authxly-api-migration.md#v0100-升级与回退)。
+> **v0.10.0 已发布。** 请同步升级所用模块。使用 Authority 统一装配，领域类型和存储端口分别由 [model](model) 和 [store](store) 定义。从 v0.9.0、v0.8.0 升级可沿用原分区，更早版本需要隔离迁移。见[升级与回退](tasks/spec-authxly-api-migration.md#v0100-升级与回退)。
 
 Fosite 和 ZITADEL 账本适配器共用 [Interactions](interactions.go) 和[同一套宿主页](examples/hostui.go)。策略先裁剪可选范围，用户再选择批准范围。记忆同意和离线授权均需显式选择。
 
@@ -12,12 +12,12 @@ Fosite 和 ZITADEL 账本适配器共用 [Interactions](interactions.go) 和[同
 
 ```sh
 # 保护业务 API，或只使用协议核心
-go get github.com/apus-run/authxly@v0.9.0
+go get github.com/apus-run/authxly@v0.10.0
 
 # 按需安装提供方或上游 OIDC 客户端
-go get github.com/apus-run/authxly/contrib/fosite@v0.9.0
-go get github.com/apus-run/authxly/contrib/zitadel@v0.9.0
-go get github.com/apus-run/authxly/contrib/oidcclient@v0.9.0
+go get github.com/apus-run/authxly/contrib/fosite@v0.10.0
+go get github.com/apus-run/authxly/contrib/zitadel@v0.10.0
+go get github.com/apus-run/authxly/contrib/oidcclient@v0.10.0
 ```
 
 | 业务需求 | 从这里开始 |
@@ -136,9 +136,10 @@ for {
 ./verify.sh --root-only
 ./verify.sh --workspace
 go run scripts/public_api.go | diff -u PUBLIC-API.txt -
-python3 scripts/check_consumer.py --preview
+GOPROXY=direct python3 scripts/check_consumer.py --released
+GOPROXY=direct python3 scripts/check_consumer.py --migration
 ```
 
 - [协议规格](docs/SPEC.md)说明路由、交互、存储和恢复契约。[轻量接入决策](tasks/spec-authxly-kiss.md)记录参考项目与取舍。
 - [发布与验收记录](docs/RELEASE_CANDIDATE.md)列出测试证据、复跑条件、[正式版本](docs/RELEASE_CANDIDATE.md#53-正式版本安装验收)和已知限制。
-- [公开 API 快照](PUBLIC-API.txt)覆盖八个模块的十五个公开包。使用完整历史标签和已有依赖缓存进行独立安装及迁移预演。正式标签源码使用 `--released` 和 `--migration`。版本变更见 [CHANGELOG](CHANGELOG.md)。
+- [公开 API 快照](PUBLIC-API.txt)覆盖八个模块的十五个公开包。迁移演练需要完整历史标签。开发时可用 `python3 scripts/check_consumer.py --preview` 预演。版本变更见 [CHANGELOG](CHANGELOG.md)。

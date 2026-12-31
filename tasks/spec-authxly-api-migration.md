@@ -1,6 +1,6 @@
 # Authxly 破坏性 API 改版与迁移方案
 
-> **v0.10.0 开发版**　当前正式版为 v0.9.0。本节说明从正式版升级到工作区版本的方法。历史版本的接口见对应 Git 标签。
+> **v0.10.0 已发布。** 本节说明从 v0.9.0 升级到 v0.10.0 的方法。历史接口见对应 Git 标签。参见[独立安装](../docs/RELEASE_CANDIDATE.md#53-正式版本安装验收)及[迁移回退演练](../docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)。
 
 ## v0.10.0 升级与回退
 
@@ -244,7 +244,7 @@ type Store interface {
 
 ```sh
 export GOWORK=off
-version=v0.9.0
+version=v0.10.0
 base=github.com/apus-run/authxly
 go get "$base@$version" "$base/storage/db@$version" "$base/storage/rdb@$version" \
   "$base/contrib/authnly@$version" "$base/contrib/authzly@$version" \
