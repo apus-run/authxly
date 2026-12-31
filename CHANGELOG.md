@@ -2,7 +2,7 @@
 
 All notable changes to `authxly` are documented in this file.
 
-## [Unreleased] — 0.9.0
+## [0.9.0] - 2026-12-31
 
 - **Breaking**. Internalize Ledger and issuance inputs. Use Admin for management, Consents and DeliverOrdered. Replace ClientView with Client. An omitted directory selects the local store.
 - Split trusted Interactions from FormInteractions. Login and consent resume once in the original browser. Reserve the issuer-relative /interaction/resume endpoint. Use FormPrompt for HTTP pages.

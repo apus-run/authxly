@@ -1,6 +1,6 @@
 # Authxly 破坏性 API 改版与迁移方案
 
-> **正式版为 v0.8.0。** 先按[存储切换说明](#v080-存储升级与回退)准备新分区。 请先核对[新版换发接口及回退要求](#v070-升级与回退)。 从 v0.6.0 升级先看[补丁说明](#v061-升级与回退)。从更早版本升级请看[领域存储改造](#v060-接入与回退)。 从 v0.4.0 升级请先看[接入与回退](#v050-接入与回退)。从 v0.3.0 升级请看[第四阶段必改项](#第四阶段必改项)。从 v0.2.0 升级还需完成[交互改造](#第三阶段必改项)。从 v0.1.x 升级时先迁移[客户端和存储](#v020-必改项)。参见[正式版本安装](../docs/RELEASE_CANDIDATE.md#53-正式版本安装验收)和[迁移回退演练](../docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)。
+> **正式版为 v0.9.0。** 请先核对[交互和管理接口](#v090-升级与回退)。从 v0.7.0 及更早版本升级，还须按[存储切换说明](#v080-存储升级与回退)准备新分区。历次破坏性改动按版本列在下方。参见[独立安装](../docs/RELEASE_CANDIDATE.md#53-正式版本安装验收)和[迁移回退演练](../docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)。
 
 ## v0.9.0 升级与回退
 
@@ -224,7 +224,7 @@ type Store interface {
 
 ```sh
 export GOWORK=off
-version=v0.8.0
+version=v0.9.0
 base=github.com/apus-run/authxly
 go get "$base@$version" "$base/storage/db@$version" "$base/storage/rdb@$version" \
   "$base/contrib/authnly@$version" "$base/contrib/authzly@$version" \
@@ -307,7 +307,7 @@ go test -mod=readonly -race ./...
 
 ### 演练结果与复跑
 
-在开发分支使用 `python3 scripts/check_consumer.py --preview`。发布后在对应标签执行 `GOPROXY=direct python3 scripts/check_consumer.py --migration`。v0.8.0 在同一份 SQLite 数据库试运行和回退，旧宿主复核新版撤销、会话阻断和一次性退出效果。脚本关闭工作区，不使用本地替换。维护线至 v0.7.0 的八套宿主均使用隔离分区。迁移时按旧队列有效范围重建新队列，核对重复导入结果，写入后回退必须用最新状态建立恢复分区。结果、依赖条件和边界见[验收记录 §5.5](../docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)。演练仅操作临时测试数据。生产环境必须单独确认数据清单、密钥、检查点和切流授权。
+在 v0.9.0 标签源码中执行 `GOPROXY=direct python3 scripts/check_consumer.py --migration`。v0.8.0 在同一份 SQLite 数据库试运行和回退，旧宿主复核新版撤销、会话阻断和一次性退出效果。脚本关闭工作区，不使用本地替换。维护线至 v0.7.0 的八套宿主均使用隔离分区。迁移时按旧队列有效范围重建新队列，核对重复导入结果，写入后回退必须用最新状态建立恢复分区。结果、依赖条件和边界见[验收记录 §5.5](../docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)。演练仅操作临时测试数据。生产环境必须单独确认数据清单、密钥、检查点和切流授权。
 
 ### 模块发布顺序
 

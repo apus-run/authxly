@@ -2,7 +2,7 @@
 
 Authxly 是可嵌入 Go 应用的 OAuth 2.0、OpenID Connect 和 SSO 协议库。宿主提供账号、会话、授权策略和页面。根模块只使用 Go 标准库，协议引擎和持久存储按需引入。
 
-> **v0.9.0 开发版**　安装命令指向正式版 [v0.8.0](https://github.com/apus-run/authxly/tree/v0.8.0)。本分支示例采用新接口，在工作区运行 `./verify.sh --workspace` 验证。请先阅读[迁移说明](tasks/spec-authxly-api-migration.md#v090-升级与回退)。
+> **v0.9.0 已发布。** 宿主通过 Admin 管理状态，通过 Interactions 处理登录与同意。请同步升级所用模块。从 v0.8.0 升级可沿用原分区，切换前需排空在途交互。更早版本仍需隔离迁移。见[升级与回退](tasks/spec-authxly-api-migration.md#v090-升级与回退)。
 
 Fosite 和 ZITADEL 账本适配器共用 [Interactions](interactions.go) 和[同一套宿主页](examples/hostui.go)。策略先裁剪可选范围，用户再选择批准范围。记忆同意和离线授权均需显式选择。
 
@@ -12,12 +12,12 @@ Fosite 和 ZITADEL 账本适配器共用 [Interactions](interactions.go) 和[同
 
 ```sh
 # 保护业务 API，或只使用协议核心
-go get github.com/apus-run/authxly@v0.8.0
+go get github.com/apus-run/authxly@v0.9.0
 
 # 按需安装提供方或上游 OIDC 客户端
-go get github.com/apus-run/authxly/contrib/fosite@v0.8.0
-go get github.com/apus-run/authxly/contrib/zitadel@v0.8.0
-go get github.com/apus-run/authxly/contrib/oidcclient@v0.8.0
+go get github.com/apus-run/authxly/contrib/fosite@v0.9.0
+go get github.com/apus-run/authxly/contrib/zitadel@v0.9.0
+go get github.com/apus-run/authxly/contrib/oidcclient@v0.9.0
 ```
 
 | 业务需求 | 从这里开始 |
