@@ -3,7 +3,7 @@ module github.com/apus-run/authxly/contrib/oidcclient
 go 1.27.5
 
 require (
-	github.com/apus-run/authxly v0.10.1
+	github.com/apus-run/authxly v0.10.2
 	github.com/coreos/go-oidc/v3 v3.14.1
 	golang.org/x/oauth2 v0.38.0
 )

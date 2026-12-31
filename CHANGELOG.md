@@ -2,7 +2,7 @@
 
 All notable changes to `authxly` are documented in this file.
 
-## [0.10.2] - Unreleased
+## [0.10.2] - 2026-12-31
 
 - After a small backward clock step, close the read snapshot and wait up to 100 ms before rechecking a user access or refresh token once. Preserve revocation on reuse of a consumed refresh token.
 - Pin the upstream Ristretto revision used with Fosite and remove the retraction exception. See [dependency checks](docs/DEPENDENCIES.md).

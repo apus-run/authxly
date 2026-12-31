@@ -2,7 +2,7 @@
 
 本文说明当前实现的输入、状态变化和失败语义。[README](../README.md)提供安装与示例，[轻量接入决策](../tasks/spec-authxly-kiss.md)记录取舍，[发布记录](RELEASE_CANDIDATE.md)维护版本、引擎差异和测试证据。公开签名以 [Go 源码](../provider.go) 和[根模块 API 快照](../PUBLIC-API.txt)为准。
 
-> **v0.10.1 正式版**　公开领域类型由 [model](../model) 定义。[store](../store) 的三个事务入口保持不变。接口替换和停写步骤见[迁移指南](../tasks/spec-authxly-api-migration.md#v0100-升级与回退)。
+> **v0.10.2 正式版**　公开领域类型由 [model](../model) 定义。[store](../store) 的三个事务入口保持不变。接口替换和停写步骤见[迁移指南](../tasks/spec-authxly-api-migration.md#v0100-升级与回退)。
 
 ## 1. 角色与扩展
 
