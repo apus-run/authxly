@@ -1,0 +1,32 @@
+name: Stability
+on:
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Run duration per store in seconds (1–7200)
+        required: true
+        type: number
+        default: 3600
+permissions:
+  contents: read
+jobs:
+  stability:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.work
+          cache-dependency-path: '**/go.sum'
+      - name: Select PostgreSQL binaries
+        run: pg_config --bindir >> "$GITHUB_PATH"
+      - name: Verify recovery on isolated instances
+        run: AUTHXLY_PG=1 AUTHXLY_REDIS_RESTART=1 ./scripts/recovery.sh
+      - name: Exercise protocol, delivery and recovery
+        env:
+          SOAK_SECONDS: ${{ inputs.seconds }}
+          SOAK_STORES: memory,sqlite,postgres
+        run: |
+          [[ "$SOAK_SECONDS" =~ ^[1-9][0-9]{0,3}$ ]] && ((SOAK_SECONDS <= 7200)) || exit 2
+          ./scripts/soak.sh

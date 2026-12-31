@@ -64,7 +64,7 @@ func (r *reader) Count(ctx context.Context, q string) (uint64, error) {
 		return 0, err
 	}
 	var n uint64
-	err := r.raw.WithContext(ctx).Raw("SELECT count(*) FROM "+r.table+"_jobs WHERE ns=? AND q=?", r.ns, q).Row().Scan(&n)
+	err := r.session(ctx).Raw("SELECT count(*) FROM "+r.table+"_jobs WHERE ns=? AND q=?", r.ns, q).Row().Scan(&n)
 	return n, r.dbErr(err)
 }
 
@@ -126,7 +126,7 @@ func (r *reader) selectRows(ctx context.Context, f kv.Filter, include []string) 
 			q += " SKIP LOCKED"
 		}
 	}
-	rows, err := r.raw.WithContext(ctx).Raw(q, args...).Rows()
+	rows, err := r.session(ctx).Raw(q, args...).Rows()
 	if err != nil {
 		return nil, r.dbErr(err)
 	}
@@ -146,7 +146,7 @@ func (r *reader) selectRows(ctx context.Context, f kv.Filter, include []string) 
 
 func (t *tx) tail(ctx context.Context, q string) (uint64, error) {
 	var n uint64
-	err := t.raw.WithContext(ctx).Raw("SELECT tail FROM "+t.table+"_order WHERE ns=? AND q=?", t.ns, q).Row().Scan(&n)
+	err := t.session(ctx).Raw("SELECT tail FROM "+t.table+"_order WHERE ns=? AND q=?", t.ns, q).Row().Scan(&n)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
@@ -230,7 +230,7 @@ func (t *tx) Select(ctx context.Context, f kv.Filter) ([]port.Job, error) {
 // Allocate under a queue-local transactional row lock. An auto-increment
 // column alone can publish a smaller cursor after a larger one commits.
 func (t *tx) next(ctx context.Context, name string) (uint64, error) {
-	g := t.raw.WithContext(ctx)
+	g := t.session(ctx)
 	q := "INSERT INTO " + t.table + "_order(ns,q,tail) VALUES (?,?,1)"
 	if t.dialect == "mysql" {
 		if err := g.Exec(q+" ON DUPLICATE KEY UPDATE tail=tail+1", t.ns, name).Error; err != nil {
@@ -244,7 +244,7 @@ func (t *tx) next(ctx context.Context, name string) (uint64, error) {
 }
 
 func (t *tx) flushJobs(ctx context.Context) error {
-	g := t.raw.WithContext(ctx)
+	g := t.session(ctx)
 	for _, op := range t.ops {
 		j := op.job
 		var result *gorm.DB

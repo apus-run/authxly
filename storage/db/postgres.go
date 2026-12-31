@@ -46,7 +46,7 @@ func (t *tx) guardKeys(ctx context.Context) error {
 		}
 		values := strings.TrimSuffix(strings.Repeat("(?::bigint,?::boolean),", len(keys)), ",")
 		q := "SELECT CASE WHEN writing THEN pg_advisory_xact_lock(id) ELSE pg_advisory_xact_lock_shared(id) END FROM (VALUES " + values + ") AS guards(id,writing) ORDER BY id"
-		if err := t.raw.WithContext(ctx).Exec(q, args...).Error; err != nil {
+		if err := t.session(ctx).Exec(q, args...).Error; err != nil {
 			return err
 		}
 	}

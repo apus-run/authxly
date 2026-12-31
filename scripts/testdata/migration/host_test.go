@@ -125,12 +125,12 @@ func TestCutover(t *testing.T) {
 			t.Fatal("administrative logout missing before handoff")
 		}
 		check(t, update(ctx, s, func(tx ax.Tx) error { return tx.StateTx().Set(ctx, "effect/cutover", []byte("accepted")) }))
-		check(t, ax.Checkpoint(ctx, s, "live", "new-frozen"))
 		if phase == "live08" || phase == "live09" {
 			check(t, l.RevokeClientGrants(ctx, "web"))
 			h.active(t, state.Old, false)
 			h.active(t, state.New, false)
 		}
+		check(t, ax.Checkpoint(ctx, s, "live", "new-frozen"))
 	default:
 		t.Fatal("unexpected phase")
 	}

@@ -15,6 +15,7 @@ import (
 
 	galadb "github.com/apus-run/gala/components/db"
 	galaredis "github.com/apus-run/gala/components/rdb"
+	"github.com/redis/go-redis/v9"
 	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
 	"gorm.io/driver/sqlite"
@@ -28,7 +29,7 @@ import (
 	redisstore "github.com/apus-run/authxly/storage/rdb"
 )
 
-// This harness also compiles against v0.7.0. Count attempts at the public
+// Count attempts at the public
 // callback boundary, including the first attempt of every logical write.
 type counted struct {
 	ax.Store
@@ -40,7 +41,7 @@ func (s *counted) Update(c context.Context, fn func(ax.Tx) error) error {
 	return s.Store.Update(c, func(t ax.Tx) error { s.attempts.Add(1); return fn(t) })
 }
 
-func backend(b *testing.B, name string) ax.Store {
+func backend(b testing.TB, name string) ax.Store {
 	id := "bench_" + strings.ToLower(rand.Text())
 	var dialect gorm.Dialector
 	switch name {
@@ -52,8 +53,18 @@ func backend(b *testing.B, name string) ax.Store {
 		dialect = mysql.Open(os.Getenv("AUTHXLY_MYSQL_DSN"))
 	case "postgres":
 		dialect = postgres.Open("sslmode=disable")
-	case "redis":
-		p, err := galaredis.New(&galaredis.Options{Addr: os.Getenv("AUTHXLY_REDIS")})
+	case "redis", "redis-cluster":
+		var p galaredis.Provider
+		var err error
+		if name == "redis-cluster" {
+			cli := redis.NewClusterClient(&redis.ClusterOptions{Addrs: strings.Split(os.Getenv("AUTHXLY_REDIS_CLUSTER"), ","), MaxRedirects: -1})
+			p, err = galaredis.NewFromUniversalClient(cli)
+			if err != nil {
+				_ = cli.Close()
+			}
+		} else {
+			p, err = galaredis.New(&galaredis.Options{Addr: os.Getenv("AUTHXLY_REDIS")})
+		}
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -86,8 +97,8 @@ func BenchmarkProtocol(b *testing.B) {
 		b.Run("postgres", func(b *testing.B) { flow(b, "postgres") })
 		return
 	}
-	for _, name := range []string{"memory", "sqlite", "mysql", "redis"} {
-		if name == "mysql" && os.Getenv("AUTHXLY_MYSQL_DSN") == "" || name == "redis" && os.Getenv("AUTHXLY_REDIS") == "" {
+	for _, name := range []string{"memory", "sqlite", "mysql", "redis", "redis-cluster"} {
+		if name == "mysql" && os.Getenv("AUTHXLY_MYSQL_DSN") == "" || name == "redis" && os.Getenv("AUTHXLY_REDIS") == "" || name == "redis-cluster" && os.Getenv("AUTHXLY_REDIS_CLUSTER") == "" {
 			continue
 		}
 		b.Run(name, func(b *testing.B) { flow(b, name) })

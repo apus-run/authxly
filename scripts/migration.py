@@ -10,8 +10,9 @@ from pathlib import Path
 
 
 def run(go, env, core, stable, current):
-    in_place = stable[core] in ("v0.8.0","v0.9.0")
-    previous_release = stable[core] == "v0.9.0"
+    patch = stable[core] == "v0.10.0"
+    previous_release = patch or stable[core] == "v0.9.0"
+    in_place = previous_release or stable[core] == "v0.8.0"
     domain_api = in_place or stable[core] in ("v0.6.0", "v0.6.1", "v0.7.0")
     grouped = domain_api or stable[core] in ("v0.4.0", "v0.5.0")
     shared_ui = grouped or stable[core] == "v0.3.0"
@@ -97,6 +98,10 @@ def run(go, env, core, stable, current):
         for adapter in ("contrib/authnly", "contrib/authzly", "contrib/oidcclient",
                         "contrib/fosite", "contrib/zitadel", "storage/db", "storage/rdb"):
             errors[adapter] = f"{errors[adapter]}|{changed_id}" if adapter in errors else changed_id
+        if patch:
+            # Every v0.10.0 pairing must build. Never classify a failed
+            # build as expected merely because an older baseline rejects it.
+            errors.clear()
         for module, old in stable.items():
             if module == core:
                 continue
@@ -138,20 +143,26 @@ def run(go, env, core, stable, current):
                 subprocess.run([go, "mod", "edit", *(f"-require={k}@{v}" for k, v in versions.items())],
                                cwd=host, env=env, check=True)
                 build(host, ["test", "-race", "-mod=mod", "-run", "^$", "."],
-                      r"undefined: (?:ax|authxly)\.(?:Ledger|ClientView|Consent|Update|Namespace|ProtectStore|Dependencies|Extensions)|"
+                      None if patch else r"undefined: (?:ax|authxly)\.(?:Ledger|ClientView|Consent|Update|Namespace|ProtectStore|Dependencies|Extensions)|"
                       r"undefined: (?:f|fosite)\.Client|assignment mismatch: 1 variable but db.New returns 2 values|cannot use .*Prompt|unknown field (?:Login|Status|Refresh|EndSession|AllowService|GrantIssued|UI|Consent|Device|Policy)\b|"
                       r"has no field or method (?:Set|Get|Delete|UI|LookupClient|Consent)\b|too many arguments in call to fosite.NewService")
+                if patch:
+                    selected(host, versions)
+                    print("PASS v0.10.0 host source unchanged", flush=True)
             name = "old" if legacy else "new"
             (host / "host_test.go").write_bytes(fixture("host_test.go", legacy))
             (host / "directory.go").write_bytes(fixture(previous if legacy else "current.go", legacy))
             if not legacy or not maintenance:
                 (host / "registration.go").write_bytes(fixture("registration.go", legacy))
             if in_place:
-                rollback = host / ("rollback09_test.go" if previous_release else "rollback08_test.go")
-                if legacy:
-                    rollback.write_bytes((fixtures / rollback.name).read_bytes())
-                else:
-                    rollback.unlink()
+                files = ["rollback08_test.go"]
+                if previous_release:
+                    files = ["previous_test.go", "rollback10_test.go" if patch else "rollback09_test.go"]
+                for file in files:
+                    if legacy:
+                        (host / file).write_bytes((fixtures / file).read_bytes())
+                    else:
+                        (host / file).unlink()
             for path in ("examples/service_test.go", "scripts/testdata/logout_test.go",
                          "scripts/testdata/zitadel/provider_test.go"):
                 # Only the legacy examples need the old API. The current
@@ -179,24 +190,24 @@ def run(go, env, core, stable, current):
 
         if previous_release:
             def previous_host(phase):
-                result = subprocess.run([root / "old", "-test.run=^(TestHost09|TestLogoutFailure|Example_service)$",
+                result = subprocess.run([root / "old", "-test.run=^(TestPreviousHost|TestLogoutFailure|Example_service)$",
                                          "-test.v", "-test.timeout=45s"], cwd=root, env=dict(env, AX_PHASE=phase),
                                         text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
                 if result.returncode or any(f"--- PASS: {case} " not in result.stdout
-                                            for case in ("TestHost09","TestLogoutFailure","Example_service")):
-                    raise SystemExit(f"v0.9.0 {phase} failed\n{result.stdout}")
-                if phase == "recover09":
+                                            for case in ("TestPreviousHost","TestLogoutFailure","Example_service")):
+                    raise SystemExit(f"{stable[core]} {phase} failed\n{result.stdout}")
+                if phase == "recover":
                     print(next(line.strip() for line in result.stdout.splitlines() if "administrative logout:" in line))
                 print("PASS old", phase, flush=True)
 
-            previous_host("seed09")
+            previous_host("seed")
             frozen = (root / "old.db").read_bytes()
             exercise("new", "old", "trial09")
             if frozen != (root / "old.db").read_bytes():
-                raise RuntimeError("read-only v0.9 trial changed data")
-            previous_host("before09")
+                raise RuntimeError("read-only in-place trial changed data")
+            previous_host("before")
             exercise("new", "old", "live09")
-            previous_host("recover09")
+            previous_host("recover")
             return
 
         exercise("old", "old", "seed")

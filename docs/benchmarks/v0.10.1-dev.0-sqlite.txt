@@ -1,0 +1,56 @@
+goos: darwin
+goarch: arm64
+cpu: Apple M4
+BenchmarkProtocol/sqlite           	    1000	   2254518 ns/op	      7593 approve-p99-us	       443.6 flows/s	       937.9 inspect-p99-us	      8850 redeem-p99-us	      6767 refresh-p99-us	         0 retries/100writes	  276955 B/op	    4169 allocs/op
+BenchmarkProtocol/sqlite-4         	    1000	   1103556 ns/op	      7555 approve-p99-us	       906.2 flows/s	       345.1 inspect-p99-us	      8274 redeem-p99-us	      6845 refresh-p99-us	         0 retries/100writes	  279468 B/op	    4179 allocs/op
+BenchmarkProtocol/sqlite-8         	    1000	   1015270 ns/op	      9065 approve-p99-us	       985.0 flows/s	       377.5 inspect-p99-us	      8216 redeem-p99-us	      8509 refresh-p99-us	         0 retries/100writes	  284528 B/op	    4197 allocs/op
+PASS
+goos: darwin
+goarch: arm64
+cpu: Apple M4
+BenchmarkProtocol/sqlite           	    1000	   1157344 ns/op	      5087 approve-p99-us	       864.0 flows/s	       358.5 inspect-p99-us	      5541 redeem-p99-us	      4415 refresh-p99-us	         0 retries/100writes	  279978 B/op	    4174 allocs/op
+BenchmarkProtocol/sqlite-4         	    1000	   1107873 ns/op	      9520 approve-p99-us	       902.6 flows/s	       287.9 inspect-p99-us	     10567 redeem-p99-us	      9508 refresh-p99-us	         0 retries/100writes	  279283 B/op	    4178 allocs/op
+BenchmarkProtocol/sqlite-8         	    1000	    956960 ns/op	      8301 approve-p99-us	      1045 flows/s	       289.5 inspect-p99-us	      8042 redeem-p99-us	      8732 refresh-p99-us	         0 retries/100writes	  281162 B/op	    4185 allocs/op
+PASS
+goos: darwin
+goarch: arm64
+cpu: Apple M4
+BenchmarkProtocol/sqlite           	    1000	   2035064 ns/op	     11850 approve-p99-us	       491.4 flows/s	       265.4 inspect-p99-us	      8155 redeem-p99-us	      8166 refresh-p99-us	         0 retries/100writes	  277172 B/op	    4169 allocs/op
+BenchmarkProtocol/sqlite-4         	    1000	   1246955 ns/op	     12972 approve-p99-us	       802.0 flows/s	       215.8 inspect-p99-us	     12554 redeem-p99-us	     12036 refresh-p99-us	         0 retries/100writes	  279501 B/op	    4178 allocs/op
+BenchmarkProtocol/sqlite-8         	    1000	   1241915 ns/op	     13684 approve-p99-us	       805.2 flows/s	       332.5 inspect-p99-us	     30791 redeem-p99-us	     11267 refresh-p99-us	         0 retries/100writes	  283771 B/op	    4194 allocs/op
+PASS
+goos: darwin
+goarch: arm64
+cpu: Apple M4
+BenchmarkProtocol/sqlite           	    1000	   1291567 ns/op	      9996 approve-p99-us	       774.3 flows/s	       189.8 inspect-p99-us	      8889 redeem-p99-us	       693.5 refresh-p99-us	         0 retries/100writes	  277139 B/op	    4167 allocs/op
+BenchmarkProtocol/sqlite-4         	    1000	   1686461 ns/op	     15413 approve-p99-us	       593.0 flows/s	       426.7 inspect-p99-us	     13619 redeem-p99-us	     13623 refresh-p99-us	         0 retries/100writes	  279290 B/op	    4179 allocs/op
+BenchmarkProtocol/sqlite-8         	    1000	   1576600 ns/op	     16216 approve-p99-us	       634.3 flows/s	       516.8 inspect-p99-us	     17237 redeem-p99-us	     15676 refresh-p99-us	         0 retries/100writes	  284073 B/op	    4196 allocs/op
+PASS
+goos: darwin
+goarch: arm64
+cpu: Apple M4
+BenchmarkProtocol/sqlite           	    1000	   1663981 ns/op	     11040 approve-p99-us	       601.0 flows/s	       361.2 inspect-p99-us	      7277 redeem-p99-us	      7380 refresh-p99-us	         0 retries/100writes	  277353 B/op	    4168 allocs/op
+BenchmarkProtocol/sqlite-4         	    1000	   1256594 ns/op	     11187 approve-p99-us	       795.8 flows/s	       306.5 inspect-p99-us	     11400 redeem-p99-us	     10860 refresh-p99-us	         0 retries/100writes	  279249 B/op	    4178 allocs/op
+BenchmarkProtocol/sqlite-8         	    1000	   1022314 ns/op	     10385 approve-p99-us	       978.2 flows/s	       287.2 inspect-p99-us	     10155 redeem-p99-us	      9948 refresh-p99-us	         0 retries/100writes	  283777 B/op	    4194 allocs/op
+PASS
+goos: darwin
+goarch: arm64
+cpu: Apple M4
+BenchmarkProtocol/sqlite           	    1000	   1236907 ns/op	      8083 approve-p99-us	       808.5 flows/s	       210.1 inspect-p99-us	      7584 redeem-p99-us	      5878 refresh-p99-us	         0 retries/100writes	  279772 B/op	    4174 allocs/op
+BenchmarkProtocol/sqlite-4         	    1000	   1014011 ns/op	      9352 approve-p99-us	       986.2 flows/s	       255.6 inspect-p99-us	      9110 redeem-p99-us	      9117 refresh-p99-us	         0 retries/100writes	  279301 B/op	    4177 allocs/op
+BenchmarkProtocol/sqlite-8         	    1000	   1311359 ns/op	     21907 approve-p99-us	       762.6 flows/s	       305.6 inspect-p99-us	     21467 redeem-p99-us	     22641 refresh-p99-us	         0 retries/100writes	  281244 B/op	    4185 allocs/op
+PASS
+goos: darwin
+goarch: arm64
+cpu: Apple M4
+BenchmarkProtocol/sqlite           	    1000	   1337797 ns/op	     10371 approve-p99-us	       747.5 flows/s	       200.8 inspect-p99-us	     10106 redeem-p99-us	      9487 refresh-p99-us	         0 retries/100writes	  277525 B/op	    4169 allocs/op
+BenchmarkProtocol/sqlite-4         	    1000	   1130910 ns/op	     11571 approve-p99-us	       884.2 flows/s	       142.6 inspect-p99-us	     11594 redeem-p99-us	     11578 refresh-p99-us	         0 retries/100writes	  279684 B/op	    4179 allocs/op
+BenchmarkProtocol/sqlite-8         	    1000	   1278931 ns/op	     14650 approve-p99-us	       781.9 flows/s	       321.2 inspect-p99-us	     13927 redeem-p99-us	     13445 refresh-p99-us	         0 retries/100writes	  284591 B/op	    4197 allocs/op
+PASS
+goos: darwin
+goarch: arm64
+cpu: Apple M4
+BenchmarkProtocol/sqlite           	    1000	   1328508 ns/op	     10825 approve-p99-us	       752.7 flows/s	       264.9 inspect-p99-us	     10288 redeem-p99-us	      8660 refresh-p99-us	         0 retries/100writes	  279040 B/op	    4172 allocs/op
+BenchmarkProtocol/sqlite-4         	    1000	   1118549 ns/op	     11421 approve-p99-us	       894.0 flows/s	       198.0 inspect-p99-us	     11662 redeem-p99-us	     11311 refresh-p99-us	         0 retries/100writes	  279446 B/op	    4178 allocs/op
+BenchmarkProtocol/sqlite-8         	    1000	   1232029 ns/op	     13828 approve-p99-us	       811.7 flows/s	       282.1 inspect-p99-us	     14142 redeem-p99-us	     14465 refresh-p99-us	         0 retries/100writes	  281920 B/op	    4188 allocs/op
+PASS

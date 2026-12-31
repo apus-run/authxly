@@ -2,6 +2,12 @@
 
 All notable changes to `authxly` are documented in this file.
 
+## [0.10.1] - Unreleased
+
+- Queue SQLite publication per Store after releasing the read snapshot. Reuse SQL transaction contexts and repeated point reads. Public signatures and storage layouts are unchanged.
+- Verify dependency selections and upstream retractions across ten modules. Track the [Fosite cache dependency](docs/DEPENDENCIES.md) explicitly.
+- Check unchanged v0.10.0 host builds and in-place rollback. Add [multi-store runs and recovery drills](docs/STABILITY.md) for PostgreSQL promotion, Redis restart and idempotent delivery.
+
 ## [0.10.0] - 2026-12-31
 
 - **Breaking**. Create an Authority with New(Config) and share it between the provider, interactions, device verification, admin and workers. Fosite extensions belong to its HTTP config. Fosite signing uses a single KeySet.

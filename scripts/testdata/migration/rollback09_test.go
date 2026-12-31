@@ -1,107 +1,23 @@
-// This fixture runs only with the unmodified v0.9.0 host and modules.
+// Compiled only with the v0.9.0 host and its pinned modules.
 package consumer
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
-	"encoding/json"
-	"errors"
-	"os"
 	"testing"
 
-	galadb "github.com/apus-run/gala/components/db"
-	"gorm.io/driver/sqlite"
-
 	ax "github.com/apus-run/authxly"
-	"github.com/apus-run/authxly/contrib/oidcclient"
 	db "github.com/apus-run/authxly/storage/db"
+	galadb "github.com/apus-run/gala/components/db"
 )
 
-func TestHost09(t *testing.T) {
-	ctx := t.Context()
-	phase := os.Getenv("AX_PHASE")
-	if phase != "seed09" && phase != "before09" && phase != "recover09" {
-		t.Fatal("run the migration script in an isolated directory")
-	}
-	p, err := galadb.NewDB(sqlite.Open("old.db"))
-	check(t, err)
-	defer p.Close()
-	s := db.New(p)
-	admin, err := ax.NewAdmin(issuer, s)
-	check(t, err)
-	l := localState{admin, s}
-	if phase == "seed09" {
-		check(t, s.Migrate(ctx))
-		key, err := rsa.GenerateKey(rand.Reader, 2048)
-		check(t, err)
-		state := handoff{Secret: rand.Text() + rand.Text(), Protocol: rand.Text() + rand.Text(), SigningKey: x509.MarshalPKCS1PrivateKey(key)}
-		client, err := admin.SaveClient(ctx, registration())
-		check(t, err)
-		state.Revision = client.Revision
-		hash, err := ax.HashClientSecret(state.Secret)
-		check(t, err)
-		check(t, admin.SaveClientSecrets(ctx, "web", []ax.ClientSecret{{ID: "key", Hash: hash}}))
-		disabled := registration()
-		disabled.ID = "disabled"
-		disabled.Enabled = false
-		_, err = admin.SaveClient(ctx, disabled)
-		check(t, err)
-		check(t, admin.SetSubjectEnabled(ctx, "disabled", false))
-		links := oidcclient.StoreLinker{Store: s}
-		check(t, links.Link(ctx, oidcclient.ExternalIdentity{Issuer: "https://upstream.example", Subject: "account"}, "alice"))
-		check(t, admin.Consents().Save(ctx, ax.ConsentKey{Subject: "alice", ClientID: "web", ClientRevision: client.Revision, Audience: "api"}, ax.RememberedConsent{Scopes: []string{"read"}}))
-		h := newHost(t, l, state, "alice")
-		state.Old = h.issue(t)
-		h.active(t, state.Old, true)
-		// Leave a committed receipt and a released event for the next process.
-		retry := errors.New("redeliver")
-		_, err = admin.DeliverOrdered(ctx, 1, func(c context.Context, e ax.Event) error {
-			state.EventID = e.ID
-			check(t, ax.UpdateOnce(c, s, e.ID, func(tx ax.Tx) error { return tx.StateTx().Set(c, "effect/"+e.ID, []byte("once")) }))
-			return retry
-		})
-		if !errors.Is(err, retry) || state.EventID == "" {
-			t.Fatalf("stage delivery: %v", err)
-		}
-		data, err := json.Marshal(state)
-		check(t, err)
-		check(t, os.WriteFile("state.json", data, 0600))
-		check(t, ax.Checkpoint(ctx, s, "", "frozen"))
-		return
-	}
-	var state handoff
-	data, err := os.ReadFile("state.json")
-	check(t, err)
-	check(t, json.Unmarshal(data, &state))
-	h := newHost(t, l, state, "alice")
-	if phase == "before09" {
-		check(t, ax.Ready(ctx, s, "frozen"))
-		h.active(t, state.Old, true)
-		check(t, ax.Checkpoint(ctx, s, "frozen", "retired"))
-		return
-	}
-	check(t, ax.Ready(ctx, s, "new-frozen"))
-	h.active(t, state.Old, false)
-	h.active(t, state.New, false)
-	check(t, ax.UpdateOnce(ctx, s, state.EventID, func(ax.Tx) error { return errors.New("lost receipt") }))
-	calls := 0
-	for range 2 {
-		check(t, admin.RetryLogout(ctx, "active", func(context.Context, string) error { calls++; return nil }))
-	}
-	events := 0
-	_, err = admin.DeliverOrdered(ctx, 100, func(_ context.Context, e ax.Event) error {
-		if e.Kind == ax.EventSessionEnded && e.Reference == "active" {
-			events++
-		}
-		return nil
-	})
-	check(t, err)
-	if events != 1 || calls != 1 {
-		t.Fatalf("logout events=%d effects=%d", events, calls)
-	}
-	t.Logf("administrative logout: events=%d effects=%d", events, calls)
-	h.session = "fresh"
-	h.active(t, h.issue(t), true)
+func openPrevious(t *testing.T, p galadb.Provider) *db.Store {
+	return db.New(p)
+}
+
+func ordered(a *ax.Admin) func(context.Context, int, ax.Deliver) (int, error) {
+	return a.DeliverOrdered
+}
+
+func countEnd(n *int) ax.EndSession {
+	return func(context.Context, string) error { (*n)++; return nil }
 }

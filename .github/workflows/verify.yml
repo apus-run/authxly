@@ -13,3 +13,6 @@ jobs:
           cache-dependency-path: '**/go.sum'
       - run: ./verify.sh --workspace
       - run: go run scripts/public_api.go | diff -u PUBLIC-API.txt -
+      - run: python3 scripts/test_dependencies.py
+      - run: python3 scripts/dependencies.py
+      - run: SOAK_SECONDS=3 RACE=1 ./scripts/soak.sh

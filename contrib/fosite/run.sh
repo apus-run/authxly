@@ -32,6 +32,27 @@ done
 echo "standby $syncstate"
 psql -XAtc 'show synchronous_commit'
 psql -XAt -p 55440 -c 'select pg_is_in_recovery()'
+if [[ "${1:-}" == "--recovery" ]]; then
+  export AX_RECOVERY_STORE=postgres
+  go test -c -mod=readonly -o "$tmp/probe" ../../scripts/testdata/recovery_test.go
+  rc=0
+  AX_RECOVERY_PHASE=seed "$tmp/probe" -test.timeout=45s -test.v || rc=$?
+  if [[ "$rc" != 42 ]]; then
+    echo "expected child exit 42, got $rc" >&2
+    exit 1
+  fi
+  [[ "$(psql -XAt -p 55440 -c 'select pg_is_in_recovery()')" == t ]]
+  pg_ctl -D "$tmp/data" -m immediate -w stop
+  pg_ctl -D "$tmp/replica" -w promote
+  [[ "$(psql -XAt -p 55440 -c 'select pg_is_in_recovery()')" == f ]]
+  PGPORT=55440 AX_RECOVERY_PHASE=recover "$tmp/probe" -test.timeout=45s -test.v
+  exit
+fi
+if [[ "${1:-}" == "--soak" ]]; then
+  shift
+  go test "$@" ../../scripts/testdata/{protocol_bench,soak}_test.go
+  exit
+fi
 if [[ "${1:-}" == "--protocol" ]]; then
   shift
   go test -mod=readonly -timeout=10m "$@" ../../scripts/testdata/protocol_bench_test.go

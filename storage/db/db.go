@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"sync"
 	"time"
@@ -39,9 +40,10 @@ func WithTable(name string) Option {
 // Store adapts a caller-owned gala/components/db.Provider to authxly.Store.
 type Store struct {
 	*kv.Store
-	publishing sync.Map
-	provider   db.Provider
-	table      string
+	publishing   sync.Map
+	sqliteWriter chan struct{}
+	provider     db.Provider
+	table        string
 }
 
 var _ ax.Store = (*Store)(nil)
@@ -54,8 +56,9 @@ func New(provider db.Provider, opts ...Option) (*Store, error) {
 		return nil, fmt.Errorf("storage/db: nil gala db provider: %w", ax.ErrInvalid)
 	}
 	s := &Store{
-		provider: provider,
-		table:    defaultTable,
+		provider:     provider,
+		table:        defaultTable,
+		sqliteWriter: make(chan struct{}, 1),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -207,7 +210,12 @@ func (d driver) transaction(ctx context.Context, ns string, write *publication, 
 	if g.Error != nil {
 		return false, g.Error
 	}
-	t := &tx{reader: reader{ctx: ctx, raw: g, table: d.s.table, ns: ns, dialect: dialect}, changes: make(map[string]*change), reads: make(map[string][]byte)}
+	t := &tx{reader: reader{ctx: ctx, raw: g, table: d.s.table, ns: ns, dialect: dialect}}
+	if !ro {
+		t.changes = make(map[string]*change)
+		t.reads = make(map[string][]byte)
+	}
+	var sqliteWriter bool
 	defer func() {
 		if t.raw != nil {
 			rollback := t.raw.Rollback().Error
@@ -216,6 +224,10 @@ func (d driver) transaction(ctx context.Context, ns string, write *publication, 
 				retry = false
 				err = errors.Join(err, rollback)
 			}
+		}
+		// Releasing earlier can wake another writer while SQL still owns the lock.
+		if sqliteWriter {
+			<-d.s.sqliteWriter
 		}
 	}()
 	if err := fn(t); err != nil {
@@ -249,6 +261,20 @@ func (d driver) transaction(ctx context.Context, ns string, write *publication, 
 			}
 			defer release()
 			write.hot = &k
+		}
+	}
+	// SQLite permits one writer per database. Queue only publication for
+	// this Store, after releasing the snapshot connection and before acquiring
+	// another. The database still arbitrates writers from other stores/processes.
+	if dialect == "sqlite" {
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case d.s.sqliteWriter <- struct{}{}:
+			sqliteWriter = true
+		}
+		if err := ctx.Err(); err != nil {
+			return false, err
 		}
 	}
 	isolation = sql.LevelSerializable
@@ -329,6 +355,16 @@ func (r *reader) check(ctx context.Context) error {
 	return ctx.Err()
 }
 
+// Begin already bound this session to the transaction context. Avoid a
+// second GORM statement clone unless the caller supplied another context.
+// Context implementations can contain non-comparable values.
+func (r *reader) session(ctx context.Context) *gorm.DB {
+	if reflect.ValueOf(ctx).Comparable() && r.raw.Statement.Context == ctx {
+		return r.raw
+	}
+	return r.raw.WithContext(ctx)
+}
+
 func (r *reader) dbErr(err error) error {
 	if conflict(err) {
 		r.abort = fmt.Errorf("storage/db: serialization aborted: %w", err)
@@ -342,7 +378,7 @@ func (r *reader) Get(ctx context.Context, k string) ([]byte, error) {
 		return nil, err
 	}
 	var v []byte
-	err := r.raw.WithContext(ctx).Raw("SELECT v FROM "+r.table+" WHERE ns=? AND k=?", r.ns, k).Row().Scan(&v)
+	err := r.session(ctx).Raw("SELECT v FROM "+r.table+" WHERE ns=? AND k=?", r.ns, k).Row().Scan(&v)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ax.ErrNotFound
 	}
@@ -386,6 +422,14 @@ func (t *tx) Get(ctx context.Context, k string) ([]byte, error) {
 		if v.deleted {
 			return nil, ax.ErrNotFound
 		}
+	}
+	// Reuse the immutable snapshot retained for commit validation. A nil
+	// entry denotes absence, distinct from a present zero-length value.
+	if prior, ok := t.reads[k]; ok {
+		if prior == nil {
+			return nil, ax.ErrNotFound
+		}
+		return bytes.Clone(prior), nil
 	}
 	b, err := t.reader.Get(ctx, k)
 	if err == nil || errors.Is(err, ax.ErrNotFound) {
@@ -433,7 +477,7 @@ func (t *tx) Expire(ctx context.Context, k string, at time.Time) error {
 }
 
 func (t *tx) flush(ctx context.Context) error {
-	g := t.raw.WithContext(ctx)
+	g := t.session(ctx)
 	for _, k := range slices.Sorted(maps.Keys(t.changes)) {
 		v := t.changes[k]
 		if v.deleted {
@@ -477,7 +521,7 @@ func (t *tx) Due(ctx context.Context, at time.Time, n int) ([]string, error) {
 		if lock && t.dialect != "sqlite" {
 			q += " FOR UPDATE SKIP LOCKED"
 		}
-		err := t.raw.WithContext(c).Raw(q, t.ns, at.UnixNano(), n).Scan(&keys).Error
+		err := t.session(c).Raw(q, t.ns, at.UnixNano(), n).Scan(&keys).Error
 		return keys, t.dbErr(err)
 	}
 	keys, err := find(ctx, false)
@@ -499,7 +543,7 @@ func (t *tx) validate(ctx context.Context) (bool, error) {
 		keys := slices.Sorted(maps.Keys(t.reads))
 		// Chunk large cleanup read sets to stay below bind-variable limits.
 		for group := range slices.Chunk(keys, 500) {
-			rows, err := t.raw.WithContext(ctx).Raw("SELECT k,v FROM "+t.table+" WHERE ns=? AND k IN ? ORDER BY k", t.ns, group).Rows()
+			rows, err := t.session(ctx).Raw("SELECT k,v FROM "+t.table+" WHERE ns=? AND k IN ? ORDER BY k", t.ns, group).Rows()
 			if err != nil {
 				return false, err
 			}
