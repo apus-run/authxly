@@ -2,7 +2,7 @@
 
 All notable changes to `authxly` are documented in this file.
 
-## [0.10.1] - Unreleased
+## [0.10.1] - 2026-12-31
 
 - Queue SQLite publication per Store after releasing the read snapshot. Reuse SQL transaction contexts and repeated point reads. Public signatures and storage layouts are unchanged.
 - Verify dependency selections and upstream retractions across ten modules. Track the [Fosite cache dependency](docs/DEPENDENCIES.md) explicitly.
