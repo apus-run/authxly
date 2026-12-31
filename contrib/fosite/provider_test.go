@@ -2,6 +2,7 @@ package fosite
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -10,21 +11,41 @@ import (
 
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/internal/ledger"
+	"github.com/apus-run/authxly/internal/protocol"
 	"github.com/apus-run/authxly/storage/memory"
 )
 
 func TestClientBoundary(t *testing.T) {
 	ctx := context.Background()
-	reg, err := ax.NewStaticClients(ax.StaticClient{Secret: random(), Client: ax.Client{ID: "third", Revision: "1", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode, ax.GrantTypeRefreshToken}, Audiences: []string{"api"}, RedirectURIs: []string{"https://app.example.org/cb"}, Scopes: []string{"read", "openid", "offline_access"}}})
+	reg, err := ax.NewStaticClients(ax.StaticClient{
+		Secret: random(),
+		Client: ax.Client{
+			ID:           "third",
+			Revision:     "1",
+			Enabled:      true,
+			GrantTypes:   []ax.GrantType{ax.GrantTypeAuthorizationCode, ax.GrantTypeRefreshToken},
+			Audiences:    []string{"api"},
+			RedirectURIs: []string{"https://app.example.org/cb"},
+			Scopes:       []string{"read", "openid", "offline_access"},
+		},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := Config{registry: reg, Audience: "api"}
+	c := providerConfig{host: protocol.Host{ClientRegistry: reg}, Audience: "api"}
 	client, found, err := c.resolveClient(ctx, "third")
 	if err != nil || !found {
 		t.Fatal("client lookup", err)
 	}
-	q := url.Values{"client_id": {"third"}, "redirect_uri": {"https://app.example.org/cb"}, "scope": {"read"}, "state": {random()}, "code_challenge": {random()}, "code_challenge_method": {"S256"}, "response_type": {"code"}}
+	q := url.Values{
+		"client_id":             {"third"},
+		"redirect_uri":          {"https://app.example.org/cb"},
+		"scope":                 {"read"},
+		"state":                 {random()},
+		"code_challenge":        {random()},
+		"code_challenge_method": {"S256"},
+		"response_type":         {"code"},
+	}
 	if err := c.validateRegistration(client, q, nil); err != nil {
 		t.Fatal("custom client")
 	}
@@ -36,7 +57,13 @@ func TestClientBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 	q.Set("scope", "read")
-	for key, value := range map[string]string{"scope": "openid", "response_type": "token", "login_hint": "alice", "redirect_uri": "https://app.example.org/another", "code_challenge_method": "plain"} {
+	for key, value := range map[string]string{
+		"scope":                 "openid",
+		"response_type":         "token",
+		"login_hint":            "alice",
+		"redirect_uri":          "https://app.example.org/another",
+		"code_challenge_method": "plain",
+	} {
 		prev, had := q[key]
 		q.Set(key, value)
 		if err := c.validateRegistration(client, q, nil); err == nil {
@@ -59,22 +86,25 @@ func TestGrantRegistration(t *testing.T) {
 		t.Run(strings.TrimPrefix(path, "/"), func(t *testing.T) {
 			dir := ledger.Ledger{Store: memory.New()}
 			client, err := dir.SaveClient(t.Context(), ax.Client{
-				ID: "app", Enabled: true, RedirectURIs: []string{callback},
-				GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode, ax.GrantTypeDeviceCode},
-				Scopes:     []string{"read"}, Audiences: []string{"api"},
+				ID:           "app",
+				Enabled:      true,
+				RedirectURIs: []string{callback},
+				GrantTypes:   []ax.GrantType{ax.GrantTypeAuthorizationCode, ax.GrantTypeDeviceCode},
+				Scopes:       []string{"read"},
+				Audiences:    []string{"api"},
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
 			registry := &changingClient{Ledger: dir, client: client}
-			h := Dependencies{
+			h := protocol.Host{
 				ClientRegistry: registry,
-				Extensions: ax.Extensions{
+				Extensions: protocol.Extensions{
 					PAR:    &ax.PARConfig{},
 					Device: &ax.DeviceConfig{VerificationURI: "https://id.example/device"},
 				},
 			}
-			c := Config{Issuer: "https://id.example", Audience: "api"}
+			c := providerConfig{Issuer: "https://id.example", Audience: "api"}
 			if err := c.prepareClients(&h); err != nil {
 				t.Fatal(err)
 			}
@@ -83,7 +113,14 @@ func TestGrantRegistration(t *testing.T) {
 			handle := c.beginDeviceAuth
 			if path == "/par" {
 				handle = c.pushAuthRequest
-				form = url.Values{"scope": {"read"}, "response_type": {"code"}, "code_challenge_method": {"S256"}, "code_challenge": {random()}, "state": {random()}, "redirect_uri": {callback}}
+				form = url.Values{
+					"scope":                 {"read"},
+					"response_type":         {"code"},
+					"code_challenge_method": {"S256"},
+					"code_challenge":        {random()},
+					"state":                 {random()},
+					"redirect_uri":          {callback},
+				}
 			}
 			for _, changed := range []bool{true, false} {
 				req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(form.Encode()))
@@ -118,11 +155,22 @@ func (r *changingClient) VerifySecret(ctx context.Context, _ ax.ClientID, _ stri
 }
 
 func TestExchangeOnlyClient(t *testing.T) {
-	c := Config{Issuer: "https://id.example", Audience: "api", Clients: []Client{{
-		Secret: random(), Client: ax.Client{ID: "reports", Revision: "v1", Enabled: true,
-			GrantTypes: []ax.GrantType{ax.GrantTypeTokenExchange}, Scopes: []string{"read"}, Audiences: []string{"reports"}},
-	}}}
-	var h Dependencies
+	c := providerConfig{Issuer: "https://id.example", Audience: "api"}
+	registry, err := ax.NewStaticClients(ax.StaticClient{
+		Secret: random(),
+		Client: ax.Client{
+			ID:         "reports",
+			Revision:   "v1",
+			Enabled:    true,
+			GrantTypes: []ax.GrantType{ax.GrantTypeTokenExchange},
+			Scopes:     []string{"read"},
+			Audiences:  []string{"reports"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := protocol.Host{ClientRegistry: registry}
 	if err := c.prepareClients(&h); err != nil {
 		t.Fatal(err)
 	}
@@ -134,14 +182,32 @@ func TestExchangeOnlyClient(t *testing.T) {
 
 func TestExchangeDepthConfiguration(t *testing.T) {
 	for _, depth := range []int{-1, 33} {
-		h := Dependencies{Extensions: ax.Extensions{Exchange: &ax.ExchangeConfig{
+		h := protocol.Host{Extensions: protocol.Extensions{Exchange: &ax.ExchangeConfig{
 			MaxChainDepth: depth,
 			Allow: func(context.Context, ax.TokenExchangeRequest) (ax.TokenExchangeDecision, bool, error) {
 				return ax.TokenExchangeDecision{}, false, nil
 			},
 		}}}
-		if _, err := New(Config{Secret: strings.Repeat("s", 32)}, h); err == nil || !strings.Contains(err.Error(), "MaxChainDepth") {
+		if _, err := handler(providerConfig{Secret: strings.Repeat("s", 32)}, h); err == nil || !strings.Contains(err.Error(), "MaxChainDepth") {
 			t.Fatal("invalid exchange depth", depth, err)
+		}
+	}
+}
+
+type badSigningKeys struct{ failure error }
+
+func (k badSigningKeys) SigningKey(context.Context) (ax.SigningKey, error) {
+	return ax.SigningKey{}, k.failure
+}
+func (k badSigningKeys) Keys(context.Context) ([]ax.PublicKey, error) { return nil, k.failure }
+
+func TestInvalidKeySetClassification(t *testing.T) {
+	if err := checkKeys(badSigningKeys{}); !errors.Is(err, ax.ErrInvalid) || ax.IsDenied(err) {
+		t.Fatal(err)
+	}
+	for _, err := range []error{context.DeadlineExceeded, errors.Join(ax.ErrCommitUnknown, ax.ErrDenied)} {
+		if got := checkKeys(badSigningKeys{err}); !errors.Is(got, err) || ax.IsDenied(got) {
+			t.Fatalf("lost dependency error: %v", got)
 		}
 	}
 }

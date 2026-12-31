@@ -1,4 +1,4 @@
-package ledger
+package model
 
 import (
 	"context"
@@ -67,16 +67,17 @@ type Deliver func(context.Context, Event) error
 
 // Identity represents the authenticated host user and session binding.
 type Identity struct {
-	Subject, SessionRef string
-	ACR                 string
-	AMR                 []string
-	ReauthenticatedFor  string
-	AuthTime            time.Time
+	Subject            SubjectID
+	SessionRef         SessionRef
+	ACR                string
+	AMR                []string
+	ReauthenticatedFor InteractionID
+	AuthTime           time.Time
 }
 
 // SatisfiesAuth reports whether the identity is authenticated and satisfies
 // any force-reauthentication (prompt=login) or max_age constraint for interactionID.
-func (i Identity) SatisfiesAuth(interactionID string, force bool, maxAge *time.Duration, now time.Time) bool {
+func (i Identity) SatisfiesAuth(interactionID InteractionID, force bool, maxAge *time.Duration, now time.Time) bool {
 	if i.Subject == "" || i.SessionRef == "" || i.AuthTime.IsZero() || i.AuthTime.After(now) {
 		return false
 	}
@@ -90,12 +91,12 @@ func (i Identity) SatisfiesAuth(interactionID string, force bool, maxAge *time.D
 }
 
 type SessionStatus interface {
-	Active(context.Context, string, string) (bool, error)
+	Active(context.Context, SessionRef, SubjectID) (bool, error)
 }
 
-type StatusFunc func(context.Context, string, string) (bool, error)
+type StatusFunc func(context.Context, SessionRef, SubjectID) (bool, error)
 
-func (f StatusFunc) Active(ctx context.Context, ref, sub string) (bool, error) {
+func (f StatusFunc) Active(ctx context.Context, ref SessionRef, sub SubjectID) (bool, error) {
 	if f == nil {
 		return false, ErrDenied
 	}
@@ -105,9 +106,11 @@ func (f StatusFunc) Active(ctx context.Context, ref, sub string) (bool, error) {
 // Access describes an authorization decision tuple.
 type Access struct {
 	// ClientRevision pins a previously checked registration when supplied.
-	ClientRevision              string
-	Subject, ClientID, Audience string
-	Scopes                      []string
+	ClientRevision string
+	Subject        SubjectID
+	ClientID       ClientID
+	Audience       string
+	Scopes         []string
 }
 
 // Decision limits the request to Scopes. An empty result denies access.
@@ -147,13 +150,14 @@ func (f PolicyFunc) Decide(c context.Context, a Access) (Decision, error) {
 
 // EndSession terminates the exact host session identified by sessionRef.
 // Implementations must be idempotent and never revoke other sessions.
-type EndSession func(ctx context.Context, sessionRef string) error
+type EndSession func(ctx context.Context, sessionRef SessionRef) error
 
 // ServiceIdentity identifies a non-interactive client_credentials grant request.
 // It carries no human subject or browser session.
 type ServiceIdentity struct {
-	ClientID, Audience string
-	Scopes             []string
+	ClientID ClientID
+	Audience string
+	Scopes   []string
 }
 
 // AllowService authorizes a machine-to-machine client_credentials request.
@@ -162,6 +166,7 @@ type AllowService func(context.Context, ServiceIdentity) (bool, error)
 
 // Denial carries only a bounded diagnostic. Error never exposes the reason.
 type Denial struct{ Reason Reason }
+
 type Reason string
 
 const (
@@ -173,4 +178,5 @@ const (
 )
 
 func (*Denial) Error() string { return ErrDenied.Error() }
+
 func (*Denial) Unwrap() error { return ErrDenied }

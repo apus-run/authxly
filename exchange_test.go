@@ -8,6 +8,7 @@ import (
 
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/internal/ledger"
+	"github.com/apus-run/authxly/internal/protocol"
 	"github.com/apus-run/authxly/storage/memory"
 )
 
@@ -15,7 +16,7 @@ func TestTokenExchangePolicyAndScopeGuard(t *testing.T) {
 	ctx := context.Background()
 
 	// Disabled when Exchange is nil.
-	var empty ax.Dependencies
+	var empty protocol.Host
 	if _, err := empty.AuthorizeExchange(ctx, ax.TokenExchangeRequest{
 		ClientID: "svc-a", Subject: "u1", TargetAudience: "api-b",
 	}); !errors.Is(err, ax.ErrDenied) {
@@ -23,8 +24,8 @@ func TestTokenExchangePolicyAndScopeGuard(t *testing.T) {
 	}
 
 	// Scope escalation guard: policy cannot return scope not in RequestedScopes.
-	deps := ax.Dependencies{
-		Extensions: ax.Extensions{
+	deps := protocol.Host{
+		Extensions: protocol.Extensions{
 			Exchange: &ax.ExchangeConfig{
 				Allow: func(context.Context, ax.TokenExchangeRequest) (ax.TokenExchangeDecision, bool, error) {
 					return ax.TokenExchangeDecision{
@@ -47,8 +48,8 @@ func TestTokenExchangePolicyAndScopeGuard(t *testing.T) {
 	}
 
 	// Prevent minting openid when source token lacked openid.
-	depsOpenID := ax.Dependencies{
-		Extensions: ax.Extensions{
+	depsOpenID := protocol.Host{
+		Extensions: protocol.Extensions{
 			Exchange: &ax.ExchangeConfig{
 				Allow: func(context.Context, ax.TokenExchangeRequest) (ax.TokenExchangeDecision, bool, error) {
 					return ax.TokenExchangeDecision{
@@ -69,8 +70,8 @@ func TestTokenExchangePolicyAndScopeGuard(t *testing.T) {
 	}
 
 	// Delegation rejected when AllowDelegation is false.
-	depsNoDel := ax.Dependencies{
-		Extensions: ax.Extensions{
+	depsNoDel := protocol.Host{
+		Extensions: protocol.Extensions{
 			Exchange: &ax.ExchangeConfig{
 				AllowDelegation: false,
 				Allow: func(context.Context, ax.TokenExchangeRequest) (ax.TokenExchangeDecision, bool, error) {
@@ -89,8 +90,8 @@ func TestTokenExchangePolicyAndScopeGuard(t *testing.T) {
 	}
 
 	// Valid narrowed exchange succeeds with default TTL.
-	depsOK := ax.Dependencies{
-		Extensions: ax.Extensions{
+	depsOK := protocol.Host{
+		Extensions: protocol.Extensions{
 			Exchange: &ax.ExchangeConfig{
 				AllowDelegation: true,
 				AccessTTL:       3 * time.Minute,
@@ -120,8 +121,8 @@ func TestTokenExchangePolicyAndScopeGuard(t *testing.T) {
 
 	// Operational error propagates without being masked as ErrDenied.
 	boom := errors.New("policy backend down")
-	depsErr := ax.Dependencies{
-		Extensions: ax.Extensions{
+	depsErr := protocol.Host{
+		Extensions: protocol.Extensions{
 			Exchange: &ax.ExchangeConfig{
 				Allow: func(context.Context, ax.TokenExchangeRequest) (ax.TokenExchangeDecision, bool, error) {
 					return ax.TokenExchangeDecision{}, false, boom
@@ -210,8 +211,8 @@ func TestExchangeDecisionBounds(t *testing.T) {
 		{"duplicate", "reports", "read", []string{"read", "read"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := ax.Dependencies{
-				Extensions: ax.Extensions{
+			h := protocol.Host{
+				Extensions: protocol.Extensions{
 					Exchange: &ax.ExchangeConfig{Allow: func(context.Context, ax.TokenExchangeRequest) (ax.TokenExchangeDecision, bool, error) {
 						return ax.TokenExchangeDecision{Audience: tc.audience, Scopes: []string{tc.scope}}, true, nil
 					}},
@@ -249,7 +250,7 @@ func issueSource(t *testing.T, l ledger.Ledger, ref, subject, hash string) {
 	t.Helper()
 	ctx := t.Context()
 	registerTestClient(t, l, "origin", ax.GrantTypeAuthorizationCode)
-	a := ax.Access{Subject: subject, ClientID: "origin", Audience: "api", Scopes: []string{"read"}}
+	a := ax.Access{Subject: ax.SubjectID(subject), ClientID: "origin", Audience: "api", Scopes: []string{"read"}}
 	if ok, err := l.ApproveSilent(ctx, "grant-"+hash, ref, nil, a, "https://app.example/callback"); !ok || err != nil {
 		t.Fatal(ok, err)
 	}

@@ -1,6 +1,26 @@
 # Authxly 破坏性 API 改版与迁移方案
 
-> **正式版为 v0.9.0。** 请先核对[交互和管理接口](#v090-升级与回退)。从 v0.7.0 及更早版本升级，还须按[存储切换说明](#v080-存储升级与回退)准备新分区。历次破坏性改动按版本列在下方。参见[独立安装](../docs/RELEASE_CANDIDATE.md#53-正式版本安装验收)和[迁移回退演练](../docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)。
+> **v0.10.0 开发版**　当前正式版为 v0.9.0。本节说明从正式版升级到工作区版本的方法。历史版本的接口见对应 Git 标签。
+
+## v0.10.0 升级与回退
+
+| v0.9.0 | v0.10.0 |
+|---|---|
+| `Dependencies` 和独立 `NewInteractions` | 用 `ax.New(ax.Config{...})` 绑定一次实例，再调用 `authority.Interactions()`。`Status`、`Policy`、`Consents`、`ConsentTTL` 归实例，`Browser` 负责 HTTP 交互 |
+| Fosite 的静态 Clients、ClientRegistry | `Config.Clients` 接受 `ClientRegistry`。静态列表先经 `ax.NewStaticClients` 校验。空值使用本地目录 |
+| `fosite.New(cfg, deps)` | `fosite.New(authority, cfg)`。`cfg` 只含 Secret、Browser 和引擎选项。NewDevices 与 NewLogoutNotifier 使用同一组输入 |
+| `Config.Key`、`VerificationKeys`、`Dependencies.KeySet` | `ax.Config.Keys`。静态 RSA 使用 `ax.NewRSAKeySet`，保留旧 kid 和公钥重叠期 |
+| `zitadel.NewStorage(base, deps, audience)` | `zitadel.NewStorage(base, authority, browser)`。原生 OP 与实例使用相同 issuer |
+| `Client.ID`、`Access`、`Identity`、`Prompt` 的普通字符串 | 使用 [model](../model) 下的具名 ID。会话查询接收 SessionRef 和 SubjectID，结束会话接收 SessionRef，签发回调接收 GrantID。同步修改 map 键类型及使用 any 的外部适配器 |
+| `ax.Token`、`ax.Activation`、`ax.Interaction` | `model.Token`、`model.Activation`、`model.Interaction`。事务和队列端口见 [store](../store) |
+| `ax.Job`、`ax.Claim`、`ax.QueueQuery` | `store.Job`、`store.Claim`、`store.QueueQuery` |
+| `db.New`、`rdb.New`、`kv.New` 单返回值 | 接收 `(*Store, error)` 并处理 `ErrInvalid`。数据库仍显式调用 Migrate |
+| `admin.Outbox(ctx)`、`admin.DeliverOrdered`、死信和记录开关 | `outbox := authority.Outbox()`，使用 `Status(ctx)`、`DeliverOrdered`、`DeadLetter`、`Requeue`、`Discard` 和 `SetEventRecording` |
+| `Backfill` 和 `Reclaim` | 使用 `authority.Maintenance()` 的会话参与方、退出、回执和阻断记录专用方法。更早布局先按对应版本做离线补齐 |
+
+`Authority.Admin()` 和 `Authority.Worker(cfg)` 复用同一个分区。纯管理宿主仍可用 `NewAdmin(issuer, store)`。`Admin.Clients()` 读取选定目录，外部目录的登记写入应由宿主管理。构造错误不再当作授权拒绝处理。提交结果未知时仍须先查回执。
+
+从 v0.9.0 或 v0.8.0 升级无需转换长期数据。先停止签发、管理写入和旧 Worker，排空在途交互，核对密钥和检查点。新进程只读试用后再接收写入。回退时使用包含最新撤销与回执的同一分区。不要新旧进程混写或回滚到过时备份。旧版自定义存储需按新类型重编译并跑 `storetest.Run`。v0.7.0 及更早版本仍须按下方存储章节进行隔离迁移。
 
 ## v0.9.0 升级与回退
 
@@ -26,7 +46,7 @@
 
 | 旧接口或数据 | 迁移动作 |
 |---|---|
-| 自定义 Store | 保留三个事务入口，在 Reader、Tx 中实现 [QueueReader 和 QueueTx](../internal/ledger/queue.go)。任务和业务改动必须原子提交。回调可能重跑，所有结果每轮重新赋值 |
+| 自定义 Store | 保留三个事务入口，在 Reader、Tx 中实现 [QueueReader 和 QueueTx](../store/queue.go)。任务和业务改动必须原子提交。回调可能重跑，所有结果每轮重新赋值 |
 | 自定义 KV 后端 | 按 [kv.Backend](../storage/kv/kv.go) 接收独立命名空间，实现原生队列选择、入队、租约、删除与到期查询。读集必须覆盖缺失键和观察到的队列条件 |
 | SQL | 移除 WithLockKey。新表名只用 ASCII 标识符，最多 48 字符。使用全新表名或独立库，调用 Migrate 创建记录、队列和队列位置表。旧表不会原地转换 |
 | Redis | 移除 WithLockTTL、ErrLockLost。使用新前缀和相同的命名空间划分。快照失效处理 ErrConflict，回执不明处理 ErrCommitUnknown |
@@ -307,14 +327,14 @@ go test -mod=readonly -race ./...
 
 ### 演练结果与复跑
 
-在 v0.9.0 标签源码中执行 `GOPROXY=direct python3 scripts/check_consumer.py --migration`。v0.8.0 在同一份 SQLite 数据库试运行和回退，旧宿主复核新版撤销、会话阻断和一次性退出效果。脚本关闭工作区，不使用本地替换。维护线至 v0.7.0 的八套宿主均使用隔离分区。迁移时按旧队列有效范围重建新队列，核对重复导入结果，写入后回退必须用最新状态建立恢复分区。结果、依赖条件和边界见[验收记录 §5.5](../docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)。演练仅操作临时测试数据。生产环境必须单独确认数据清单、密钥、检查点和切流授权。
+开发分支执行 `python3 scripts/check_consumer.py --preview`，正式版在对应标签执行 `GOPROXY=direct python3 scripts/check_consumer.py --migration`。v0.8.0、v0.9.0 各在同一份 SQLite 数据库试运行和回退，旧宿主复核新版撤销、会话阻断和一次性退出效果。脚本关闭工作区，不使用本地替换。维护线至 v0.7.0 的八套宿主均使用隔离分区。迁移时按旧队列有效范围重建新队列，核对重复导入结果，写入后回退必须用最新状态建立恢复分区。结果、依赖条件和边界见[验收记录 §5.5](../docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)。演练仅操作临时测试数据。生产环境必须单独确认数据清单、密钥、检查点和切流授权。
 
 ### 模块发布顺序
 
 1. 保持现有模块路径，采用同一破坏性次版本系列。一个宿主构建中统一选择同一代根模块，不依赖两个同路径版本在同一进程共存。先发布根模块，含 `resource`、`storage/kv`、`storage/memory` 和 `storetest`。
 2. 更新 `storage/db` 和 `storage/rdb` 的事务实现。更新 `contrib/oidcclient` 的状态与账号存储，核对 `contrib/authnly` 与 `contrib/authzly` 的现有接口。随后更新 `contrib/fosite` 和 `contrib/zitadel`。每个公开子模块独立打标签并引用可解析的依赖版本。
 3. 最后迁移 `examples` 和 `internal/providercheck` 的装配与依赖引用。保留其本地测试用途。使用[独立安装脚本](../scripts/check_consumer.py)的 `--released` 选项复验各模块、两个引擎、静态与外部目录及存储契约。
-4. 使用 `--migration` 复验维护版、v0.2.0、v0.3.0、v0.4.0、v0.5.0、v0.6.0、v0.6.1、v0.7.0 和 v0.8.0 分别与目标版本的混装、宿主升级及回退。确认远端标签和校验和与预演相符，向消费方提供整组锁定版本、升级说明和回退边界。
+4. 使用 `--migration` 复验维护版、v0.2.0、v0.3.0、v0.4.0、v0.5.0、v0.6.0、v0.6.1、v0.7.0、v0.8.0 和 v0.9.0 分别与目标版本的混装、宿主升级及回退。确认远端标签和校验和与预演相符，向消费方提供整组锁定版本、升级说明和回退边界。
 
 ## 9. 取舍与后续范围
 

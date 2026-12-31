@@ -51,7 +51,7 @@ func TestLogoutRetention(t *testing.T) {
 	if err := l.RevokeSession(ctx, "sid"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := l.RetryLogouts(ctx, 10, func(context.Context, string) error { return nil }); err != nil {
+	if _, err := l.RetryLogouts(ctx, 10, func(context.Context, ax.SessionRef) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	now = now.Add(31 * 24 * time.Hour)
@@ -76,7 +76,7 @@ func TestStoreEventRecording(t *testing.T) {
 	if err := a.RevokeSession(ctx, "before"); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.SetEventRecording(ctx, false); err != nil {
+	if err := a.Outbox().SetEventRecording(ctx, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := b.RevokeSession(ctx, "silent"); err != nil {
@@ -85,10 +85,10 @@ func TestStoreEventRecording(t *testing.T) {
 	if pending, err := a.LogoutPending(ctx, "silent"); err != nil || !pending {
 		t.Fatal(pending, err)
 	}
-	if q, err := b.Outbox(ctx); err != nil || q.Pending != 1 {
+	if q, err := b.Outbox().Status(ctx); err != nil || q.Pending != 1 {
 		t.Fatal(q, err)
 	}
-	if err := b.SetEventRecording(ctx, true); err != nil {
+	if err := b.Outbox().SetEventRecording(ctx, true); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.RevokeSession(ctx, "after"); err != nil {

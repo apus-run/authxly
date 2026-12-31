@@ -33,7 +33,9 @@ func pgStore(db *sql.DB) *dbstore.Store {
 	// The exchange subprocess reserves stdout for its JSON result.
 	p, e := galadb.NewDB(gormpg.New(gormpg.Config{Conn: db}), &gorm.Config{Logger: logger.Discard})
 	must(e)
-	return dbstore.New(p)
+	s, err := dbstore.New(p)
+	must(err)
+	return s
 }
 func setup(t testing.TB) *sql.DB {
 	if os.Getenv("AX_TEST") != "temporary" {

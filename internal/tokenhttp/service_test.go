@@ -13,6 +13,7 @@ import (
 
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/internal/ledger"
+	"github.com/apus-run/authxly/internal/protocol"
 	"github.com/apus-run/authxly/internal/tokenhttp"
 	"github.com/apus-run/authxly/storage/memory"
 )
@@ -23,7 +24,7 @@ func TestServiceTokenIntrospectAndRevoke(t *testing.T) {
 	allow := true
 	allowErr := error(nil)
 
-	deps := ax.Dependencies{
+	deps := protocol.Host{
 		Store: store,
 		Tokens: ax.Tokens{
 			ResourceAuth: func(_ context.Context, id, secret string) (string, error) {

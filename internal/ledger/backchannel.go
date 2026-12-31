@@ -9,48 +9,10 @@ import (
 	"errors"
 	"slices"
 	"time"
+
+	"github.com/apus-run/authxly/model"
+	"github.com/apus-run/authxly/store"
 )
-
-// BackChannelLogoutEventURI is the required OpenID Connect Back-Channel Logout 1.0
-// events claim key.
-const BackChannelLogoutEventURI = "http://schemas.openid.net/event/backchannel-logout"
-
-// LogoutJob describes one pending RP back-channel logout notification.
-// EventID is stable across retries so the RP can deduplicate by jti.
-type LogoutJob struct {
-	EventID    string
-	ClientID   string
-	SessionRef string
-	Subject    string
-	SID        string
-}
-
-// ErrNoLogoutTarget marks an intentionally skipped notification, not a failed delivery.
-var ErrNoLogoutTarget = errors.New("authxly: no logout target")
-
-// NotifyLogout delivers one back-channel logout notification to an RP.
-type NotifyLogout func(context.Context, LogoutJob) error
-
-// LogoutDeliveryReport summarizes one DeliverLogoutJobs pass.
-type LogoutDeliveryReport struct {
-	Delivered int
-	Skipped   int
-	Failed    int
-}
-
-// BackChannelLogoutClaims represents the standard JWT claim set of an OIDC
-// Back-Channel Logout 1.0 logout_token.
-type BackChannelLogoutClaims struct {
-	Issuer   string         `json:"iss"`
-	Subject  string         `json:"sub,omitempty"`
-	Audience any            `json:"aud"`
-	IssuedAt int64          `json:"iat"`
-	Expires  int64          `json:"exp,omitempty"`
-	JTI      string         `json:"jti"`
-	SID      string         `json:"sid,omitempty"`
-	Nonce    string         `json:"nonce,omitempty"`
-	Events   map[string]any `json:"events"`
-}
 
 type sessionParticipants struct {
 	Expires time.Time
@@ -71,8 +33,8 @@ func SessionID(issuer, clientID, sessionRef string) string {
 
 // Only pre-v0.7 records lack a deadline. Rebuild it once from the
 // session index, in the same snapshot as the new participant.
-func participantDeadline(ctx context.Context, r Reader, ref string, until time.Time) (time.Time, error) {
-	q := GrantQuery{SessionRef: SessionRef(ref), Limit: 500}
+func participantDeadline(ctx context.Context, r store.Reader, ref string, until time.Time) (time.Time, error) {
+	q := model.GrantQuery{SessionRef: model.SessionRef(ref), Limit: 500}
 	for {
 		page, err := r.Grants(ctx, q)
 		if err != nil {
@@ -91,7 +53,7 @@ func participantDeadline(ctx context.Context, r Reader, ref string, until time.T
 }
 
 // Keep a session until the last associated approval or credential expires.
-func recordSessionParticipant(c context.Context, t Tx, g Grant, until time.Time) error {
+func recordSessionParticipant(c context.Context, t store.Tx, g model.Grant, until time.Time) error {
 	ref, subject, clientID := string(g.SessionRef), string(g.Subject), string(g.ClientID)
 	if ref == "" || clientID == "" {
 		return nil
@@ -129,7 +91,7 @@ func recordSessionParticipant(c context.Context, t Tx, g Grant, until time.Time)
 	return enqueue(c, t, "sp", ref, sp.Expires)
 }
 
-func (l Ledger) enqueueSessionLogoutJobs(c context.Context, t Tx, ref, subject string) error {
+func (l Ledger) enqueueSessionLogoutJobs(c context.Context, t store.Tx, ref, subject string) error {
 	if ref == "" {
 		return nil
 	}
@@ -142,11 +104,11 @@ func (l Ledger) enqueueSessionLogoutJobs(c context.Context, t Tx, ref, subject s
 		subject = sp.Subject
 	}
 	for _, clientID := range sp.Clients {
-		job := LogoutJob{
+		job := model.LogoutJob{
 			EventID:    rand.Text(),
-			ClientID:   clientID,
-			SessionRef: ref,
-			Subject:    subject,
+			ClientID:   model.ClientID(clientID),
+			SessionRef: model.SessionRef(ref),
+			Subject:    model.SubjectID(subject),
 			SID:        SessionID(l.Issuer, clientID, ref),
 		}
 		if err := pushWork(c, t, workNotifications, workItem{LogoutJob: &job}); err != nil {
@@ -159,7 +121,7 @@ func (l Ledger) enqueueSessionLogoutJobs(c context.Context, t Tx, ref, subject s
 // PendingLogoutJobs returns the number of queued back-channel logout jobs.
 func (l Ledger) PendingLogoutJobs(c context.Context) (int, error) {
 	var pending int
-	err := l.Store.View(c, func(r Reader) error {
+	err := l.Store.View(c, func(r store.Reader) error {
 		n, err := r.QueueSize(c, workNotifications)
 		if err == nil {
 			pending = int(n)
@@ -175,25 +137,25 @@ func (l Ledger) PendingLogoutJobs(c context.Context) (int, error) {
 // DeliverLogoutJobs attempts a bounded batch outside the transaction.
 // A failed job keeps its EventID and moves to the tail. Manual delivery
 // reports failures in Failed. Worker also schedules the next attempt.
-func (l Ledger) DeliverLogoutJobs(c context.Context, limit int, notify NotifyLogout) (LogoutDeliveryReport, error) {
+func (l Ledger) DeliverLogoutJobs(c context.Context, limit int, notify model.NotifyLogout) (model.LogoutDeliveryReport, error) {
 	if notify == nil {
-		return LogoutDeliveryReport{}, ErrDenied
+		return model.LogoutDeliveryReport{}, model.ErrInvalid
 	}
 	return l.notifyBatch(c, limit, &batch{}, notify)
 }
 
-func (l Ledger) notifyBatch(ctx context.Context, limit int, b *batch, notify NotifyLogout) (LogoutDeliveryReport, error) {
+func (l Ledger) notifyBatch(ctx context.Context, limit int, b *batch, notify model.NotifyLogout) (model.LogoutDeliveryReport, error) {
 	_, err := l.drainWork(ctx, workNotifications, limit, b, func(c context.Context, w workItem) error {
 		return notify(c, *w.LogoutJob)
 	})
-	return LogoutDeliveryReport{Delivered: b.delivered, Skipped: b.skipped, Failed: b.retried}, err
+	return model.LogoutDeliveryReport{Delivered: b.delivered, Skipped: b.skipped, Failed: b.retried}, err
 }
 
 // ValidateLogoutTokenClaims verifies an OIDC Back-Channel Logout 1.0 logout_token
 // claim set against issuer, clientID, current time, and allowed clockSkew.
-func ValidateLogoutTokenClaims(claims BackChannelLogoutClaims, issuer, clientID string, now time.Time, clockSkew time.Duration) error {
+func ValidateLogoutTokenClaims(claims model.BackChannelLogoutClaims, issuer, clientID string, now time.Time, clockSkew time.Duration) error {
 	if issuer == "" || clientID == "" {
-		return ErrDenied
+		return model.ErrDenied
 	}
 	if clockSkew < 0 {
 		clockSkew = 0
@@ -216,7 +178,7 @@ func ValidateLogoutTokenClaims(claims BackChannelLogoutClaims, issuer, clientID 
 	if claims.Events == nil {
 		return errors.New("authxly: logout token missing events")
 	}
-	ev, ok := claims.Events[BackChannelLogoutEventURI]
+	ev, ok := claims.Events[model.BackChannelLogoutEventURI]
 	if !ok {
 		return errors.New("authxly: logout token missing backchannel-logout event")
 	}

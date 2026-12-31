@@ -11,11 +11,13 @@ import (
 	"strings"
 	"time"
 
-	ax "github.com/apus-run/authxly"
-	"github.com/apus-run/authxly/storage/kv"
 	"github.com/apus-run/gala/components/rdb"
 	"github.com/apus-run/gala/components/rdb/script"
 	"github.com/redis/go-redis/v9"
+
+	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/check"
+	"github.com/apus-run/authxly/storage/kv"
 )
 
 var ErrTxClosed = errors.New("storage/rdb: transaction already closed")
@@ -31,9 +33,9 @@ type Store struct {
 	prefix   string
 }
 
-func New(provider rdb.Provider, opts ...Option) *Store {
-	if provider == nil {
-		panic("storage/rdb: nil provider")
+func New(provider rdb.Provider, opts ...Option) (*Store, error) {
+	if check.Nil(provider) {
+		return nil, fmt.Errorf("storage/rdb: nil provider: %w", ax.ErrInvalid)
 	}
 	s := &Store{provider: provider, prefix: "authxly"}
 	for _, opt := range opts {
@@ -42,10 +44,14 @@ func New(provider rdb.Provider, opts ...Option) *Store {
 		}
 	}
 	if s.prefix == "" || strings.ContainsAny(s.prefix, "{} \t\r\n") {
-		panic("storage/rdb: invalid prefix")
+		return nil, fmt.Errorf("storage/rdb: invalid prefix: %w", ax.ErrInvalid)
 	}
-	s.Store = kv.New(driver{s})
-	return s
+	var err error
+	s.Store, err = kv.New(driver{s})
+	if err != nil {
+		return nil, err
+	}
+	return s, nil
 }
 
 func (s *Store) space(ns string) string {

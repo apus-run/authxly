@@ -5,9 +5,10 @@ import (
 	"slices"
 	"time"
 
-	ax "github.com/apus-run/authxly"
 	"github.com/zitadel/oidc/v3/pkg/oidc"
 	"github.com/zitadel/oidc/v3/pkg/op"
+
+	ax "github.com/apus-run/authxly"
 )
 
 // Only the native code flow with Basic authentication and opaque tokens
@@ -28,7 +29,7 @@ func (s *Storage) GetClientByClientID(ctx context.Context, id string) (op.Client
 	bs, _ := ctx.Value(browserKey{}).(*browserState)
 	return codeClient{v, bs}, nil
 }
-func (c codeClient) GetID() string          { return c.registration.ID }
+func (c codeClient) GetID() string          { return string(c.registration.ID) }
 func (c codeClient) RedirectURIs() []string { return slices.Clone(c.registration.RedirectURIs) }
 func (c codeClient) PostLogoutRedirectURIs() []string {
 	return slices.Clone(c.registration.LogoutRedirectURIs)

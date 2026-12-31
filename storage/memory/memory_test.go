@@ -105,13 +105,16 @@ func TestCleanupRetryCountsOnlyCommittedRemoval(t *testing.T) {
 	if err := l.Begin(ctx, "expired", "sid", "proof", "q", now.Add(-time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	other := kv.New(retryCleanup{driver{s}, func() error {
+	other, err := kv.New(retryCleanup{driver{s}, func() error {
 		n, err := s.DeleteExpired(ctx, now, 1)
 		if err != nil || n != 1 {
 			t.Fatalf("competing cleanup = %d, %v", n, err)
 		}
 		return nil
 	}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if n, err := other.DeleteExpired(ctx, now, 1); err != nil || n != 0 {
 		t.Fatalf("counted a discarded attempt = %d, %v", n, err)
 	}
@@ -139,7 +142,10 @@ func (tx countedTx) Get(ctx context.Context, k string) ([]byte, error) {
 func TestRedemptionReadsEachOwnerOnce(t *testing.T) {
 	ctx := t.Context()
 	reads := map[string]int{}
-	store := kv.New(countedBackend{driver{New()}, reads})
+	store, err := kv.New(countedBackend{driver{New()}, reads})
+	if err != nil {
+		t.Fatal(err)
+	}
 	l := ledger.Ledger{Store: store}
 	if err := l.Begin(ctx, "i", "s", "p", "q", time.Now()); err != nil {
 		t.Fatal(err)

@@ -6,8 +6,9 @@ import (
 	"errors"
 	"slices"
 
-	ax "github.com/apus-run/authxly"
 	z "github.com/apus-run/authzly/core"
+
+	ax "github.com/apus-run/authxly"
 )
 
 const (
@@ -80,13 +81,13 @@ func (p *Policy) Decide(ctx context.Context, a ax.Access) (ax.Decision, error) {
 		if sc == "" {
 			return ax.Decision{}, nil
 		}
-		resID := a.ClientID + "-" + sc
+		resID := string(a.ClientID) + "-" + sc
 		if p.ResourceID != nil {
-			resID = p.ResourceID(a.ClientID, sc)
+			resID = p.ResourceID(string(a.ClientID), sc)
 		}
 		reqs = append(reqs, z.NewRequest(
 			tenant,
-			z.Subject{Kind: subKind, ID: a.Subject},
+			z.Subject{Kind: subKind, ID: string(a.Subject)},
 			z.Resource{Kind: resKind, ID: resID},
 			action,
 		))

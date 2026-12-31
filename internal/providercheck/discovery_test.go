@@ -13,6 +13,7 @@ import (
 	"github.com/zitadel/oidc/v3/pkg/op"
 
 	ax "github.com/apus-run/authxly"
+	f "github.com/apus-run/authxly/contrib/fosite"
 	z "github.com/apus-run/authxly/contrib/zitadel"
 	"github.com/apus-run/authxly/storage/memory"
 )
@@ -21,15 +22,9 @@ import (
 func TestDiscoveryCapabilities(t *testing.T) {
 	const issuer = "https://op.example"
 	host := makeHost()
-	deps := ax.Dependencies{
-		Store:          memory.New(),
-		ClientRegistry: testClients(t, rand.Text()+rand.Text()),
-		Browser: ax.Browser{
-			Login:  host.login,
-			Status: host,
-			Policy: host.policy,
-			UI:     testUI(func(http.ResponseWriter, *http.Request, ax.FormPrompt) { t.Fatal("unexpected consent") }),
-		},
+	deps := setup{
+		Config: ax.Config{Store: memory.New(), Clients: testClients(t, rand.Text()+rand.Text()), Status: host, Policy: host.policy},
+		HTTP:   f.Config{Browser: ax.Browser{Login: host.login, UI: testUI(func(http.ResponseWriter, *http.Request, ax.FormPrompt) { t.Fatal("unexpected consent") })}},
 	}
 	read := func(t *testing.T, handler http.Handler) oidc.DiscoveryConfiguration {
 		t.Helper()
@@ -62,9 +57,17 @@ func TestDiscoveryCapabilities(t *testing.T) {
 		})
 	}
 	t.Run("native-options", func(t *testing.T) {
-		cfg := &op.Config{CryptoKeyId: "test", CodeMethodS256: true, AuthMethodPost: true, AuthMethodPrivateKeyJWT: true,
-			GrantTypeRefreshToken: true, RequestObjectSupported: true, BackChannelLogoutSupported: true, BackChannelLogoutSessionSupported: true,
-			SupportedScopes: []string{"openid", "offline_access", "orders.read"}}
+		cfg := &op.Config{
+			CryptoKeyId:                       "test",
+			CodeMethodS256:                    true,
+			AuthMethodPost:                    true,
+			AuthMethodPrivateKeyJWT:           true,
+			GrantTypeRefreshToken:             true,
+			RequestObjectSupported:            true,
+			BackChannelLogoutSupported:        true,
+			BackChannelLogoutSessionSupported: true,
+			SupportedScopes:                   []string{"openid", "offline_access", "orders.read"},
+		}
 		rand.Read(cfg.CryptoKey[:])
 		wrap := func(base op.Storage) http.Handler {
 			p, err := op.NewProvider(cfg, base, op.StaticIssuer(issuer), op.WithCustomTokenEndpoint(op.NewEndpoint("tenant/token")))
@@ -78,7 +81,7 @@ func TestDiscoveryCapabilities(t *testing.T) {
 			return h
 		}
 		base := s.NewStorage(s.NewUserStore(issuer))
-		store, err := z.NewStorage(base, deps, "api")
+		store, err := z.NewStorage(base, deps.authority(t, issuer), deps.HTTP.Browser)
 		check(t, err)
 		m := read(t, wrap(store))
 		codeOnly(t, m)

@@ -2,6 +2,13 @@
 
 All notable changes to `authxly` are documented in this file.
 
+## [Unreleased] — 0.10.0
+
+- **Breaking**. Create an Authority with New(Config) and share it between the provider, interactions, device verification, admin and workers. Fosite extensions belong to its HTTP config. Fosite signing uses a single KeySet.
+- Define records in model and transactional ports in store. Use typed IDs for client metadata, decisions and session callbacks. Registration and queue configuration errors are distinguishable from authorization denials.
+- Use Outbox and Maintenance for delivery, dead letters and offline administration. SQL, Redis and custom KV constructors now return errors.
+- Check public Go types across all eight modules. See [migration and rollback](tasks/spec-authxly-api-migration.md#v0100-升级与回退).
+
 ## [0.9.0] - 2026-12-31
 
 - **Breaking**. Internalize Ledger and issuance inputs. Use Admin for management, Consents and DeliverOrdered. Replace ClientView with Client. An omitted directory selects the local store.

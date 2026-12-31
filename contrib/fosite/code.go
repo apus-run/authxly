@@ -3,7 +3,6 @@ package fosite
 import (
 	"context"
 	"crypto/sha512"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -21,7 +20,7 @@ import (
 	"github.com/ory/fosite/token/jwt"
 
 	ax "github.com/apus-run/authxly"
-	"github.com/apus-run/authxly/internal/ledger"
+	"github.com/apus-run/authxly/internal/protocol"
 )
 
 type snapshot struct {
@@ -72,13 +71,20 @@ func (s snapshot) restore(client f.Client, g ax.Grant) *f.Request {
 
 type record struct{ Code, PKCE, OIDC snapshot }
 
-func (c Config) protocol(cl ax.Client, redirectURI string, active *ax.SigningKey) (f.OAuth2Provider, *storage.MemoryStore) {
+func (c providerConfig) protocol(cl ax.Client, redirectURI string, active *ax.SigningKey) (f.OAuth2Provider, *storage.MemoryStore) {
 	m := storage.NewMemoryStore()
 	redirects := slices.Clone(cl.RedirectURIs)
 	if !slices.Contains(redirects, redirectURI) && cl.MatchesRedirect(redirectURI) {
 		redirects = append(redirects, redirectURI)
 	}
-	m.Clients[cl.ID] = &f.DefaultClient{ID: cl.ID, Public: cl.Public, RedirectURIs: redirects, GrantTypes: []string{ax.GrantTypeAuthorizationCode}, ResponseTypes: []string{"code"}, Scopes: slices.Clone(cl.Scopes)}
+	m.Clients[string(cl.ID)] = &f.DefaultClient{
+		ID:            string(cl.ID),
+		Public:        cl.Public,
+		RedirectURIs:  redirects,
+		GrantTypes:    []string{ax.GrantTypeAuthorizationCode},
+		ResponseTypes: []string{"code"},
+		Scopes:        slices.Clone(cl.Scopes),
+	}
 	cfg := &f.Config{
 		GlobalSecret:          []byte(c.Secret),
 		IDTokenIssuer:         c.Issuer,
@@ -97,19 +103,20 @@ func (c Config) protocol(cl ax.Client, redirectURI string, active *ax.SigningKey
 			if entry.ID != cl.ID || entry.Revision != cl.Revision || !slices.Contains(entry.GrantTypes, ax.GrantTypeAuthorizationCode) {
 				return nil, f.ErrInvalidClient
 			}
-			return m.Clients[entry.ID], nil
+			return m.Clients[string(entry.ID)], nil
 		},
 	}
 	getter := func(ctx context.Context) (any, error) {
 		if active != nil {
 			return &jose.JSONWebKey{Key: idSigner{ctx, *active}, KeyID: active.ID, Algorithm: active.Algorithm, Use: "sig"}, nil
 		}
-		if c.priv == nil {
-			return x509.ParsePKCS1PrivateKey(c.Key)
-		}
-		return c.priv, nil
+		return nil, ax.ErrInvalid
 	}
-	st := &compose.CommonStrategy{CoreStrategy: compose.NewOAuth2HMACStrategy(cfg), OpenIDConnectTokenStrategy: compose.NewOpenIDConnectStrategy(getter, cfg), Signer: &jwt.DefaultSigner{GetPrivateKey: getter}}
+	st := &compose.CommonStrategy{
+		CoreStrategy:               compose.NewOAuth2HMACStrategy(cfg),
+		OpenIDConnectTokenStrategy: compose.NewOpenIDConnectStrategy(getter, cfg),
+		Signer:                     &jwt.DefaultSigner{GetPrivateKey: getter},
+	}
 	var strategy any = st
 	if active != nil && active.Algorithm == ax.AlgEdDSA {
 		strategy = &edStrategy{CommonStrategy: st}
@@ -117,7 +124,7 @@ func (c Config) protocol(cl ax.Client, redirectURI string, active *ax.SigningKey
 	return compose.Compose(cfg, m, strategy, compose.OAuth2AuthorizeExplicitFactory, compose.OpenIDConnectExplicitFactory, compose.OAuth2PKCEFactory), m
 }
 
-func (c Config) redeem(w http.ResponseWriter, r *http.Request, db ledger.Ledger, h Dependencies, v url.Values) {
+func (c providerConfig) redeem(w http.ResponseWriter, r *http.Request, db protocol.Engine, h protocol.Host, v url.Values) {
 	// tokenHandler already checked grant_type. Only client_id is optional.
 	fields := 4
 	if ids, ok := v["client_id"]; ok {
@@ -153,8 +160,8 @@ func (c Config) redeem(w http.ResponseWriter, r *http.Request, db ledger.Ledger,
 		return
 	}
 	var active *ax.SigningKey
-	kid := c.kid
-	if open && h.KeySet != nil {
+	kid := ""
+	if open {
 		sk, err := ax.ResolveSigningKey(ctx, h.KeySet)
 		if err != nil {
 			reject(503, "temporarily_unavailable")
@@ -163,7 +170,7 @@ func (c Config) redeem(w http.ResponseWriter, r *http.Request, db ledger.Ledger,
 		active = &sk
 		kid = sk.ID
 	}
-	entry, accepted, acceptErr := c.resolveClient(ctx, access.ClientID)
+	entry, accepted, acceptErr := c.resolveClient(ctx, string(access.ClientID))
 	if acceptErr != nil {
 		reject(503, "temporarily_unavailable")
 		return
@@ -173,7 +180,7 @@ func (c Config) redeem(w http.ResponseWriter, r *http.Request, db ledger.Ledger,
 		return
 	}
 	p, m := c.protocol(entry, g.RedirectURI, active)
-	client := m.Clients[entry.ID]
+	client := m.Clients[string(entry.ID)]
 	signature := compose.NewOAuth2HMACStrategy(&f.Config{GlobalSecret: []byte(c.Secret)}).AuthorizeCodeSignature(ctx, code)
 	oidcReq := rec.OIDC.restore(client, g)
 	oidcSess := oidcReq.Session.(*openid.DefaultSession)
@@ -233,10 +240,15 @@ func (c Config) redeem(w http.ResponseWriter, r *http.Request, db ledger.Ledger,
 		offline := slices.Contains(access.Scopes, "offline_access")
 		ttl := h.Tokens.Refresh.TTL(offline)
 		res.SetExpiresIn(min(599*time.Second, ttl))
-		ok, e = db.PublishWithRefresh(ctx, ledger.RefreshIssue{
-			GrantID: g.ID, SessionRef: g.SessionRef, FamilyID: ax.FamilyID(random()),
-			AccessHash: digest(res.GetAccessToken()), RefreshHash: digest(refreshTok),
-			Offline: offline, OfflineSurvivesLogout: h.Tokens.Refresh.OfflineSurvivesLogout, TTL: ttl,
+		ok, e = db.PublishWithRefresh(ctx, protocol.RefreshIssue{
+			GrantID:               g.ID,
+			SessionRef:            g.SessionRef,
+			FamilyID:              ax.FamilyID(random()),
+			AccessHash:            digest(res.GetAccessToken()),
+			RefreshHash:           digest(refreshTok),
+			Offline:               offline,
+			OfflineSurvivesLogout: h.Tokens.Refresh.OfflineSurvivesLogout,
+			TTL:                   ttl,
 		})
 	} else {
 		ok, e = db.Publish(ctx, k, ref, digest(res.GetAccessToken()))

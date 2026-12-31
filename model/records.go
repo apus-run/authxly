@@ -1,4 +1,4 @@
-package ledger
+package model
 
 import (
 	"slices"
@@ -8,7 +8,9 @@ import (
 // Digest is a storage identifier supplied by the protocol adapter, never a
 // bearer credential. All credential kinds share the same identifier space.
 type Digest string
+
 type InteractionID string
+
 type TokenKind uint8
 
 const (
@@ -37,10 +39,11 @@ type Token struct {
 
 // Continuation is a short-lived decision waiting for the originating browser.
 type Continuation struct {
-	AuthTime            time.Time
-	Subject, SessionRef string
-	Deny                bool
-	Decision            GrantDecision
+	AuthTime   time.Time
+	Subject    SubjectID
+	SessionRef SessionRef
+	Deny       bool
+	Decision   GrantDecision
 }
 
 // Interaction holds exactly one browser step. A trusted decision rotates
@@ -73,7 +76,7 @@ func (i Interaction) Validate() error {
 		if i.Login != nil && (c.AuthTime.IsZero() || c.Deny || len(c.Decision.Scopes) != 0) {
 			return ErrInvalid
 		}
-		if p := i.Consent; p != nil && (c.Subject != string(p.Grant.Subject) || c.SessionRef != string(p.Grant.SessionRef) || !c.Deny && !c.Decision.ValidFor(p.Grant.Scopes)) {
+		if p := i.Consent; p != nil && (c.Subject != p.Grant.Subject || c.SessionRef != p.Grant.SessionRef || !c.Deny && !c.Decision.ValidFor(p.Grant.Scopes)) {
 			return ErrInvalid
 		}
 	}
@@ -118,6 +121,7 @@ type GrantQuery struct {
 	Cursor     string
 	Limit      int
 }
+
 type GrantPage struct {
 	Grants []Grant
 	Next   string
@@ -134,11 +138,11 @@ type GrantDecision struct {
 	Remember, Offline bool
 }
 
-func validSelection(scopes, offered []string) bool {
+func ValidSelection(scopes, offered []string) bool {
 	return ScopeSubset(scopes, offered) && (!slices.Contains(offered, "openid") || slices.Contains(scopes, "openid"))
 }
 
 // ValidFor checks the selected scopes and separate offline consent against the offer.
 func (d GrantDecision) ValidFor(offered []string) bool {
-	return validSelection(d.Scopes, offered) && d.Offline == slices.Contains(d.Scopes, "offline_access")
+	return ValidSelection(d.Scopes, offered) && d.Offline == slices.Contains(d.Scopes, "offline_access")
 }

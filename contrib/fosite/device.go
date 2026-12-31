@@ -11,28 +11,33 @@ import (
 
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/internal/check"
-	"github.com/apus-run/authxly/internal/ledger"
+	"github.com/apus-run/authxly/internal/protocol"
+	"github.com/apus-run/authxly/model"
 )
 
 // Devices serves the host verification page independently of the HTTP handler.
 type Devices struct {
-	db          ledger.Ledger
+	db          protocol.Engine
 	audience    string
 	status      ax.SessionStatus
 	policy      ax.Policy
 	allowLookup func(context.Context) error
 }
 
-func NewDevices(c Config, h Dependencies) (*Devices, error) {
+func NewDevices(a *ax.Authority, cfg Config) (*Devices, error) {
+	c, h, err := bind(a, cfg)
+	if err != nil {
+		return nil, err
+	}
 	if h.Extensions.Device == nil || !ax.ValidRedirectURI(h.Extensions.Device.VerificationURI, false) || check.Nil(h.Store) || check.Nil(h.Browser.Policy) || check.Nil(h.Browser.Status) {
 		return nil, ax.ErrInvalid
 	}
-	if err := c.prepareClients(&h); err != nil {
-		return nil, err
-	}
+
 	return &Devices{
-		db:       ledger.Ledger{Store: h.Store, Issuer: c.Issuer, Registry: h.ClientRegistry},
-		audience: c.Audience, policy: h.Browser.Policy, status: h.Browser.Status,
+		db:          h.Engine(),
+		audience:    c.Audience,
+		policy:      h.Browser.Policy,
+		status:      h.Browser.Status,
 		allowLookup: h.Extensions.Device.AllowLookup,
 	}, nil
 }
@@ -40,7 +45,7 @@ func NewDevices(c Config, h Dependencies) (*Devices, error) {
 // DeviceDecision records the authenticated user and the nonempty scopes they selected.
 type DeviceDecision struct {
 	UserCode  string
-	RequestID string
+	RequestID model.DeviceRequestID
 	Identity  ax.Identity
 	Scopes    []string
 }
@@ -52,15 +57,15 @@ func (d *Devices) Lookup(ctx context.Context, userCode string) (ax.DeviceState, 
 	return req.DeviceState, ok, err
 }
 
-func (d *Devices) lookup(ctx context.Context, userCode string) (ledger.DeviceRequest, bool, error) {
+func (d *Devices) lookup(ctx context.Context, userCode string) (protocol.DeviceRequest, bool, error) {
 	if d.allowLookup != nil {
 		if err := d.allowLookup(ctx); err != nil {
-			return ledger.DeviceRequest{}, false, err
+			return protocol.DeviceRequest{}, false, err
 		}
 	}
 	state, ok, err := d.db.LookupDeviceByUserCode(ctx, userCode)
 	if ok && state.Audience != d.audience {
-		return ledger.DeviceRequest{}, false, ax.ErrDenied
+		return protocol.DeviceRequest{}, false, ax.ErrDenied
 	}
 	return state, ok, err
 }
@@ -75,7 +80,7 @@ func (d *Devices) Approve(ctx context.Context, in DeviceDecision) error {
 		return ax.ErrDenied
 	}
 	scopes := slices.Clone(in.Scopes)
-	if !ledger.ScopeSubset(scopes, state.Scopes) {
+	if !model.ScopeSubset(scopes, state.Scopes) {
 		return &ax.Denial{Reason: ax.ReasonScopeDenied}
 	}
 	policy := ax.WithSession(d.policy, d.status, who.SessionRef)
@@ -84,7 +89,7 @@ func (d *Devices) Approve(ctx context.Context, in DeviceDecision) error {
 	if err != nil {
 		return err
 	}
-	if !ledger.ScopeSubset(scopes, offer.Scopes) {
+	if !model.ScopeSubset(scopes, offer.Scopes) {
 		return &ax.Denial{Reason: ax.ReasonScopeDenied}
 	}
 	if !slices.Equal(scopes, state.Scopes) {
@@ -96,7 +101,7 @@ func (d *Devices) Approve(ctx context.Context, in DeviceDecision) error {
 	return d.db.DecideDevice(ctx, state, &who, scopes)
 }
 
-func (d *Devices) Deny(ctx context.Context, userCode, requestID string) error {
+func (d *Devices) Deny(ctx context.Context, userCode string, requestID model.DeviceRequestID) error {
 	state, ok, err := d.lookup(ctx, userCode)
 	if err != nil {
 		return err
@@ -107,7 +112,7 @@ func (d *Devices) Deny(ctx context.Context, userCode, requestID string) error {
 	return d.db.DecideDevice(ctx, state, nil, nil)
 }
 
-func (c Config) beginDeviceAuth(w http.ResponseWriter, r *http.Request, db ledger.Ledger, h Dependencies) {
+func (c providerConfig) beginDeviceAuth(w http.ResponseWriter, r *http.Request, db protocol.Engine, h protocol.Host) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
 	reject := oauthErrorWriter(w)
@@ -157,7 +162,7 @@ func (c Config) beginDeviceAuth(w http.ResponseWriter, r *http.Request, db ledge
 	})
 }
 
-func (c Config) pollDevice(w http.ResponseWriter, r *http.Request, db ledger.Ledger, h Dependencies, v url.Values) {
+func (c providerConfig) pollDevice(w http.ResponseWriter, r *http.Request, db protocol.Engine, h protocol.Host, v url.Values) {
 	reject := oauthErrorWriter(w)
 	entry, status, errCode := c.formClient(r, v)
 	if status != 0 {
@@ -196,7 +201,7 @@ func (c Config) pollDevice(w http.ResponseWriter, r *http.Request, db ledger.Led
 		}
 		return h.Bound(r.Context(), string(g.SessionRef), g.Access())
 	}
-	res, err := db.PollDeviceChecked(r.Context(), digest(rawCode), entry.ID, digest(accessTok), h.Extensions.Device.TokenTTL(), check)
+	res, err := db.PollDeviceChecked(r.Context(), digest(rawCode), string(entry.ID), digest(accessTok), h.Extensions.Device.TokenTTL(), check)
 	if err != nil {
 		rejectGrant(w, err, denial)
 		return

@@ -7,9 +7,10 @@ import (
 	"reflect"
 	"time"
 
-	ax "github.com/apus-run/authxly"
-	"github.com/apus-run/authxly/storage/kv"
 	"gorm.io/gorm"
+
+	"github.com/apus-run/authxly/storage/kv"
+	port "github.com/apus-run/authxly/store"
 )
 
 const unset int64 = -1 << 63
@@ -30,10 +31,10 @@ func instant(n int64) time.Time {
 
 type jobOp struct {
 	kind string
-	job  ax.Job
+	job  port.Job
 }
 
-func (t *tx) Push(ctx context.Context, j ax.Job) error {
+func (t *tx) Push(ctx context.Context, j port.Job) error {
 	if err := t.check(ctx); err != nil {
 		return err
 	}
@@ -46,7 +47,7 @@ func (t *tx) Lease(ctx context.Context, q, id, token string, until time.Time) er
 	if err := t.check(ctx); err != nil {
 		return err
 	}
-	t.ops = append(t.ops, jobOp{"lease", ax.Job{Queue: q, ID: id, Lease: token, Until: until}})
+	t.ops = append(t.ops, jobOp{"lease", port.Job{Queue: q, ID: id, Lease: token, Until: until}})
 	return nil
 }
 
@@ -54,7 +55,7 @@ func (t *tx) Remove(ctx context.Context, q, id string) error {
 	if err := t.check(ctx); err != nil {
 		return err
 	}
-	t.ops = append(t.ops, jobOp{"remove", ax.Job{Queue: q, ID: id}})
+	t.ops = append(t.ops, jobOp{"remove", port.Job{Queue: q, ID: id}})
 	return nil
 }
 
@@ -94,11 +95,11 @@ func (t *tx) Count(ctx context.Context, q string) (uint64, error) {
 	return n, nil
 }
 
-func (r *reader) Select(ctx context.Context, f kv.Filter) ([]ax.Job, error) {
+func (r *reader) Select(ctx context.Context, f kv.Filter) ([]port.Job, error) {
 	return r.selectRows(ctx, f, nil)
 }
 
-func (r *reader) selectRows(ctx context.Context, f kv.Filter, include []string) ([]ax.Job, error) {
+func (r *reader) selectRows(ctx context.Context, f kv.Filter, include []string) ([]port.Job, error) {
 	if err := r.check(ctx); err != nil {
 		return nil, err
 	}
@@ -130,9 +131,9 @@ func (r *reader) selectRows(ctx context.Context, f kv.Filter, include []string) 
 		return nil, r.dbErr(err)
 	}
 	defer rows.Close()
-	var out []ax.Job
+	var out []port.Job
 	for rows.Next() {
-		j := ax.Job{Queue: f.Queue}
+		j := port.Job{Queue: f.Queue}
 		var ready, until int64
 		if err := rows.Scan(&j.Position, &j.ID, &j.Item, &ready, &j.Lease, &until); err != nil {
 			return nil, r.dbErr(err)
@@ -154,11 +155,11 @@ func (t *tx) tail(ctx context.Context, q string) (uint64, error) {
 
 // Select projects this callback's pending operations onto the snapshot.
 // Only the short publication transaction locks and validates candidates.
-func (t *tx) Select(ctx context.Context, f kv.Filter) ([]ax.Job, error) {
+func (t *tx) Select(ctx context.Context, f kv.Filter) ([]port.Job, error) {
 	t.observeQueue(f.Queue)
 	query := f
 	var include []string
-	var added []ax.Job
+	var added []port.Job
 	pending := make(map[string]jobOp)
 	for _, op := range t.ops {
 		if op.job.Queue != f.Queue {
@@ -203,7 +204,7 @@ func (t *tx) Select(ctx context.Context, f kv.Filter) ([]ax.Job, error) {
 			added[i].Position = tail + 1 + uint64(i)
 		}
 	}
-	var result []ax.Job
+	var result []port.Job
 	for _, j := range append(rows, added...) {
 		if f.ID != "" && j.ID != f.ID || j.Position <= f.After {
 			continue

@@ -16,7 +16,7 @@ import (
 	"github.com/apus-run/authxly/internal/ssohttp"
 )
 
-func (c Config) validateRegistration(client ax.Client, q url.Values, refresh *ax.RefreshConfig) error {
+func (c providerConfig) validateRegistration(client ax.Client, q url.Values, refresh *ax.RefreshConfig) error {
 	if q.Get("response_type") != "code" {
 		return ax.ErrDenied
 	}
@@ -40,7 +40,7 @@ func (c Config) validateRegistration(client ax.Client, q url.Values, refresh *ax
 			return ax.ErrDenied
 		}
 	}
-	if client.ID != q.Get("client_id") || !client.MatchesRedirect(q.Get("redirect_uri")) || q.Get("code_challenge_method") != "S256" {
+	if string(client.ID) != q.Get("client_id") || !client.MatchesRedirect(q.Get("redirect_uri")) || q.Get("code_challenge_method") != "S256" {
 		return ax.ErrDenied
 	}
 	scopes := strings.Split(q.Get("scope"), " ")
@@ -60,8 +60,8 @@ func (c Config) validateRegistration(client ax.Client, q url.Values, refresh *ax
 	return nil
 }
 
-func (c Config) authorize(ctx context.Context, flow *ssohttp.Flow, approval ssohttp.Approval) (string, error) {
-	db := flow.Ledger(ctx)
+func (c providerConfig) authorize(ctx context.Context, flow *ssohttp.Flow, approval ssohttp.Approval) (string, error) {
+	db := flow.Engine(ctx)
 	q, id, access := approval.Query, approval.Identity, approval.Access
 	r, err := http.NewRequestWithContext(ctx, "GET", c.Issuer+authorizePath+"?"+q.Encode(), nil)
 	if err != nil {
@@ -76,14 +76,14 @@ func (c Config) authorize(ctx context.Context, flow *ssohttp.Flow, approval ssoh
 		ar.GrantScope(scope)
 	}
 	session := openid.NewDefaultSession()
-	session.Subject = id.Subject
-	session.Claims.Subject = id.Subject
+	session.Subject = string(id.Subject)
+	session.Claims.Subject = string(id.Subject)
 	session.Claims.AuthTime = id.AuthTime
 	session.Claims.RequestedAt = requestedAt(q.Get("prompt"), approval.At, id.AuthTime)
 	session.Claims.AuthenticationContextClassReference = id.ACR
 	session.Claims.AuthenticationMethodsReferences = slices.Clone(id.AMR)
 	if ar.GetGrantedScopes().Has("openid") {
-		if sid := ax.SessionID(c.Issuer, ar.GetClient().GetID(), id.SessionRef); sid != "" {
+		if sid := ax.SessionID(c.Issuer, ar.GetClient().GetID(), string(id.SessionRef)); sid != "" {
 			session.Claims.Add("sid", sid)
 		}
 	}
@@ -115,11 +115,11 @@ func (c Config) authorize(ctx context.Context, flow *ssohttp.Flow, approval ssoh
 	var ok bool
 	switch {
 	case approval.ID != "":
-		ok, err = db.ApproveScopes(ctx, digest(code), id.SessionRef, b, digest(approval.ID), access.Scopes)
+		ok, err = db.ApproveScopes(ctx, digest(code), string(id.SessionRef), b, digest(approval.ID), access.Scopes)
 	case approval.LoginID != "":
-		ok, err = db.ApproveSilentFromLogin(ctx, approval.LoginID, approval.Browser, digest(code), id.SessionRef, b, access, q.Get("redirect_uri"))
+		ok, err = db.ApproveSilentFromLogin(ctx, approval.LoginID, approval.Browser, digest(code), string(id.SessionRef), b, access, q.Get("redirect_uri"))
 	default:
-		ok, err = db.ApproveSilent(ctx, digest(code), id.SessionRef, b, access, q.Get("redirect_uri"))
+		ok, err = db.ApproveSilent(ctx, digest(code), string(id.SessionRef), b, access, q.Get("redirect_uri"))
 	}
 	if err != nil {
 		return "", err

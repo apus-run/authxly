@@ -5,30 +5,31 @@ import (
 	"time"
 
 	"github.com/apus-run/authxly/internal/ledger"
+	"github.com/apus-run/authxly/model"
 )
 
-type RevocationPage = ledger.RevocationPage
+type RevocationPage = model.RevocationPage
 
 // BackChannelLogoutEventURI is the required OpenID Connect Back-Channel Logout 1.0
 // events claim key.
-const BackChannelLogoutEventURI = ledger.BackChannelLogoutEventURI
+const BackChannelLogoutEventURI = model.BackChannelLogoutEventURI
 
 // LogoutJob describes one pending RP back-channel logout notification.
 // EventID is stable across retries so the RP can deduplicate by jti.
-type LogoutJob = ledger.LogoutJob
+type LogoutJob = model.LogoutJob
 
 // ErrNoLogoutTarget marks an intentionally skipped notification, not a failed delivery.
-var ErrNoLogoutTarget = ledger.ErrNoLogoutTarget
+var ErrNoLogoutTarget = model.ErrNoLogoutTarget
 
 // NotifyLogout delivers one back-channel logout notification to an RP.
-type NotifyLogout = ledger.NotifyLogout
+type NotifyLogout = model.NotifyLogout
 
 // LogoutDeliveryReport summarizes one DeliverLogoutJobs pass.
-type LogoutDeliveryReport = ledger.LogoutDeliveryReport
+type LogoutDeliveryReport = model.LogoutDeliveryReport
 
 // BackChannelLogoutClaims represents the standard JWT claim set of an OIDC
 // Back-Channel Logout 1.0 logout_token.
-type BackChannelLogoutClaims = ledger.BackChannelLogoutClaims
+type BackChannelLogoutClaims = model.BackChannelLogoutClaims
 
 // SessionID derives a deterministic pairwise opaque sid bound to (issuer, clientID, sessionRef).
 // It never exposes the host's raw SessionRef to relying parties.
@@ -42,34 +43,34 @@ func ValidateLogoutTokenClaims(claims BackChannelLogoutClaims, issuer, clientID 
 	return ledger.ValidateLogoutTokenClaims(claims, issuer, clientID, now, clockSkew)
 }
 
-// DefaultConsentTTL is used when Dependencies.Browser.Consents is enabled and ConsentTTL is unset.
-const DefaultConsentTTL = ledger.DefaultConsentTTL
+// DefaultConsentTTL is used when Config.Consents is enabled and ConsentTTL is unset.
+const DefaultConsentTTL = model.DefaultConsentTTL
 
 // ConsentKey identifies one remembered consent scope set bound to a specific
 // subject, client, client revision, and audience.
-type ConsentKey = ledger.ConsentKey
+type ConsentKey = model.ConsentKey
 
 // RememberedConsent records previously granted scopes and their expiration time.
-type RememberedConsent = ledger.RememberedConsent
+type RememberedConsent = model.RememberedConsent
 
 // ConsentStore persists remembered user consents keyed by subject, client,
 // client revision, and audience.
-type ConsentStore = ledger.ConsentStore
+type ConsentStore = model.ConsentStore
 
 // Observation uses bounded labels only. It never contains request paths,
 // client or subject IDs, storage keys, event payloads, or error strings.
-type Observation = ledger.Observation
+type Observation = model.Observation
 
 // RetryPolicy controls per-item delays for events and logout work.
 // Only events are moved to dead letters. MaxAttempts includes
 // the first attempt. Zero values select 5 attempts, 1 second and 1 minute.
-type RetryPolicy = ledger.RetryPolicy
+type RetryPolicy = model.RetryPolicy
 
 // OutboxStatus counts queued events, including leased or deferred ones.
-type OutboxStatus = ledger.OutboxStatus
+type OutboxStatus = model.OutboxStatus
 
 // DeadLetter omits the consumer's error, which may contain sensitive data.
-type DeadLetter = ledger.DeadLetter
+type DeadLetter = model.DeadLetter
 
 // AppendEvent implements Tx.AppendEvent for stores using the built-in outbox.
 // It writes through the supplied transaction so workers see committed events only.
@@ -98,9 +99,6 @@ func ReadyCheck(c context.Context, store Store, checks ...func(context.Context) 
 // WorkerConfig enables each delivery queue by supplying its callback.
 // Cleanup always runs. Callbacks must be idempotent and honor cancellation.
 // Run may invoke callbacks for different queues concurrently.
-type WorkerConfig = ledger.WorkerConfig
+type WorkerConfig = model.WorkerConfig
 
-// Worker runs maintenance for a single tenant. Construction starts no goroutines.
-type Worker = ledger.Worker
-
-type WorkReport = ledger.WorkReport
+type WorkReport = model.WorkReport

@@ -28,10 +28,14 @@ type FormPrompt struct {
 }
 
 // Binding is opaque and valid only for the incoming interaction request.
-type Binding = browser.Binding
+type Binding browser.Binding
 
 // Redirect is a provider-created HTTP handler. A zero value refuses to redirect.
-type Redirect = browser.Redirect
+type Redirect browser.Redirect
+
+func (v Redirect) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	browser.Redirect(v).ServeHTTP(w, r)
+}
 
 // Bind parses the original request before the host reads its form. A GET carries
 // only id. A POST carries id, csrf and the host's decision in the form body.
@@ -61,7 +65,7 @@ func Bind(r *http.Request) (Binding, error) {
 	if len(r.Form["id"]) != 1 || r.Form.Get("id") == "" {
 		return Binding{}, ErrDenied
 	}
-	return browser.Bind(r, r.Form.Get("id"), r.Form.Get("csrf")), nil
+	return Binding(browser.Bind(r, r.Form.Get("id"), r.Form.Get("csrf"))), nil
 }
 
 // FormUI serves a standard interaction form at path. The host renders the GET

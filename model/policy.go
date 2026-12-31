@@ -1,4 +1,4 @@
-package ledger
+package model
 
 import (
 	"context"
@@ -56,7 +56,7 @@ func Decide(ctx context.Context, p Policy, a Access) (Decision, error) {
 }
 
 // WithSession checks the active session before evaluating the policy.
-func WithSession(next Policy, status SessionStatus, ref string) Policy {
+func WithSession(next Policy, status SessionStatus, ref SessionRef) Policy {
 	return DecisionFunc(func(ctx context.Context, a Access) (Decision, error) {
 		if check.Nil(next) || check.Nil(status) || ref == "" || a.Subject == "" {
 			return Decision{}, ErrDenied

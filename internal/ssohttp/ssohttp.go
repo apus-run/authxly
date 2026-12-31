@@ -19,6 +19,7 @@ import (
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/internal/interaction"
 	"github.com/apus-run/authxly/internal/ledger"
+	"github.com/apus-run/authxly/internal/protocol"
 )
 
 const (
@@ -81,7 +82,7 @@ func RedirectError(w http.ResponseWriter, r *http.Request, redirectURI, errCode,
 
 // LogoutService serves the RP-Initiated /logout confirmation and execution endpoint.
 type LogoutService struct {
-	Host       ax.Dependencies
+	Host       protocol.Host
 	Issuer     func(*http.Request) string
 	VerifyHint func(ctx context.Context, raw string) (clientID, subject string, ok bool)
 }
@@ -199,7 +200,7 @@ func (s LogoutService) renderConfirm(w http.ResponseWriter, r *http.Request, db 
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		if hSub != "" && hSub != id.Subject {
+		if hSub != "" && hSub != string(id.Subject) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -219,8 +220,8 @@ func (s LogoutService) renderConfirm(w http.ResponseWriter, r *http.Request, db 
 
 	browserHash := EnsureBrowserCookie(w, r)
 	handle, csrf := RandomToken(), RandomToken()
-	proof := logoutProof(issuer, id.SessionRef, csrf)
-	if err := db.BeginLogoutConfirm(r.Context(), Digest(handle), id.SessionRef, id.Subject, browserHash, proof, clientID, redirectURI, state, time.Now()); err != nil {
+	proof := logoutProof(issuer, string(id.SessionRef), csrf)
+	if err := db.BeginLogoutConfirm(r.Context(), Digest(handle), string(id.SessionRef), string(id.Subject), browserHash, proof, clientID, redirectURI, state, time.Now()); err != nil {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}
@@ -230,7 +231,7 @@ func (s LogoutService) renderConfirm(w http.ResponseWriter, r *http.Request, db 
 		ID:                    handle,
 		CSRF:                  csrf,
 		ClientID:              clientID,
-		Subject:               id.Subject,
+		Subject:               string(id.Subject),
 		PostLogoutRedirectURI: redirectURI,
 		State:                 state,
 	}
@@ -291,11 +292,11 @@ func (s LogoutService) executeConfirm(w http.ResponseWriter, r *http.Request, db
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
-	proof := logoutProof(issuer, id.SessionRef, form.Get("csrf"))
+	proof := logoutProof(issuer, string(id.SessionRef), form.Get("csrf"))
 	handleHash := Digest(form.Get("id"))
 
 	if decision == "cancel" {
-		if err := db.CancelLogout(r.Context(), handleHash, id.SessionRef, browserHash, proof); err != nil {
+		if err := db.CancelLogout(r.Context(), handleHash, string(id.SessionRef), browserHash, proof); err != nil {
 			if ax.IsDenied(err) {
 				w.WriteHeader(http.StatusForbidden)
 				return
@@ -309,7 +310,7 @@ func (s LogoutService) executeConfirm(w http.ResponseWriter, r *http.Request, db
 		return
 	}
 
-	st, err := db.ConfirmLogout(r.Context(), handleHash, id.SessionRef, browserHash, proof, time.Now())
+	st, err := db.ConfirmLogout(r.Context(), handleHash, string(id.SessionRef), browserHash, proof, time.Now())
 	if err != nil {
 		if ax.IsDenied(err) {
 			w.WriteHeader(http.StatusForbidden)
@@ -327,12 +328,12 @@ func (s LogoutService) executeConfirm(w http.ResponseWriter, r *http.Request, db
 		return
 	}
 
-	if err := db.CompleteLogout(r.Context(), st.SessionRef, time.Now()); err != nil {
+	if err := db.CompleteLogout(r.Context(), string(st.SessionRef), time.Now()); err != nil {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}
 
-	if u := s.logoutRedirect(r.Context(), st.ClientID, st.RedirectURI); u != nil {
+	if u := s.logoutRedirect(r.Context(), string(st.ClientID), st.RedirectURI); u != nil {
 		if st.State != "" {
 			q := u.Query()
 			q.Set("state", st.State)

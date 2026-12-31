@@ -11,15 +11,21 @@ import (
 	"github.com/apus-run/authxly/contrib/fosite"
 )
 
-func provider(t *testing.T, deps ax.Dependencies) (http.Handler, string) {
+func provider(t *testing.T, config ax.Config, browser ax.Browser) (http.Handler, string) {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := fosite.New(fosite.Config{
-		Issuer: issuer, Audience: "api", Secret: rand.Text() + rand.Text(), Key: x509.MarshalPKCS1PrivateKey(key),
-	}, deps)
+	config.Keys, err = ax.NewRSAKeySet(x509.MarshalPKCS1PrivateKey(key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := ax.New(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := fosite.New(a, fosite.Config{Secret: rand.Text() + rand.Text(), Browser: browser})
 	if err != nil {
 		t.Fatal(err)
 	}

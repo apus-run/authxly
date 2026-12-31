@@ -20,9 +20,22 @@ import (
 func TestServiceOnly(t *testing.T) {
 	const issuer = "https://id.example"
 	const secret = "client-secret-used-only-in-tests-123"
-	cfg := fosite.ServiceConfig{Issuer: issuer, Audience: "orders", Clients: []fosite.Client{
-		{Secret: secret, Client: ax.Client{Revision: "v1", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeClientCredentials}, Audiences: []string{"orders"}, ID: "worker", Scopes: []string{"read", "write", "openid"}}},
-	},
+	cfg := fosite.ServiceConfig{
+		Issuer:   issuer,
+		Audience: "orders",
+		Clients: testDirectory(t, []ax.StaticClient{
+			{
+				Secret: secret,
+				Client: ax.Client{
+					Revision:   "v1",
+					Enabled:    true,
+					GrantTypes: []ax.GrantType{ax.GrantTypeClientCredentials},
+					Audiences:  []string{"orders"},
+					ID:         "worker",
+					Scopes:     []string{"read", "write", "openid"},
+				},
+			},
+		}...),
 		Store: memory.New(),
 		Allow: func(_ context.Context, s ax.ServiceIdentity) (bool, error) {
 			return s.ClientID == "worker" && s.Audience == "orders" && slices.Equal(s.Scopes, []string{"read"}), nil
@@ -34,7 +47,7 @@ func TestServiceOnly(t *testing.T) {
 			return "", ax.ErrDenied
 		},
 	}
-	if _, err := fosite.New(fosite.Config{Issuer: issuer, Audience: cfg.Audience, Clients: cfg.Clients}, ax.Dependencies{Store: cfg.Store}); err == nil {
+	if _, err := fosite.New(nil, fosite.Config{}); err == nil {
 		t.Fatal("New must still require browser dependencies")
 	}
 	h, err := fosite.NewService(cfg)
@@ -112,7 +125,11 @@ func TestServiceOnly(t *testing.T) {
 	// A registration in a different directory must not affect this token.
 	book := ledger.Ledger{Store: cfg.Store, Issuer: issuer}
 	_, err = book.SaveClient(t.Context(), ax.Client{
-		ID: "worker", GrantTypes: []ax.GrantType{ax.GrantTypeClientCredentials}, Enabled: true, Scopes: []string{"read"}, Audiences: []string{"orders"},
+		ID:         "worker",
+		GrantTypes: []ax.GrantType{ax.GrantTypeClientCredentials},
+		Enabled:    true,
+		Scopes:     []string{"read"},
+		Audiences:  []string{"orders"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -128,14 +145,16 @@ func TestServiceOnly(t *testing.T) {
 		t.Fatal("unrelated ledger registration overrode static directory")
 	}
 	lookups := 0
-	cfg.ClientRegistry = testRegistry{lookup: func(ctx context.Context, id string) (ax.Client, bool, error) {
-		lookups++
-		if ctx.Value(requestKey{}) != "service" {
-			t.Error("client lookup lost request context")
-		}
-		return book.LookupClient(ctx, id)
-	}, verify: book.VerifyClientSecret}
-	cfg.Clients = nil
+	cfg.Clients = testRegistry{
+		lookup: func(ctx context.Context, id string) (ax.Client, bool, error) {
+			lookups++
+			if ctx.Value(requestKey{}) != "service" {
+				t.Error("client lookup lost request context")
+			}
+			return book.LookupClient(ctx, id)
+		},
+		verify: book.VerifyClientSecret,
+	}
 	h, err = fosite.NewService(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -164,9 +183,23 @@ func TestServiceOnly(t *testing.T) {
 }
 
 func TestServiceRequirements(t *testing.T) {
-	cfg := fosite.ServiceConfig{Issuer: "https://op.example", Audience: "api", Clients: []fosite.Client{
-		{Secret: strings.Repeat("s", 32), Client: ax.Client{Revision: "v1", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeClientCredentials}, Audiences: []string{"api"}, ID: "worker", Scopes: []string{"read"}}},
-	}}
+	cfg := fosite.ServiceConfig{
+		Issuer:   "https://op.example",
+		Audience: "api",
+		Clients: testDirectory(t, []ax.StaticClient{
+			{
+				Secret: strings.Repeat("s", 32),
+				Client: ax.Client{
+					Revision:   "v1",
+					Enabled:    true,
+					GrantTypes: []ax.GrantType{ax.GrantTypeClientCredentials},
+					Audiences:  []string{"api"},
+					ID:         "worker",
+					Scopes:     []string{"read"},
+				},
+			},
+		}...),
+	}
 	allow := func(context.Context, ax.ServiceIdentity) (bool, error) { return true, nil }
 	var missing *memory.Store
 	cfg.Store = memory.New()
@@ -179,8 +212,16 @@ func TestServiceRequirements(t *testing.T) {
 		t.Fatal("accepted typed nil store")
 	}
 	cfg.Store = memory.New()
-	cfg.Clients[0].Public = true
-	cfg.Clients[0].Secret = ""
+	cfg.Clients = testDirectory(t, ax.StaticClient{Client: ax.Client{
+		ID:           "public",
+		Public:       true,
+		Revision:     "1",
+		Enabled:      true,
+		GrantTypes:   []ax.GrantType{ax.GrantTypeAuthorizationCode},
+		RedirectURIs: []string{"https://rp.example/cb"},
+		Scopes:       []string{"read"},
+		Audiences:    []string{"api"},
+	}})
 	if _, err := fosite.NewService(cfg); err == nil {
 		t.Fatal("accepted public client")
 	}
@@ -189,7 +230,14 @@ func TestServiceRequirements(t *testing.T) {
 func TestDynamicServiceClient(t *testing.T) {
 	cfg := fosite.ServiceConfig{Issuer: "https://issuer.example", Audience: "orders"}
 	var updateDuringPolicy bool
-	view := ax.Client{ID: "batch", Revision: "v1", GrantTypes: []ax.GrantType{ax.GrantTypeClientCredentials}, Enabled: true, Scopes: []string{"read"}, Audiences: []string{"orders"}}
+	view := ax.Client{
+		ID:         "batch",
+		Revision:   "v1",
+		GrantTypes: []ax.GrantType{ax.GrantTypeClientCredentials},
+		Enabled:    true,
+		Scopes:     []string{"read"},
+		Audiences:  []string{"orders"},
+	}
 	cfg.Store = memory.New()
 	cfg.Allow = func(_ context.Context, svc ax.ServiceIdentity) (bool, error) {
 		if updateDuringPolicy {
@@ -200,12 +248,15 @@ func TestDynamicServiceClient(t *testing.T) {
 	if _, err := fosite.NewService(cfg); err != nil {
 		t.Fatalf("default local directory: %v", err)
 	}
-	cfg.ClientRegistry = testRegistry{lookup: func(_ context.Context, id string) (ax.Client, bool, error) { return view, id == "batch", nil }, verify: func(_ context.Context, id, secret string) error {
-		if id != "batch" || secret != "fixture" {
-			return ax.ErrDenied
-		}
-		return nil
-	}}
+	cfg.Clients = testRegistry{
+		lookup: func(_ context.Context, id string) (ax.Client, bool, error) { return view, id == "batch", nil },
+		verify: func(_ context.Context, id, secret string) error {
+			if id != "batch" || secret != "fixture" {
+				return ax.ErrDenied
+			}
+			return nil
+		},
+	}
 	h, err := fosite.NewService(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -269,8 +320,21 @@ func (s *uncertainStore) Update(ctx context.Context, fn func(ax.Tx) error) error
 
 func TestServiceUnknownCommit(t *testing.T) {
 	store := &uncertainStore{Store: memory.New()}
-	cfg := fosite.ServiceConfig{Issuer: "https://op.example", Audience: "api",
-		Clients: []fosite.Client{{Secret: strings.Repeat("s", 32), Client: ax.Client{Revision: "v1", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeClientCredentials}, Audiences: []string{"api"}, ID: "worker", Scopes: []string{"read"}}}}}
+	cfg := fosite.ServiceConfig{
+		Issuer:   "https://op.example",
+		Audience: "api",
+		Clients: testDirectory(t, []ax.StaticClient{{
+			Secret: strings.Repeat("s", 32),
+			Client: ax.Client{
+				Revision:   "v1",
+				Enabled:    true,
+				GrantTypes: []ax.GrantType{ax.GrantTypeClientCredentials},
+				Audiences:  []string{"api"},
+				ID:         "worker",
+				Scopes:     []string{"read"},
+			},
+		}}...),
+	}
 	cfg.Store = store
 	cfg.Allow = func(context.Context, ax.ServiceIdentity) (bool, error) { return true, nil }
 	h, err := fosite.NewService(cfg)
@@ -306,9 +370,21 @@ func (r testRegistry) VerifySecret(c context.Context, id ax.ClientID, secret str
 func TestServiceIssuerPath(t *testing.T) {
 	const issuer = "https://op.example/t/acme"
 	h, err := fosite.NewService(fosite.ServiceConfig{
-		Issuer: issuer, Audience: "api", Store: memory.New(),
-		Clients: []fosite.Client{{Secret: strings.Repeat("s", 32), Client: ax.Client{ID: "m", Revision: "1", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeClientCredentials}, Audiences: []string{"api"}, Scopes: []string{"read"}}}},
-		Allow:   func(context.Context, ax.ServiceIdentity) (bool, error) { return true, nil },
+		Issuer:   issuer,
+		Audience: "api",
+		Store:    memory.New(),
+		Clients: testDirectory(t, []ax.StaticClient{{
+			Secret: strings.Repeat("s", 32),
+			Client: ax.Client{
+				ID:         "m",
+				Revision:   "1",
+				Enabled:    true,
+				GrantTypes: []ax.GrantType{ax.GrantTypeClientCredentials},
+				Audiences:  []string{"api"},
+				Scopes:     []string{"read"},
+			},
+		}}...),
+		Allow: func(context.Context, ax.ServiceIdentity) (bool, error) { return true, nil },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -334,4 +410,13 @@ func TestServiceIssuerPath(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatal(w.Code)
 	}
+}
+
+func testDirectory(t *testing.T, clients ...ax.StaticClient) ax.ClientRegistry {
+	t.Helper()
+	r, err := ax.NewStaticClients(clients...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
 }

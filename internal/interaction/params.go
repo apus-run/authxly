@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/apus-run/authxly/internal/ledger"
+	"github.com/apus-run/authxly/model"
 )
 
 const maxMaxAgeSeconds = int64(1) << 32
@@ -24,7 +24,7 @@ func ParsePrompt(raw string) (force, consent, none bool, err error) {
 	seen := make(map[string]bool, len(parts))
 	for _, p := range parts {
 		if p == "" || seen[p] {
-			return false, false, false, ledger.ErrDenied
+			return false, false, false, model.ErrDenied
 		}
 		seen[p] = true
 		switch p {
@@ -35,11 +35,11 @@ func ParsePrompt(raw string) (force, consent, none bool, err error) {
 		case "consent":
 			consent = true
 		default:
-			return false, false, false, ledger.ErrDenied
+			return false, false, false, model.ErrDenied
 		}
 	}
 	if none && (force || consent) {
-		return false, false, false, ledger.ErrDenied
+		return false, false, false, model.ErrDenied
 	}
 	return force, consent, none, nil
 }
@@ -51,12 +51,12 @@ func ParseMaxAge(raw string) (*time.Duration, error) {
 	}
 	for i := range len(raw) {
 		if raw[i] < '0' || raw[i] > '9' {
-			return nil, ledger.ErrDenied
+			return nil, model.ErrDenied
 		}
 	}
 	secs, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil || secs < 0 || secs > maxMaxAgeSeconds {
-		return nil, ledger.ErrDenied
+		return nil, model.ErrDenied
 	}
 	d := time.Duration(secs) * time.Second
 	return &d, nil

@@ -13,6 +13,7 @@ import (
 
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/storage/memory"
+	port "github.com/apus-run/authxly/store"
 	"github.com/apus-run/authxly/storetest"
 )
 
@@ -89,7 +90,7 @@ func TestQueueObservationsCommitOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := s.Update(ctx, func(tx ax.Tx) error {
-		if _, err := tx.Claim(ctx, ax.Claim{Queue: "private", Limit: 1, Now: time.Now(), Lease: time.Minute}); err != nil {
+		if _, err := tx.Claim(ctx, port.Claim{Queue: "private", Limit: 1, Now: time.Now(), Lease: time.Minute}); err != nil {
 			return err
 		}
 		return ax.ErrDenied
@@ -116,7 +117,7 @@ func TestObservedProtocolQueues(t *testing.T) {
 	if err := a.RevokeSession(ctx, "first"); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.SetEventRecording(ctx, false); err != nil {
+	if err := a.Outbox().SetEventRecording(ctx, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.RevokeSession(ctx, "second"); err != nil {

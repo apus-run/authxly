@@ -5,12 +5,15 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/json"
-	jose "github.com/go-jose/go-jose/v4"
 	"net/http/httptest"
 	"testing"
+
+	jose "github.com/go-jose/go-jose/v4"
+
+	"github.com/apus-run/authxly/internal/protocol"
 )
 
-func verifyOverlap(t *testing.T, c Config, h Dependencies, raw string) {
+func verifyOverlap(t *testing.T, c flowConfig, h protocol.Host, raw string) {
 	t.Helper()
 	old, e := x509.ParsePKCS1PrivateKey(c.Key)
 	must(e)
@@ -26,7 +29,7 @@ func verifyOverlap(t *testing.T, c Config, h Dependencies, raw string) {
 	c.Key = x509.MarshalPKCS1PrivateKey(next)
 	keys := func(extra ...[]byte) jose.JSONWebKeySet {
 		c.VerificationKeys = extra
-		p, e := New(c, h)
+		p, e := newFlow(c, h)
 		must(e)
 		w := httptest.NewRecorder()
 		p.ServeHTTP(w, httptest.NewRequest("GET", "/jwks", nil))
@@ -45,7 +48,7 @@ func verifyOverlap(t *testing.T, c Config, h Dependencies, raw string) {
 		t.Fatal("retired key still published")
 	}
 	c.VerificationKeys = [][]byte{pub, pub}
-	if _, e = New(c, h); e == nil {
+	if _, e = newFlow(c, h); e == nil {
 		t.Fatal("duplicate key")
 	}
 }

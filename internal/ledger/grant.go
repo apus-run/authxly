@@ -5,69 +5,22 @@ import (
 	"reflect"
 	"slices"
 	"time"
+
+	"github.com/apus-run/authxly/model"
+	"github.com/apus-run/authxly/store"
 )
-
-// Grant is the ledger's authoritative user authorization. Protocol snapshots
-// are not a source of identity, audience or scopes.
-type Grant struct {
-	ID                              GrantID
-	Subject                         SubjectID
-	SessionRef                      SessionRef
-	ClientID                        ClientID
-	GrantType                       GrantType
-	Issuer, Audience, RedirectURI   string
-	Scopes                          []string
-	ClientRevision, SubjectRevision string
-	SecurityEpoch                   string
-	Parent                          ParentRef `json:",omitzero"`
-	CreatedAt                       time.Time
-	// RedeemBy is the deadline of the approval, independent of the grant lifetime.
-	RedeemBy time.Time
-	// ExpiresAt is fixed at activation and never extended by refresh.
-	ActivatedAt, ExpiresAt, RevokedAt time.Time
-	RevokeReason                      string
-	FamilyID                          FamilyID
-	Offline, OfflineSurvivesLogout    bool
-	External, Standalone, Refresh     bool
-}
-
-// Deadline returns the expiry of the current phase.
-func (g Grant) Deadline() time.Time {
-	if g.ExpiresAt.IsZero() {
-		return g.RedeemBy
-	}
-	return g.ExpiresAt
-}
-
-// Allows checks an individual token against its approved grant.
-func (g Grant) Allows(audience string, scopes []string) bool {
-	return g.Audience == audience && ScopeSubset(scopes, g.Scopes)
-}
-
-func (g Grant) Access() Access {
-	return Access{ClientRevision: g.ClientRevision, Subject: string(g.Subject), ClientID: string(g.ClientID), Audience: g.Audience, Scopes: slices.Clone(g.Scopes)}
-}
 
 // AccessToken preserves the grant ceiling separately from effective scopes.
 type AccessToken struct {
-	Grant
+	model.Grant
 	Scopes  []string
 	Expires time.Time
-	Act     *Actor
+	Act     *model.Actor
 }
 
 // Access returns only the permissions issued to this credential.
-func (a AccessToken) Access() Access {
-	return Access{ClientRevision: a.ClientRevision, Subject: string(a.Subject), ClientID: string(a.ClientID), Audience: a.Audience, Scopes: slices.Clone(a.Scopes)}
-}
-
-func (v Client) MatchesRedirect(raw string) bool {
-	for _, uri := range v.RedirectURIs {
-		if MatchRedirectURI(uri, raw, v.Public) {
-			return true
-		}
-	}
-	return false
+func (a AccessToken) Access() model.Access {
+	return model.Access{ClientRevision: a.ClientRevision, Subject: a.Subject, ClientID: a.ClientID, Audience: a.Audience, Scopes: slices.Clone(a.Scopes)}
 }
 
 type directoryMode uint8
@@ -89,7 +42,7 @@ func (l Ledger) directory() directoryMode {
 	if l.Registry == nil {
 		return implicitLocal
 	}
-	var local Store
+	var local store.Store
 	switch r := l.Registry.(type) {
 	case localClients:
 		local = r.store
@@ -109,46 +62,32 @@ func (l Ledger) directory() directoryMode {
 
 func (l Ledger) external() bool { return l.directory() == externalDirectory }
 
-func (l Ledger) externalClient(ctx context.Context, id string) (Client, error) {
+func (l Ledger) externalClient(ctx context.Context, id model.ClientID) (model.Client, error) {
 	if !l.external() {
-		return Client{}, nil
+		return model.Client{}, nil
 	}
 	v, found, err := ResolveClient(ctx, l.Registry, id)
 	if err != nil {
-		return Client{}, err
+		return model.Client{}, err
 	}
 	if !found {
-		return Client{}, ErrDenied
+		return model.Client{}, model.ErrDenied
 	}
 	return v, nil
 }
 
-func clientAt(ctx context.Context, r Reader, id string, external Client) (Client, bool, error) {
+func clientAt(ctx context.Context, r store.Reader, id model.ClientID, external model.Client) (model.Client, bool, error) {
 	if external.ID != "" {
 		return external, true, nil
 	}
-	var v Client
-	ok, err := load(ctx, r, "client/"+id, &v)
+	var v model.Client
+	ok, err := load(ctx, r, "client/"+string(id), &v)
 	return v, ok, err
-}
-
-// MatchesClient rechecks the current registration against the original
-// authorization. Unfinished flows also pin the displayed configuration.
-func (g Grant) MatchesClient(v Client) bool {
-	if g.ActivatedAt.IsZero() && v.Revision != g.ClientRevision {
-		return false
-	}
-	if g.FamilyID != "" && !slices.Contains(v.GrantTypes, GrantTypeRefreshToken) {
-		return false
-	}
-	return v.ID == string(g.ClientID) && v.acceptsEpoch(g.SecurityEpoch, g.ClientRevision) &&
-		v.Allows(g.GrantType, g.Audience, g.Scopes) &&
-		(g.GrantType != GrantTypeAuthorizationCode || v.MatchesRedirect(g.RedirectURI))
 }
 
 // Check the selected directory exactly once: local registrations in the
 // transaction, external registrations before a write or after a read.
-func (l Ledger) registered(ctx context.Context, r Reader, b Grant) (bool, error) {
+func (l Ledger) registered(ctx context.Context, r store.Reader, b model.Grant) (bool, error) {
 	mode := l.directory()
 	if b.Issuer != l.Issuer || !mode.accepts(b.External) {
 		return false, nil
@@ -156,70 +95,83 @@ func (l Ledger) registered(ctx context.Context, r Reader, b Grant) (bool, error)
 	if mode == externalDirectory || b.Standalone {
 		return true, nil
 	}
-	v, found, err := clientAt(ctx, r, string(b.ClientID), Client{})
+	v, found, err := clientAt(ctx, r, b.ClientID, model.Client{})
 	return found && b.MatchesClient(v), err
 }
 
-func (l Ledger) externalGrantCurrent(ctx context.Context, g Grant) (bool, error) {
+func (l Ledger) externalGrantCurrent(ctx context.Context, g model.Grant) (bool, error) {
 	if !l.external() {
 		return true, nil
 	}
-	v, found, err := ResolveClient(ctx, l.Registry, string(g.ClientID))
+	v, found, err := ResolveClient(ctx, l.Registry, g.ClientID)
 	return found && g.MatchesClient(v), err
 }
 
-func (l Ledger) bind(ctx context.Context, t Tx, ref string, a Access, redirect string, kind GrantType, external Client) (Grant, bool, error) {
+func (l Ledger) bind(ctx context.Context, t store.Tx, ref string, a model.Access, redirect string, kind model.GrantType, external model.Client) (model.Grant, bool, error) {
 	if a.Subject == "" || a.ClientID == "" || a.Audience == "" || len(a.Scopes) == 0 {
-		return Grant{}, false, ErrDenied
+		return model.Grant{}, false, model.ErrDenied
 	}
 	var sub subjectState
-	if _, err := load(ctx, t, "subject/"+a.Subject, &sub); err != nil || sub.Disabled {
-		return Grant{}, false, err
+	if _, err := load(ctx, t, "subject/"+string(a.Subject), &sub); err != nil || sub.Disabled {
+		return model.Grant{}, false, err
 	}
 	v, found, err := clientAt(ctx, t, a.ClientID, external)
 	if err != nil {
-		return Grant{}, false, err
+		return model.Grant{}, false, err
 	}
 	if !found || a.ClientRevision != "" && a.ClientRevision != v.Revision || !v.Allows(kind, a.Audience, a.Scopes) {
-		return Grant{}, false, nil
+		return model.Grant{}, false, nil
 	}
-	if kind == GrantTypeAuthorizationCode && !v.MatchesRedirect(redirect) {
-		return Grant{}, false, nil
+	if kind == model.GrantTypeAuthorizationCode && !v.MatchesRedirect(redirect) {
+		return model.Grant{}, false, nil
 	}
 	if ref != "" {
 		if b, err := blocked(ctx, t, ref); err != nil || b {
-			return Grant{}, false, err
+			return model.Grant{}, false, err
 		}
 	}
-	refresh := slices.Contains(v.GrantTypes, GrantTypeRefreshToken)
-	if kind == GrantTypeAuthorizationCode && slices.Contains(a.Scopes, "offline_access") && !refresh {
-		return Grant{}, false, nil
+	refresh := slices.Contains(v.GrantTypes, model.GrantTypeRefreshToken)
+	if kind == model.GrantTypeAuthorizationCode && slices.Contains(a.Scopes, "offline_access") && !refresh {
+		return model.Grant{}, false, nil
 	}
-	return Grant{External: external.ID != "", Refresh: refresh,
-		Subject: SubjectID(a.Subject), SessionRef: SessionRef(ref), ClientID: ClientID(a.ClientID), GrantType: kind, Issuer: l.Issuer,
-		Audience: a.Audience, Scopes: slices.Clone(a.Scopes), RedirectURI: redirect, ClientRevision: v.Revision, SecurityEpoch: v.epoch(), SubjectRevision: sub.Revision,
+	return model.Grant{
+		External:        external.ID != "",
+		Refresh:         refresh,
+		Subject:         a.Subject,
+		SessionRef:      model.SessionRef(ref),
+		ClientID:        a.ClientID,
+		GrantType:       kind,
+		Issuer:          l.Issuer,
+		Audience:        a.Audience,
+		Scopes:          slices.Clone(a.Scopes),
+		RedirectURI:     redirect,
+		ClientRevision:  v.Revision,
+		SecurityEpoch:   v.EffectiveEpoch(),
+		SubjectRevision: sub.Revision,
 	}, true, nil
 }
 
 // updateClient pins a request to the registration checked by the adapter.
 // Only ID and Revision are trusted as inputs. Re-read permissions from the
 // selected registry, inside the transaction for a local directory.
-func (l Ledger) updateClient(ctx context.Context, expected Client, kind GrantType, fn func(Tx, Client) error) error {
+func (l Ledger) updateClient(ctx context.Context, expected model.Client, kind model.GrantType, fn func(store.Tx, model.Client) error) error {
 	if expected.ID == "" || expected.Revision == "" {
-		return ErrDenied
+		return model.ErrDenied
 	}
 	external, err := l.externalClient(ctx, expected.ID)
 	if err != nil {
 		return err
 	}
-	return l.Store.Update(ctx, func(t Tx) error {
+	return l.Store.Update(ctx, func(t store.Tx) error {
 		v, found, err := clientAt(ctx, t, expected.ID, external)
 		if err != nil {
 			return err
 		}
 		if !found || !v.Enabled || v.Revision != expected.Revision || !slices.Contains(v.GrantTypes, kind) {
-			return ErrDenied
+			return model.ErrDenied
 		}
 		return fn(t, v)
 	})
 }
+
+func (l Ledger) External() bool { return l.external() }

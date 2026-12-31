@@ -22,7 +22,7 @@ const (
 type ClientKeyLookup func(ctx context.Context, clientID string) ([]PublicKey, error)
 
 // JARConfig enables RFC 9101 JWT-Secured Authorization Requests (JAR) when
-// non-nil on Dependencies. When nil, request_parameter_supported is omitted.
+// non-nil on fosite.Config. When nil, request_parameter_supported is omitted.
 type JARConfig struct {
 	// ClientKeys resolves registered public keys for the requesting client.
 	ClientKeys ClientKeyLookup

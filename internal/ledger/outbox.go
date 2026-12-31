@@ -4,15 +4,19 @@ import (
 	"context"
 	"log/slog"
 	"time"
+
+	"github.com/apus-run/authxly/model"
+	"github.com/apus-run/authxly/store"
 )
 
 const workDead = "dead"
+
 const recordingKey = "settings/event-recording"
 
 // SetEventRecording controls new outbox entries for this entire store
 // partition. Existing events and required logout work are unaffected.
 func (a Ledger) SetEventRecording(ctx context.Context, enabled bool) error {
-	return a.Store.Update(ctx, func(tx Tx) error {
+	return a.Store.Update(ctx, func(tx store.Tx) error {
 		if enabled {
 			return tx.StateTx().Delete(ctx, recordingKey)
 		}
@@ -20,15 +24,7 @@ func (a Ledger) SetEventRecording(ctx context.Context, enabled bool) error {
 	})
 }
 
-// RetryPolicy controls per-item delays for events and logout work.
-// Only events are moved to dead letters. MaxAttempts includes
-// the first attempt. Zero values select 5 attempts, 1 second and 1 minute.
-type RetryPolicy struct {
-	MaxAttempts            int
-	InitialDelay, MaxDelay time.Duration
-}
-
-func (p *RetryPolicy) defaults() error {
+func setRetryDefaults(p *model.RetryPolicy) error {
 	if p.MaxAttempts == 0 {
 		p.MaxAttempts = 5
 	}
@@ -39,12 +35,12 @@ func (p *RetryPolicy) defaults() error {
 		p.MaxDelay = time.Minute
 	}
 	if p.MaxAttempts < 1 || p.InitialDelay < 0 || p.MaxDelay < p.InitialDelay {
-		return ErrInvalid
+		return model.ErrInvalid
 	}
 	return nil
 }
 
-func (p RetryPolicy) delay(attempts int) time.Duration {
+func retryDelay(p model.RetryPolicy, attempts int) time.Duration {
 	return backoff(p.InitialDelay, p.MaxDelay, attempts)
 }
 
@@ -59,20 +55,10 @@ func backoff(initial, limit time.Duration, attempts int) time.Duration {
 	return d
 }
 
-// OutboxStatus counts queued events, including leased or deferred ones.
-type OutboxStatus struct{ Pending, Dead uint64 }
-
-// DeadLetter omits the consumer's error, which may contain sensitive data.
-type DeadLetter struct {
-	Event    Event
-	Attempts int
-	FailedAt time.Time
-}
-
 // Outbox reads both queue sizes from one snapshot.
-func (a Ledger) Outbox(ctx context.Context) (OutboxStatus, error) {
-	var out OutboxStatus
-	err := a.Store.View(ctx, func(r Reader) error {
+func (a Ledger) Outbox(ctx context.Context) (model.OutboxStatus, error) {
+	var out model.OutboxStatus
+	err := a.Store.View(ctx, func(r store.Reader) error {
 		var err error
 		out.Pending, err = r.QueueSize(ctx, workEvents)
 		if err != nil {
@@ -82,31 +68,31 @@ func (a Ledger) Outbox(ctx context.Context) (OutboxStatus, error) {
 		return err
 	})
 	if err != nil {
-		return OutboxStatus{}, err
+		return model.OutboxStatus{}, err
 	}
 	return out, nil
 }
 
 // DeadLetter returns the first quarantined event or ErrNotFound.
-func (a Ledger) DeadLetter(ctx context.Context) (DeadLetter, error) {
-	var d DeadLetter
-	err := a.Store.View(ctx, func(r Reader) error {
-		jobs, err := r.Jobs(ctx, QueueQuery{Queue: workDead, Limit: 1})
+func (a Ledger) DeadLetter(ctx context.Context) (model.DeadLetter, error) {
+	var d model.DeadLetter
+	err := a.Store.View(ctx, func(r store.Reader) error {
+		jobs, err := r.Jobs(ctx, store.QueueQuery{Queue: workDead, Limit: 1})
 		if err != nil {
 			return err
 		}
 		if len(jobs) == 0 {
-			return ErrNotFound
+			return model.ErrNotFound
 		}
 		i, err := a.decodeJob(jobs[0])
 		if err != nil {
 			return err
 		}
-		d = DeadLetter{Event: i.Event, Attempts: i.Attempts, FailedAt: i.FailedAt}
+		d = model.DeadLetter{Event: i.Event, Attempts: i.Attempts, FailedAt: i.FailedAt}
 		return nil
 	})
 	if err != nil {
-		return DeadLetter{}, err
+		return model.DeadLetter{}, err
 	}
 	return d, nil
 }
@@ -127,28 +113,28 @@ func (a Ledger) Discard(ctx context.Context, id string) error {
 	if store, ok := a.Store.(*observedStore); ok {
 		observer = store.observe
 	}
-	observer.Record(ctx, Observation{Operation: "outbox.discard", Outcome: "ok", Count: 1})
+	observer.Record(ctx, model.Observation{Operation: "outbox.discard", Outcome: "ok", Count: 1})
 	return nil
 }
 
 func (a Ledger) removeDead(ctx context.Context, id string, requeue bool) error {
 	if id == "" {
-		return ErrInvalid
+		return model.ErrInvalid
 	}
-	return a.Store.Update(ctx, func(t Tx) error {
-		jobs, err := t.Claim(ctx, Claim{Queue: workDead, Limit: 1, Ordered: true, Now: a.now(), Lease: 30 * time.Second})
+	return a.Store.Update(ctx, func(t store.Tx) error {
+		jobs, err := t.Claim(ctx, store.Claim{Queue: workDead, Limit: 1, Ordered: true, Now: a.now(), Lease: 30 * time.Second})
 		if err != nil {
 			return err
 		}
 		if len(jobs) == 0 {
-			return ErrNotFound
+			return model.ErrNotFound
 		}
 		item, err := a.decodeJob(jobs[0])
 		if err != nil {
 			return err
 		}
 		if item.Event.ID != id {
-			return ErrConflict
+			return model.ErrConflict
 		}
 		if requeue {
 			if err := pushWork(ctx, t, workEvents, workItem{Event: item.Event}); err != nil {
@@ -160,7 +146,7 @@ func (a Ledger) removeDead(ctx context.Context, id string, requeue bool) error {
 }
 
 type batch struct {
-	policy                            *RetryPolicy
+	policy                            *model.RetryPolicy
 	delivered, retried, dead, skipped int
 	failures                          []error
 }

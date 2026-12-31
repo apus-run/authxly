@@ -54,7 +54,7 @@ func (a *formActions) Get(ax.Binding) (ax.FormPrompt, error) {
 }
 func (a *formActions) Resume(ax.Binding) (ax.Redirect, error) {
 	a.action = "resume"
-	return browser.To("/next"), nil
+	return ax.Redirect(browser.To("/next")), nil
 }
 func (a *formActions) Deny(ax.Binding) (ax.Redirect, error) {
 	a.action = "deny"
@@ -62,7 +62,7 @@ func (a *formActions) Deny(ax.Binding) (ax.Redirect, error) {
 }
 func (a *formActions) Approve(_ ax.Binding, d ax.GrantDecision) (ax.Redirect, error) {
 	a.action, a.choice = "approve", d
-	return browser.To("/next"), nil
+	return ax.Redirect(browser.To("/next")), nil
 }
 
 func TestFormUI(t *testing.T) {

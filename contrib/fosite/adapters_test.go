@@ -3,20 +3,20 @@
 package fosite
 
 import (
-	ax "github.com/apus-run/authxly"
-
 	"context"
 	"encoding/json"
-	n "github.com/apus-run/authnly/core"
+	"os"
+	"testing"
+	"time"
 
+	n "github.com/apus-run/authnly/core"
 	gn "github.com/apus-run/gala/components/authn"
 	mem "github.com/apus-run/gala/components/authn/store/memory"
 	gz "github.com/apus-run/gala/components/authz"
 	gt "github.com/apus-run/gala/components/token"
 	sa "github.com/casbin/casbin/v3/persist/string-adapter"
-	"os"
-	"testing"
-	"time"
+
+	ax "github.com/apus-run/authxly"
 )
 
 func TestRotation(t *testing.T) {
@@ -41,7 +41,7 @@ func TestRotation(t *testing.T) {
 		t.Fatal("old generation")
 	}
 	h.tokens.Store(ref, b)
-	ok, e := h.Active(ctx, ref, "alice")
+	ok, e := h.Active(ctx, ax.SessionRef(ref), "alice")
 	must(e)
 	if !ok {
 		t.Fatal("inactive")
@@ -99,7 +99,7 @@ m = r.sub == p.sub && r.client == p.client && r.aud == p.aud && r.scope == p.sco
 	pol := ax.PolicyFunc(func(ctx context.Context, a ax.Access) (bool, error) {
 		var rows [][]any
 		for _, s := range a.Scopes {
-			rows = append(rows, []any{a.Subject, a.ClientID, a.Audience, s})
+			rows = append(rows, []any{string(a.Subject), string(a.ClientID), a.Audience, s})
 		}
 		ds, err := e.BatchEnforce(rows)
 		if err != nil || len(ds) != len(rows) || len(ds) == 0 {

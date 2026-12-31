@@ -33,30 +33,30 @@ func TestDiscardChecksHeadAndObservesOnce(t *testing.T) {
 	if r, err := w.RunOnce(ctx); r.Dead != 2 || !errors.Is(err, failure) {
 		t.Fatal(r, err)
 	}
-	first, err := a.DeadLetter(ctx)
+	first, err := a.Outbox().DeadLetter(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	other, _ := ax.NewAdmin("https://other.example", store)
-	if err := other.Discard(ctx, first.Event.ID); !errors.Is(err, ax.ErrConflict) {
+	if err := other.Outbox().Discard(ctx, first.Event.ID); !errors.Is(err, ax.ErrConflict) {
 		t.Fatal(err)
 	}
-	if err := a.Discard(ctx, ""); !errors.Is(err, ax.ErrInvalid) {
+	if err := a.Outbox().Discard(ctx, ""); !errors.Is(err, ax.ErrInvalid) {
 		t.Fatal(err)
 	}
-	if err := a.Discard(ctx, "wrong"); !errors.Is(err, ax.ErrConflict) {
+	if err := a.Outbox().Discard(ctx, "wrong"); !errors.Is(err, ax.ErrConflict) {
 		t.Fatal(err)
 	}
-	if err := a.Discard(ctx, first.Event.ID); err != nil {
+	if err := a.Outbox().Discard(ctx, first.Event.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.Discard(ctx, first.Event.ID); !errors.Is(err, ax.ErrConflict) {
+	if err := a.Outbox().Discard(ctx, first.Event.ID); !errors.Is(err, ax.ErrConflict) {
 		t.Fatal(err)
 	}
-	if next, err := a.DeadLetter(ctx); err != nil || next.Event.Reference != "two" {
+	if next, err := a.Outbox().DeadLetter(ctx); err != nil || next.Event.Reference != "two" {
 		t.Fatal(next, err)
 	}
-	if q, err := a.Outbox(ctx); err != nil || q.Dead != 1 || q.Pending != 0 {
+	if q, err := a.Outbox().Status(ctx); err != nil || q.Dead != 1 || q.Pending != 0 {
 		t.Fatal(q, err)
 	}
 	if len(observations) != 1 || observations[0].Count != 1 || observations[0].Outcome != "ok" {

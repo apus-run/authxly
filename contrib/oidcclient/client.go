@@ -33,7 +33,7 @@ const (
 )
 
 var (
-	ErrInvalidConfig    = errors.New("oidcclient: invalid configuration")
+	ErrInvalidConfig    = fmt.Errorf("oidcclient: invalid configuration: %w", ax.ErrInvalid)
 	ErrInvalidState     = errors.New("oidcclient: invalid or expired state")
 	ErrInvalidCallback  = errors.New("oidcclient: invalid callback request")
 	ErrIssuerMismatch   = errors.New("oidcclient: callback issuer mismatch")
@@ -366,7 +366,7 @@ func (c *Client) StartLogin(w http.ResponseWriter, r *http.Request, opts StartOp
 func (c *Client) BeginLogin() func(http.ResponseWriter, *http.Request, ax.FormPrompt) {
 	return func(w http.ResponseWriter, r *http.Request, req ax.FormPrompt) {
 		err := c.StartLogin(w, r, StartOptions{
-			InteractionID: req.ID,
+			InteractionID: string(req.ID),
 			Force:         req.Force,
 			MaxAge:        req.MaxAge,
 		})

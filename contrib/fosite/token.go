@@ -9,12 +9,12 @@ import (
 	"strings"
 
 	ax "github.com/apus-run/authxly"
-	"github.com/apus-run/authxly/internal/ledger"
+	"github.com/apus-run/authxly/internal/protocol"
 )
 
 // tokenHandler builds discovery metadata and dispatch together, once per issuer.
-func (c Config) tokenHandler(db ledger.Ledger, h Dependencies) ([]string, http.HandlerFunc) {
-	type grantHandler func(http.ResponseWriter, *http.Request, ledger.Ledger, Dependencies, url.Values)
+func (c providerConfig) tokenHandler(db protocol.Engine, h protocol.Host) ([]string, http.HandlerFunc) {
+	type grantHandler func(http.ResponseWriter, *http.Request, protocol.Engine, protocol.Host, url.Values)
 	var names []string
 	grants := make(map[string]grantHandler)
 	add := func(name string, handle grantHandler) {
@@ -64,13 +64,16 @@ func (c Config) tokenHandler(db ledger.Ledger, h Dependencies) ([]string, http.H
 
 // Record a proof only after the grant handler has authenticated the client.
 // Header cardinality and required-proof checks are shared by tokenHandler.
-func (c Config) consumeProof(r *http.Request, db ledger.Ledger, h Dependencies) error {
+func (c providerConfig) consumeProof(r *http.Request, db protocol.Engine, h protocol.Host) error {
 	if h.Extensions.DPoP == nil || len(r.Header.Values("DPoP")) == 0 {
 		return nil
 	}
 	_, err := db.ConsumeDPoP(r.Context(), ax.DPoPVerifyInput{
-		Proof: r.Header.Get("DPoP"), Method: r.Method, URI: c.Issuer + tokenPath,
-		MaxAge: h.Extensions.DPoP.ProofMaxAge(), ClockSkew: h.Extensions.DPoP.Skew(),
+		Proof:     r.Header.Get("DPoP"),
+		Method:    r.Method,
+		URI:       c.Issuer + tokenPath,
+		MaxAge:    h.Extensions.DPoP.ProofMaxAge(),
+		ClockSkew: h.Extensions.DPoP.Skew(),
 	})
 	return err
 }

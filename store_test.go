@@ -9,8 +9,10 @@ import (
 
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/internal/ledger"
+	"github.com/apus-run/authxly/model"
 	"github.com/apus-run/authxly/storage/kv"
 	"github.com/apus-run/authxly/storage/memory"
+	port "github.com/apus-run/authxly/store"
 )
 
 type commitFailStore struct {
@@ -150,8 +152,8 @@ func TestKVRejectsLossyIdentifiers(t *testing.T) {
 	s := memory.New()
 	now := time.Now()
 	err := s.Update(ctx, func(tx ax.Tx) error {
-		return tx.CreateToken(ctx, ax.Token{
-			Kind: ax.KindService, Digest: "\xff", ClientID: "web", ClientRevision: "1",
+		return tx.CreateToken(ctx, model.Token{
+			Kind: model.KindService, Digest: "\xff", ClientID: "web", ClientRevision: "1",
 			Scopes: []string{"read"}, Audience: "api", IssuedAt: now,
 			ExpiresAt: now.Add(time.Hour), RetainUntil: now.Add(time.Hour),
 		})
@@ -181,7 +183,7 @@ func TestKVRejectsLossyGrantData(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := s.Update(ctx, func(tx ax.Tx) error {
-		return tx.RevokeGrant(ctx, ax.GrantRevocation{GrantID: g.ID, At: now, Reason: "\xff"})
+		return tx.RevokeGrant(ctx, model.GrantRevocation{GrantID: g.ID, At: now, Reason: "\xff"})
 	}); !errors.Is(err, ax.ErrInvalid) {
 		t.Fatalf("lossy reason accepted: %v", err)
 	}
@@ -198,11 +200,11 @@ func TestQueueDecorationIsolation(t *testing.T) {
 	if err := a.Update(ctx, func(tx ax.Tx) error { return tx.Enqueue(ctx, "mail", time.Time{}, []byte("private body")) }); err != nil {
 		t.Fatal(err)
 	}
-	read := func(s ax.Store) []ax.Job {
-		var page []ax.Job
+	read := func(s ax.Store) []port.Job {
+		var page []port.Job
 		if err := s.View(ctx, func(r ax.Reader) error {
 			var err error
-			page, err = r.Jobs(ctx, ax.QueueQuery{Queue: "mail", Limit: 1})
+			page, err = r.Jobs(ctx, port.QueueQuery{Queue: "mail", Limit: 1})
 			return err
 		}); err != nil {
 			t.Fatal(err)

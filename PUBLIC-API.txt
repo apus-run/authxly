@@ -1,1822 +1,1212 @@
-package authxly // import "github.com/apus-run/authxly"
-
-Package authxly is a modular, composable, and zero-dependency core for OAuth
-2.0, OpenID Connect, and SSO in Go across three protocol roles: Provider
-(AS/OP), Client (RP via contrib/oidcclient), and Resource (RS via resource/).
-
-# Choosing a provider
-
-For client_credentials only, contrib/fosite.NewService serves OAuth
-endpoints without a browser login or signing key. For browser flows,
-use contrib/fosite.New or import contrib/zitadel to reuse native OP storage.
-Keep their complete HTTP handlers for browser routes. Pass EndpointMiddleware at
-construction for named endpoints. Wrap applies standard middleware to the entire
-HTTP handler. Dependencies groups Browser, Tokens and Extensions.
-
-NewInteractions is for trusted login and consent code. Standard server-rendered
-pages can use FormUI and FormPrompt directly.
-
-# State, reliability, and recovery
-
-Use a dedicated store per tenant, issuer, and engine. KV-backed stores
-can use storage/kv.Namespace. [Store.View] reads a snapshot of Grant,
-Token and Interaction. [Store.Update] commits transitions and events together.
-[Store.DeleteExpired] bounds cleanup across record types. On ErrCommitUnknown,
-never return a credential or replay issuance. UpdateOnce deduplicates local
-consumer work by immutable operation ID. Use Checkpoint and Ready to guard
-against stale snapshot rollbacks, Admin.Backfill for legacy index migration,
-and Admin.Reclaim for sharded exact-digest archival. NewAdmin binds management
-to an issuer and store. Use Admin.Worker for scheduled maintenance or call
-[Worker.RunOnce] from the host.
-
-CONSTANTS
-
-const (
-	DevicePending      = ledger.DevicePending
-	DeviceSlowDown     = ledger.DeviceSlowDown
-	DeviceAccessDenied = ledger.DeviceAccessDenied
-	DeviceExpired      = ledger.DeviceExpired
-	DeviceApproved     = ledger.DeviceApproved
-)
-const (
-	GrantTypeTokenExchange = ledger.GrantTypeTokenExchange
-	TokenTypeAccessToken   = ledger.TokenTypeAccessToken
-	TokenTypeRefreshToken  = ledger.TokenTypeRefreshToken
-	TokenTypeIDToken       = ledger.TokenTypeIDToken
-	TokenTypeJWT           = ledger.TokenTypeJWT
-)
-const (
-	GrantTypeAuthorizationCode = ledger.GrantTypeAuthorizationCode
-	GrantTypeRefreshToken      = ledger.GrantTypeRefreshToken
-	GrantTypeClientCredentials = ledger.GrantTypeClientCredentials
-)
-const (
-	EventInteractionStarted      = ledger.EventInteractionStarted
-	EventGrantApproved           = ledger.EventGrantApproved
-	EventGrantDenied             = ledger.EventGrantDenied
-	EventCodeExchanged           = ledger.EventCodeExchanged
-	EventCodeReused              = ledger.EventCodeReused
-	EventTokenRevoked            = ledger.EventTokenRevoked
-	EventGrantRevoked            = ledger.EventGrantRevoked
-	EventSessionLogoutPending    = ledger.EventSessionLogoutPending
-	EventSessionEnded            = ledger.EventSessionEnded
-	EventClientGrantsRevoked     = ledger.EventClientGrantsRevoked
-	EventClientDisabled          = ledger.EventClientDisabled
-	EventServiceTokenIssued      = ledger.EventServiceTokenIssued
-	EventRefreshIssued           = ledger.EventRefreshIssued
-	EventRefreshRotated          = ledger.EventRefreshRotated
-	EventRefreshReused           = ledger.EventRefreshReused
-	EventRefreshRevoked          = ledger.EventRefreshRevoked
-	EventConsentSaved            = ledger.EventConsentSaved
-	EventConsentRevoked          = ledger.EventConsentRevoked
-	EventBackChannelLogoutSent   = ledger.EventBackChannelLogoutSent
-	EventBackChannelLogoutFailed = ledger.EventBackChannelLogoutFailed
-	EventDeviceStarted           = ledger.EventDeviceStarted
-	EventDeviceApproved          = ledger.EventDeviceApproved
-	EventDeviceDenied            = ledger.EventDeviceDenied
-	EventTokenExchanged          = ledger.EventTokenExchanged
-	EventPARCreated              = ledger.EventPARCreated
-)
-const (
-	EndpointAuthorize   = ledger.EndpointAuthorize
-	EndpointToken       = ledger.EndpointToken
-	EndpointDiscovery   = ledger.EndpointDiscovery
-	EndpointJWKS        = ledger.EndpointJWKS
-	EndpointUserInfo    = ledger.EndpointUserInfo
-	EndpointIntrospect  = ledger.EndpointIntrospect
-	EndpointRevoke      = ledger.EndpointRevoke
-	EndpointDevice      = ledger.EndpointDevice
-	EndpointPAR         = ledger.EndpointPAR
-	EndpointLogout      = ledger.EndpointLogout
-	EndpointInteraction = ledger.EndpointInteraction
-	EndpointCallback    = ledger.EndpointCallback
-)
-const (
-	ReasonScopeDenied      = ledger.ReasonScopeDenied
-	ReasonSessionInactive  = ledger.ReasonSessionInactive
-	ReasonClientChanged    = ledger.ReasonClientChanged
-	ReasonReauthentication = ledger.ReasonReauthentication
-	ReasonExpired          = ledger.ReasonExpired
-)
-const (
-	PromptLogin          = interaction.PromptLogin
-	PromptReauthenticate = interaction.PromptReauthenticate
-	PromptConsent        = interaction.PromptConsent
-)
-const (
-	AlgRS256 = ledger.AlgRS256
-	AlgES256 = ledger.AlgES256
-	AlgEdDSA = ledger.AlgEdDSA
-)
-    Supported asymmetric JWS signing algorithms for dynamic KeySet. Symmetric
-    algorithms (HS*) and "none" are intentionally unsupported.
-
-const (
-	KindCode    = ledger.KindCode
-	KindAccess  = ledger.KindAccess
-	KindRefresh = ledger.KindRefresh
-	KindService = ledger.KindService
-)
-const BackChannelLogoutEventURI = ledger.BackChannelLogoutEventURI
-    BackChannelLogoutEventURI is the required OpenID Connect Back-Channel Logout
-    1.0 events claim key.
-
-const DefaultConsentTTL = ledger.DefaultConsentTTL
-    DefaultConsentTTL is used when Dependencies.Browser.Consents is enabled and
-    ConsentTTL is unset.
-
-const EndpointResume = ledger.EndpointResume
-const GrantTypeDeviceCode = ledger.GrantTypeDeviceCode
-    GrantTypeDeviceCode is the RFC 8628 OAuth 2.0 Device Authorization Grant
-    type.
-
-const InteractionTTL = ledger.InteractionTTL
-const MinClientSecretBytes = ledger.MinClientSecretBytes
-    MinClientSecretBytes is the minimum byte length required for confidential
-    OAuth 2.0 client secrets.
-
-const PARRequestURIPrefix = ledger.PARRequestURIPrefix
-    PARRequestURIPrefix is the standard RFC 9126 §2.2 request_uri URN prefix.
-
-
-VARIABLES
-
-var (
-	ErrInvalid   = ledger.ErrInvalid
-	ErrDenied    = ledger.ErrDenied
-	ErrNotFound  = ledger.ErrNotFound
-	ErrDuplicate = ledger.ErrDuplicate
-	ErrConflict  = ledger.ErrConflict
-)
-var ErrCommitUnknown = ledger.ErrCommitUnknown
-    ErrCommitUnknown means the store cannot determine whether the write
-    committed. Never replay issuance or release a credential on this error.
-
-var ErrNoLogoutTarget = ledger.ErrNoLogoutTarget
-    ErrNoLogoutTarget marks an intentionally skipped notification, not a failed
-    delivery.
-
-
-FUNCTIONS
-
-func AppendEvent(c context.Context, t Tx, e Event) error
-    AppendEvent implements Tx.AppendEvent for stores using the built-in outbox.
-    It writes through the supplied transaction so workers see committed events
-    only.
-
-func Check(ctx context.Context, p Policy, a Access) error
-    Check requires every scope, including at redemption and token use.
-
-func Checkpoint(c context.Context, s Store, previous, next string) error
-    Checkpoint advances a quiesced namespace. Pin next independently of backups.
-    Never auto-initialize on startup. Use a fresh random identifier per cut.
-
-func DPoPThumbprint(pub crypto.PublicKey) (string, error)
-    DPoPThumbprint computes the RFC 7638 SHA-256 JWK thumbprint (base64url
-    without padding) for an *ecdsa.PublicKey (P-256), ed25519.PublicKey,
-    or *rsa.PublicKey (>= 2048 bits).
-
-func DeliverBackChannelHTTP(c context.Context, client *http.Client, targetURI, logoutToken string) error
-    DeliverBackChannelHTTP posts a signed logout_token to an RP's HTTPS
-    backchannel_logout_uri per OIDC Back-Channel Logout 1.0 §2.5.
-
-func GenerateUserCode() (string, error)
-    GenerateUserCode generates an RFC 8628 §6.1 unambiguous 8-character
-    uppercase consonant user code formatted as "XXXX-XXXX" (over 25 billion
-    combinations).
-
-func Get(ctx context.Context, s Store, key string) ([]byte, error)
-    Get reads one key and discards the result if the snapshot fails.
-
-func HashClientSecret(secret string) (string, error)
-    HashClientSecret produces a salted HMAC-SHA256 verifier
-    ("s256$<salt>$<mac>") for a high-entropy confidential client secret of at
-    least MinClientSecretBytes.
-
-func IsDenied(err error) bool
-    IsDenied reports a definitive rejection. A commit failure may wrap ErrDenied
-    but must still be handled as an unknown outcome.
-
-func IsReservedClaim(name string) bool
-    IsReservedClaim reports whether name is one of the 19 OIDC/OAuth2
-    protocol-reserved claims protected from custom claim injection.
-
-func MatchRedirectURI(registered, requested string, public bool) bool
-    MatchRedirectURI checks whether requested matches a registered redirect URI.
-    Exact string equality is required except for public client RFC 8252
-    loopback registrations with no explicit port, where any valid ephemeral port
-    (1..65535) on the exact same IP literal, path, and query is permitted.
-
-func NormalizeUserCode(raw string) string
-    NormalizeUserCode canonicalizes user-entered device codes by uppercasing and
-    stripping spaces and hyphens. Returns "" if the result is not a valid 8-char
-    code from the unambiguous alphabet.
-
-func ParseIssuer(raw string) (*url.URL, error)
-    ParseIssuer accepts a canonical HTTPS origin with an optional path of
-    unreserved ASCII segments. No trailing slash, escapes, query or fragment.
-    Use a separate Store namespace for every issuer.
-
-func Ready(c context.Context, s Store, expected string) error
-    Ready checks an externally supplied checkpoint. A mismatch never repairs
-    itself.
-
-func ReadyCheck(c context.Context, store Store, checks ...func(context.Context) error) error
-    ReadyCheck performs a read-only readiness check against store and any
-    additional host checks (such as signing key availability) without creating
-    grants. For deployment checkpoint gating, use Ready(ctx, store, expected).
-
-func ReadyHandler(store Store, checks ...func(context.Context) error) http.Handler
-    ReadyHandler serves a sanitized HTTP readiness probe returning 200
-    when ReadyCheck succeeds and 503 without leaking internal error strings
-    otherwise.
-
-func ReservedClaims() []string
-    ReservedClaims returns a sorted copy of all 19 protected protocol claim
-    names.
-
-func SanitizeClaims(raw map[string]any) map[string]any
-    SanitizeClaims returns a new map containing only non-empty, non-reserved
-    custom claims from raw. Returns nil when no allowed claims remain.
-
-func SessionID(issuer, clientID, sessionRef string) string
-    SessionID derives a deterministic pairwise opaque sid bound to (issuer,
-    clientID, sessionRef). It never exposes the host's raw SessionRef to relying
-    parties.
-
-func SupportedAlgorithms(keys []PublicKey) []string
-    SupportedAlgorithms returns the deduplicated list of JWS algorithms present
-    across keys, preserving first-seen order.
-
-func UpdateOnce(c context.Context, s Store, id string, fn func(Tx) error) error
-    UpdateOnce records a receipt in the same transaction as the consumer's
-    mutation. The key must identify exactly one immutable operation in this
-    namespace. The callback can run more than once, but its changes commit only
-    once. It must only modify the supplied Tx, never an external service.
-
-func ValidRedirectURI(raw string, public bool) bool
-    ValidRedirectURI validates a registered or requested redirect URI.
-    Confidential clients (public == false) must use HTTPS with a non-empty host.
-    Public clients (public == true) additionally allow RFC 8252 native loopback
-    IP literals (127.0.0.1 or ::1 over http) and reverse-DNS private-use
-    custom URI schemes (e.g. com.example.app:/callback). Fragments, userinfo,
-    control/space characters, and reserved OAuth response query parameter names
-    are always rejected.
-
-func ValidateLogoutTokenClaims(claims BackChannelLogoutClaims, issuer, clientID string, now time.Time, clockSkew time.Duration) error
-    ValidateLogoutTokenClaims verifies an OIDC Back-Channel Logout 1.0
-    logout_token claim set against issuer, clientID, current time, and allowed
-    clockSkew.
-
-func VerifyClientSecret(secret, encodedHash string) bool
-    VerifyClientSecret verifies secret against an encoded hash produced by
-    HashClientSecret using constant-time comparison.
-
-func VerifyClientSecrets(secret string, creds []ClientSecret, now time.Time) bool
-    VerifyClientSecrets verifies secret against a set of hashed credentials for
-    overlap rotation. Credentials with a non-zero ExpiresAt expire strictly when
-    now is equal to or after ExpiresAt (SPEC A26).
-
-func VerifyRequestObject(in JARVerifyInput) (url.Values, error)
-    VerifyRequestObject verifies an RFC 9101 signed request object JWT using
-    only the Go standard library and returns the verified authorization
-    parameters as url.Values. It enforces asymmetric algorithm whitelisting
-    (ES256/EdDSA/RS256), client key signature verification, iss == ClientID,
-    aud == Issuer, A26 exact exp boundary, nbf/iat skew, lifetime cap, and
-    forbids nested request/request_uri.
-
-func Wrap(h http.Handler, outerToInner ...Middleware) http.Handler
-
-TYPES
-
-type Access struct {
-	// ClientRevision pins a previously checked registration when supplied.
-	ClientRevision              string
-	Subject, ClientID, Audience string
-	Scopes                      []string
-}
-    Access describes an authorization decision tuple.
-
-type Activation struct {
-	GrantID                        GrantID
-	At, ExpiresAt                  time.Time
-	FamilyID                       FamilyID
-	Offline, OfflineSurvivesLogout bool
-}
-    Activation fixes the grant lifetime once, when a code is first redeemed.
-
-type Actor struct {
-	Subject  SubjectID `json:"sub"`
-	ClientID ClientID  `json:"client_id,omitempty"`
-	Act      *Actor    `json:"act,omitempty"`
-}
-    Actor describes delegation for introspection. Older entries are audit data.
-
+package github.com/apus-run/authxly
+type Access = github.com/apus-run/authxly/model.Access
+type Actor = github.com/apus-run/authxly/model.Actor
 type Admin struct {
-	// Has unexported fields.
+    // unexported fields
 }
-    Admin manages one issuer's local state without exposing protocol issuance.
-    Use a separate store namespace per tenant, issuer and engine.
-
-func NewAdmin(issuer string, store Store) (*Admin, error)
-    NewAdmin binds management and background work to the same issuer and store.
-    For an external client directory, manage registrations in that directory.
-
-func (a *Admin) Backfill(ctx context.Context, kind, id string) error
-    Backfill repairs a known legacy record while writers are offline.
-
-func (a *Admin) Client(ctx context.Context, id ClientID) (Client, error)
-    Client also returns disabled registrations, so an administrator can edit
-    them.
-
-func (a *Admin) Clients() ClientRegistry
-    Clients returns the local registry for use by the protocol handler.
-
-func (a *Admin) Consents() ConsentStore
-    Consents returns this issuer's local remembered decisions.
-
-func (a *Admin) DeadLetter(ctx context.Context) (DeadLetter, error)
-    DeadLetter returns the first quarantined event or ErrNotFound.
-
-func (a *Admin) DeliverLogoutJobs(ctx context.Context, limit int, notify NotifyLogout) (LogoutDeliveryReport, error)
-    DeliverLogoutJobs processes at most limit pending back-channel
-    notifications.
-
-func (a *Admin) DeliverOrdered(ctx context.Context, limit int, deliver Deliver) (int, error)
-    DeliverOrdered stops on the first failed or unavailable head event.
-
-func (a *Admin) Discard(ctx context.Context, id string) error
-    Discard permanently removes the expected dead-letter head. A successful
-    commit emits outbox.discard to the store observer or the default logger.
-
-func (a *Admin) Grants(ctx context.Context, q GrantQuery) (GrantPage, error)
-    Grants returns one issuer-scoped page. A grant record is an audit fact,
-    not an authorization decision. Include revoked records until cleanup.
-
-func (a *Admin) LogoutPending(ctx context.Context, ref SessionRef) (bool, error)
-
-func (a *Admin) Outbox(ctx context.Context) (OutboxStatus, error)
-    Outbox reads both queue sizes from one snapshot.
-
-func (a *Admin) Reclaim(ctx context.Context, kind, id string, after time.Time) error
-    Reclaim archives a receipt or session barrier after its retention deadline.
-
-func (a *Admin) Requeue(ctx context.Context, id string) error
-    Requeue moves the expected dead-letter head to the live tail atomically.
-    The event ID is unchanged and its retry budget starts over.
-
-func (a *Admin) RetryLogout(ctx context.Context, ref SessionRef, end EndSession) error
-
-func (a *Admin) RevokeClientGrants(ctx context.Context, id ClientID) error
-    RevokeClientGrants permanently invalidates a local client's credentials and
-    pending authorizations without scanning the grant index.
-
-func (a *Admin) RevokeFamily(ctx context.Context, id FamilyID) error
-
-func (a *Admin) RevokeGrant(ctx context.Context, id GrantID) error
-    RevokeGrant also revokes the associated refresh family.
-
-func (a *Admin) RevokeGrants(ctx context.Context, q GrantQuery, reason string) (RevocationPage, error)
-    RevokeGrants revokes one page and appends its events in the same commit.
-    Continue with Next until empty. Use RevokeSubject for an immediate barrier.
-
-func (a *Admin) RevokeSession(ctx context.Context, ref SessionRef) error
-    RevokeSession atomically blocks the session and queues host termination.
-
-func (a *Admin) RevokeSubject(ctx context.Context, id SubjectID) error
-
-func (a *Admin) SaveClient(ctx context.Context, c Client) (Client, error)
-    SaveClient creates a registration or replaces its exact revision.
-
-func (a *Admin) SaveClientSecrets(ctx context.Context, id ClientID, secrets []ClientSecret) error
-
-func (a *Admin) SetEventRecording(ctx context.Context, enabled bool) error
-    SetEventRecording controls new outbox entries for this entire store
-    partition. Existing events and required logout work are unaffected.
-
-func (a *Admin) SetSubjectEnabled(ctx context.Context, id SubjectID, enabled bool) error
-
-func (a *Admin) Worker(cfg WorkerConfig) (*Worker, error)
-    Worker creates an independent scheduler. Use Run or schedule RunOnce
-    yourself.
-
-type AllowExchange func(context.Context, TokenExchangeRequest) (TokenExchangeDecision, bool, error)
-    AllowExchange authorizes an RFC 8693 token exchange request. Return
-    (decision, true, nil) to allow, (zero, false, nil) to deny, or (zero, false,
-    err) on an operational dependency failure.
-
-type AllowService func(context.Context, ServiceIdentity) (bool, error)
-    AllowService authorizes a machine-to-machine client_credentials request.
-    Return (true, nil) to allow, (false, nil) to deny, or (false, err) on
-    dependency failure.
-
-type BackChannelLogoutClaims struct {
-	Issuer   string         `json:"iss"`
-	Subject  string         `json:"sub,omitempty"`
-	Audience any            `json:"aud"`
-	IssuedAt int64          `json:"iat"`
-	Expires  int64          `json:"exp,omitempty"`
-	JTI      string         `json:"jti"`
-	SID      string         `json:"sid,omitempty"`
-	Nonce    string         `json:"nonce,omitempty"`
-	Events   map[string]any `json:"events"`
-}
-    BackChannelLogoutClaims represents the standard JWT claim set of an OIDC
-    Back-Channel Logout 1.0 logout_token.
-
-type Binding = browser.Binding
-    Binding is opaque and valid only for the incoming interaction request.
-
-func Bind(r *http.Request) (Binding, error)
-    Bind parses the original request before the host reads its form. A GET
-    carries only id. A POST carries id, csrf and the host's decision in the form
-    body.
-
-type Browser struct {
-	Login      Current
-	Status     SessionStatus
-	Policy     Policy
-	UI         UI
-	Consents   ConsentStore
-	ConsentTTL time.Duration
-	EndSession EndSession
-	Logout     func(http.ResponseWriter, *http.Request, LogoutConfirmation)
-	// GrantIssued receives an internal grant reference after commit. Never send it to an RP.
-	GrantIssued func(context.Context, string, Access)
-}
-    Browser configures login, consent and session termination.
-
-type Claim struct {
-	Queue   string
-	Now     time.Time
-	Lease   time.Duration
-	Limit   int
-	Ordered bool
-}
-    Claim selects ready jobs. Ordered claims inspect just the absolute head.
-    Now and Lease use the worker's clock, including on acknowledgement.
-
-type ClaimsRequest struct {
-	Subject       string
-	ClientID      string
-	Audience      string
-	GrantedScopes []string
-	Target        ClaimsTarget
-}
-    ClaimsRequest describes the authenticated authorization context for
-    resolving custom claims.
-
-type ClaimsSource interface {
-	Claims(ctx context.Context, req ClaimsRequest) (map[string]any, error)
-}
-    ClaimsSource resolves optional custom claims for ID Tokens or UserInfo. Any
-    protocol-reserved OIDC/OAuth2 claim returned by a ClaimsSource is stripped
-    by the built-in 19-field guard and can never overwrite protocol claims.
-
-func ChainClaims(sources ...ClaimsSource) ClaimsSource
-    ChainClaims composes multiple ClaimsSources in order. Later non-reserved
-    keys overwrite earlier keys, nil sources are ignored, reserved claims are
-    stripped at every layer, and any error or context cancellation fails closed.
-
-type ClaimsSourceFunc func(ctx context.Context, req ClaimsRequest) (map[string]any, error)
-    ClaimsSourceFunc adapts a function into a ClaimsSource.
-
-func (f ClaimsSourceFunc) Claims(ctx context.Context, req ClaimsRequest) (map[string]any, error)
-
-type ClaimsTarget string
-    ClaimsTarget identifies where custom claims will be emitted.
-
-const (
-	ClaimsTargetIDToken  ClaimsTarget = "id_token"
-	ClaimsTargetUserInfo ClaimsTarget = "userinfo"
-)
-type Client struct {
-	ID, Revision string
-	// SecurityEpoch changes on revocation, disable or client type change.
-	// SaveClient manages it locally. External registries may omit it to use Revision.
-	SecurityEpoch                    string
-	Enabled, Public                  bool
-	GrantTypes                       []GrantType
-	RedirectURIs, LogoutRedirectURIs []string
-	BackChannelLogoutURI             string
-	Scopes, Audiences                []string
-}
-    Client is a versioned registration without credentials. Public selects
-    unauthenticated clients. Confidential clients use client_secret_basic.
-
-func (v Client) Allows(kind GrantType, audience string, scopes []string) bool
-    Allows checks the grant type, target and complete requested scope set.
-
-func (v Client) MatchesRedirect(raw string) bool
-
-type ClientID string
-
-type ClientKeyLookup func(ctx context.Context, clientID string) ([]PublicKey, error)
-    ClientKeyLookup resolves the registered asymmetric public verification keys
-    for a client (used by RFC 9101 JAR request object verification).
-
-type ClientRegistry interface {
-	Client(context.Context, ClientID) (Client, error)
-	VerifySecret(context.Context, ClientID, string) error
-}
-    ClientRegistry is the single source of registration and credential
-    decisions. Client returns ErrNotFound for an absent client. Every change
-    needs a new revision.
-
-type ClientSecret struct {
-	ID        string
-	Hash      string
-	ExpiresAt time.Time
-}
-    ClientSecret stores one hashed client credential with an optional expiry
-    window for zero-downtime secret rotation. Never store plaintext secrets
-    here.
-
-type Completion struct{ ResumeURL string }
-
-type Confirmation struct {
-	Verifier   Digest
-	SessionRef SessionRef
-	Decision   GrantDecision
-}
-    Confirmation binds one native provider callback to the approved session.
-
-type ConsentKey struct {
-	External                                    bool
-	Subject, ClientID, ClientRevision, Audience string
-}
-    ConsentKey identifies one remembered consent scope set bound to a specific
-    subject, client, client revision, and audience.
-
-type ConsentState struct {
-	Grant        Grant
-	Proof, Query string
-	Confirmation *Confirmation `json:",omitempty"`
-}
-    ConsentState carries a proposed grant until the user selects scopes.
-
-type ConsentStore interface {
-	Find(context.Context, ConsentKey) (RememberedConsent, bool, error)
-	Save(context.Context, ConsentKey, RememberedConsent) error
-	Delete(context.Context, ConsentKey) error
-}
-    ConsentStore persists remembered user consents keyed by subject, client,
-    client revision, and audience.
-
-type Continuation struct {
-	AuthTime            time.Time
-	Subject, SessionRef string
-	Deny                bool
-	Decision            GrantDecision
-}
-    Continuation is a short-lived decision waiting for the originating browser.
-
-type Current interface {
-	Current(*http.Request) (Identity, error)
-}
-
-type CurrentFunc func(*http.Request) (Identity, error)
-
-func (f CurrentFunc) Current(r *http.Request) (Identity, error)
-
-type DPoPConfig struct {
-	// MaxAge is the maximum age of a DPoP proof iat claim (default 60s).
-	MaxAge time.Duration
-	// ClockSkew is the allowed future clock skew on iat (default 5s).
-	ClockSkew time.Duration
-	// RequireDPoP rejects token endpoint requests that omit a valid DPoP header.
-	RequireDPoP bool
-}
-    DPoPConfig controls RFC 9449 proof validation at the Fosite token endpoint.
-    RequireDPoP requires a proof on the request. It does not bind access or
-    refresh tokens to the proof key. Discovery omits DPoP support.
-
-func (c *DPoPConfig) ProofMaxAge() time.Duration
-    ProofMaxAge returns the effective maximum age of a DPoP proof.
-
-func (c *DPoPConfig) Skew() time.Duration
-    Skew returns the effective clock skew allowance for DPoP proofs.
-
-type DPoPProof struct {
-	Thumbprint string
-	JTI        string
-	Algorithm  string
-	IssuedAt   time.Time
-}
-    DPoPProof is the verified metadata extracted from a valid RFC 9449 proof.
-
-func VerifyDPoPProof(in DPoPVerifyInput) (DPoPProof, error)
-    VerifyDPoPProof validates an RFC 9449 DPoP proof JWT using only
-    the Go standard library: typ=dpop+jwt, asymmetric alg whitelist
-    (ES256/EdDSA/RS256), public-only embedded JWK, cryptographic signature,
-    htm/htu/jti/iat bounds, optional ath access token hash binding, and optional
-    nonce binding.
-
-type DPoPVerifyInput struct {
-	Proof         string
-	Method        string
-	URI           string
-	AccessToken   string
-	ExpectedNonce string
-	MaxAge        time.Duration
-	ClockSkew     time.Duration
-	Now           time.Time
-}
-    DPoPVerifyInput contains the HTTP request context and options required to
-    verify an RFC 9449 DPoP proof JWT.
-
-type DeadLetter struct {
-	Event    Event
-	Attempts int
-	FailedAt time.Time
-}
-    DeadLetter omits the consumer's error, which may contain sensitive data.
-
-type Decision struct {
-	Scopes []string
-	Reason string
-}
-    Decision limits the request to Scopes. An empty result denies access.
-    Reason is for host diagnostics only and is never sent to the client.
-
-func Decide(ctx context.Context, p Policy, a Access) (Decision, error)
-    Decide validates the requested scopes and accepts only a nonempty subset.
-
-type DecisionFunc func(context.Context, Access) (Decision, error)
-
-func (f DecisionFunc) Decide(c context.Context, a Access) (Decision, error)
-
-type Deliver func(context.Context, Event) error
-    Deliver consumes one outbox event. Consumers must deduplicate by Event.ID.
-
-type Denial struct{ Reason Reason }
-    Denial carries only a bounded diagnostic. Error never exposes the reason.
-
-func (*Denial) Error() string
-
-func (*Denial) Unwrap() error
-
-type Dependencies struct {
-	Store          Store
-	ClientRegistry ClientRegistry
-	Browser        Browser
-	Tokens         Tokens
-	Extensions     Extensions
-	Claims         ClaimsSource
-	KeySet         KeySet
-}
-    Dependencies groups host services shared by the protocol adapters. Zero
-    optional fields disable the corresponding capability.
-
-func (h Dependencies) AllowMachine(ctx context.Context, id ServiceIdentity) error
-    AllowMachine checks whether a client_credentials request is permitted.
-    Identity scopes (openid, profile, email) are always rejected so machine
-    tokens never impersonate a human user or OIDC session.
-
-func (h Dependencies) AuthorizeExchange(ctx context.Context, req TokenExchangeRequest) (TokenExchangeDecision, error)
-    AuthorizeExchange evaluates the host AllowExchange policy and enforces
-    fail-closed scope and token-type invariants.
-
-func (h Dependencies) Bound(ctx context.Context, ref string, a Access) error
-
-func (h Dependencies) BoundRefresh(ctx context.Context, ref string, a Access, offline bool) error
-    BoundRefresh checks authorization for a refresh token or its derived access
-    token. Online tokens always verify both host session liveness and policy.
-    Offline tokens skip the browser session liveness check only when
-    Dependencies.Tokens.Refresh.OfflineSurvivesLogout is explicitly enabled,
-    while still enforcing policy, subject/client revisions, and grant/family
-    revocations.
-
-func (h Dependencies) ConsentDuration() time.Duration
-    ConsentDuration returns the effective TTL for newly remembered consents.
-
-func (h Dependencies) NotifyGrantIssued(ctx context.Context, grantRef string, a Access)
-    NotifyGrantIssued invokes GrantIssued if configured, isolating any panic so
-    an external observer failure cannot abort an already-committed grant flow.
-
-func (h Dependencies) Registry() ClientRegistry
-    Registry resolves the sole directory for this protocol store.
-
-func (h Dependencies) ResolveClaims(ctx context.Context, req ClaimsRequest) (map[string]any, error)
-    ResolveClaims resolves optional custom claims via Dependencies.Claims with
-    defensive scope copying and the 19-field protocol-reserved claim guard.
-
-func (h Dependencies) ResolveClient(ctx context.Context, id string) (Client, bool, error)
-    ResolveClient validates registry output before it reaches either protocol
-    engine.
-
-func (h Dependencies) VerifyClient(ctx context.Context, id, secret string) error
-
-type DeviceConfig struct {
-	// AllowLookup runs before every host user-code attempt, including malformed codes.
-	// Return an error to stop the lookup. The host supplies limiter keys via ctx.
-	AllowLookup func(context.Context) error
-	// VerificationURI is the fixed HTTPS URL of the host's device verification
-	// page where the user enters the user_code.
-	VerificationURI string
-	// TTL is the lifetime of a pending device authorization request (default 10m).
-	TTL time.Duration
-	// Interval is the minimum polling interval enforced on the token endpoint (default 5s).
-	Interval time.Duration
-	// AccessTTL is the lifetime of access tokens issued via device flow (default 599s).
-	AccessTTL time.Duration
-}
-    DeviceConfig enables the RFC 8628 Device Authorization Grant when non-nil
-    on Dependencies. When nil, device endpoints and grant type are disabled and
-    omitted from discovery metadata.
-
-func (c *DeviceConfig) Lifetime() time.Duration
-    Lifetime returns the effective device authorization lifetime.
-
-func (c *DeviceConfig) PollInterval() time.Duration
-    PollInterval returns the effective minimum polling interval.
-
-func (c *DeviceConfig) TokenTTL() time.Duration
-    TokenTTL returns the effective access token lifetime for device grants.
-
-type DeviceState struct {
-	// RequestID identifies this offer, even when the user code is reassigned.
-	RequestID string
-	ClientID  string
-	Audience  string
-	Scopes    []string
-	ExpiresAt time.Time
-	Status    DeviceStatus
-}
-    DeviceState is the read-only metadata returned to the host verification UI
-    when looking up a user_code. It intentionally omits the device_code.
-
-type DeviceStatus string
-    DeviceStatus represents the RFC 8628 polling state of a device request.
-
-type Digest string
-    Digest is a storage identifier supplied by the protocol adapter, never a
-    bearer credential. All credential kinds share the same identifier space.
-
-type EndSession func(ctx context.Context, sessionRef string) error
-    EndSession terminates the exact host session identified by sessionRef.
-    Implementations must be idempotent and never revoke other sessions.
-
-type Endpoint string
-    Endpoint identifies an operation independently of its URL and HTTP method.
-
-type EndpointMiddleware func(Endpoint, http.Handler) http.Handler
-    EndpointMiddleware is applied once at assembly per enabled endpoint. Return
-    next unchanged for other operations. The first middleware is outermost.
-
-type Event struct {
-	ID, Issuer, Kind, Reference string
-	OccurredAt                  time.Time
-}
-    Event represents a persisted protocol outbox event. It carries only opaque
-    references and never raw tokens, secrets, or form bodies.
-
-type ExchangeConfig struct {
-	// Allow is the required host policy hook authorizing each exchange.
-	Allow AllowExchange
-	// AccessTTL is the default lifetime of exchanged access tokens (default 599s).
-	AccessTTL time.Duration
-	// AllowDelegation permits actor_token delegation exchanges when true.
-	AllowDelegation bool
-	// MaxChainDepth defaults to 3. Values above 32 are rejected.
-	MaxChainDepth int
-}
-    ExchangeConfig enables the RFC 8693 OAuth 2.0 Token Exchange grant when
-    non-nil on Dependencies. When nil, token exchange is disabled and omitted
-    from discovery metadata.
-
-func (c ExchangeConfig) AllowsDepth(depth int) bool
-    AllowsDepth checks a proposed delegation or exchange depth.
-
-func (c *ExchangeConfig) TokenTTL() time.Duration
-    TokenTTL returns the effective lifetime for an exchanged access token.
-
-type Extensions struct {
-	Device   *DeviceConfig
-	Exchange *ExchangeConfig
-	PAR      *PARConfig
-	JAR      *JARConfig
-	// DPoP checks token endpoint proofs only. Tokens remain Bearer.
-	DPoP *DPoPConfig
-}
-    Extensions contains the optional Fosite protocol extensions.
-
-type FamilyID string
-
-type FormInteractions interface {
-	Get(Binding) (FormPrompt, error)
-	Resume(Binding) (Redirect, error)
-	Approve(Binding, GrantDecision) (Redirect, error)
-	Deny(Binding) (Redirect, error)
-}
-    FormInteractions uses the request context and interaction ID captured by
-    Bind. Use Get on GET and one of Resume, Approve or Deny on POST.
-
-type FormPrompt struct {
-	Prompt
-	Action, CSRF string
-}
-    FormPrompt adds the HTTP form target and CSRF token to a protocol prompt.
-
-type Grant struct {
-	ID                              GrantID
-	Subject                         SubjectID
-	SessionRef                      SessionRef
-	ClientID                        ClientID
-	GrantType                       GrantType
-	Issuer, Audience, RedirectURI   string
-	Scopes                          []string
-	ClientRevision, SubjectRevision string
-	SecurityEpoch                   string
-	Parent                          ParentRef `json:",omitzero"`
-	CreatedAt                       time.Time
-	// RedeemBy is the deadline of the approval, independent of the grant lifetime.
-	RedeemBy time.Time
-	// ExpiresAt is fixed at activation and never extended by refresh.
-	ActivatedAt, ExpiresAt, RevokedAt time.Time
-	RevokeReason                      string
-	FamilyID                          FamilyID
-	Offline, OfflineSurvivesLogout    bool
-	External, Standalone, Refresh     bool
-}
-    Grant is the ledger's authoritative user authorization. Protocol snapshots
-    are not a source of identity, audience or scopes.
-
-func (g Grant) Access() Access
-
-func (g *Grant) Activate(v Activation, code Token) error
-    Activate binds the consumed code to a single immutable grant deadline.
-
-func (g Grant) Active(now time.Time) bool
-    Active reports whether the authorization is in its usable lifetime. Session,
-    client and subject checks still apply.
-
-func (g Grant) Allows(audience string, scopes []string) bool
-    Allows checks an individual token against its approved grant.
-
-func (g Grant) Deadline() time.Time
-    Deadline returns the expiry of the current phase.
-
-func (g Grant) MatchesClient(v Client) bool
-    MatchesClient rechecks the current registration against the original
-    authorization. Unfinished flows also pin the displayed configuration.
-
-func (g Grant) ValidateCreation() error
-    ValidateCreation checks the two valid starting states of a grant. A code
-    waits for redemption. Direct issues start active.
-
-type GrantDecision struct {
-	Scopes            []string
-	Remember, Offline bool
-}
-    GrantDecision requires an explicit, nonempty selection.
-
-func (d GrantDecision) ValidFor(offered []string) bool
-    ValidFor checks the selected scopes and separate offline consent against the
-    offer.
-
-type GrantID string
-
-type GrantPage struct {
-	Grants []Grant
-	Next   string
-}
-
-type GrantQuery struct {
-	Issuer     string
-	Subject    SubjectID
-	ClientID   ClientID
-	SessionRef SessionRef
-	Cursor     string
-	Limit      int
-}
-    GrantQuery selects an intersection of owners. An empty selector matches
-    nothing. Cursor is opaque and bound to the filter. Limit defaults to 50.
-
-func (q GrantQuery) Match(g Grant) bool
-
-type GrantRevocation struct {
-	GrantID GrantID
-	At      time.Time
-	Reason  string
-}
-
-type GrantType string
-
-type Identity struct {
-	Subject, SessionRef string
-	ACR                 string
-	AMR                 []string
-	ReauthenticatedFor  string
-	AuthTime            time.Time
-}
-    Identity represents the authenticated host user and session binding.
-
-func (i Identity) SatisfiesAuth(interactionID string, force bool, maxAge *time.Duration, now time.Time) bool
-    SatisfiesAuth reports whether the identity is authenticated and satisfies
-    any force-reauthentication (prompt=login) or max_age constraint for
-    interactionID.
-
-type Interaction struct {
-	Resume               *Continuation `json:",omitempty"`
-	ID                   InteractionID
-	CreatedAt, ExpiresAt time.Time
-	Login                *LoginState   `json:",omitempty"`
-	Consent              *ConsentState `json:",omitempty"`
-	Logout               *LogoutState  `json:",omitempty"`
-}
-    Interaction holds exactly one browser step. A trusted decision rotates its
-    identifier and preserves the deadline. Provider confirmation is in place.
-
-func (i Interaction) Validate() error
-    Validate rejects ambiguous steps or conflicting time anchors.
-
-type InteractionID string
-
-type Interactions interface {
-	Get(context.Context, InteractionID) (Prompt, error)
-	Login(context.Context, InteractionID, Identity) (Completion, error)
-	Approve(context.Context, InteractionID, Identity, GrantDecision) (Completion, error)
-	Deny(context.Context, InteractionID, Identity) (Completion, error)
-}
-    Interactions is for trusted host code. The host authenticates the user and
-    protects its own decision endpoints. Only the original browser can resume.
-
-func NewInteractions(issuer, audience string, h Dependencies) (Interactions, error)
-    NewInteractions uses the same store, registry and policy as the HTTP
-    provider. Share an explicit ClientRegistry when using an external or static
-    directory.
-
-type JARConfig struct {
-	// ClientKeys resolves registered public keys for the requesting client.
-	ClientKeys ClientKeyLookup
-	// RequireJAR rejects unsigned authorization requests that omit a signed
-	// request object and advertises require_signed_request_object=true.
-	RequireJAR bool
-	// MaxLifetime caps the maximum validity window (exp - iat) of a request
-	// object (default 5m).
-	MaxLifetime time.Duration
-	// ClockSkew is the allowed clock skew for nbf/iat checks (default 5s).
-	ClockSkew time.Duration
-}
-    JARConfig enables RFC 9101 JWT-Secured Authorization Requests (JAR) when
-    non-nil on Dependencies. When nil, request_parameter_supported is omitted.
-
-func (c *JARConfig) LifetimeLimit() time.Duration
-    LifetimeLimit returns the effective maximum lifetime for a JAR request
-    object.
-
-func (c *JARConfig) Skew() time.Duration
-    Skew returns the effective clock skew allowance for JAR verification.
-
-type JARVerifyInput struct {
-	RequestObject string
-	ClientID      string
-	Issuer        string
-	Keys          []PublicKey
-	MaxLifetime   time.Duration
-	ClockSkew     time.Duration
-	Now           time.Time
-}
-    JARVerifyInput contains the inputs required to verify an RFC 9101 signed
-    authorization request object JWT.
-
-type Job struct {
-	Queue, ID        string
-	Position         uint64
-	Item             []byte
-	NotBefore, Until time.Time
-	Lease            string
-}
-    Job is a detached queue entry. ID is opaque, Position is a backend- assigned
-    cursor. Only a successful Claim returns a lease token.
-
-type KeySet interface {
-	SigningKey(ctx context.Context) (SigningKey, error)
-	Keys(ctx context.Context) ([]PublicKey, error)
-}
-    KeySet supplies the active signing key and all currently published
-    verification keys for zero-restart key rotation (pre-publish -> switch
-    -> retire). Implementations must be concurrency safe and honor context
-    cancellation.
-
-type LoginState struct {
-	Issuer, Audience                         string
-	ClientID, ClientRevision, Query, Browser string
-	Force                                    bool
-	MaxAge                                   *time.Duration
-	At                                       time.Time
-}
-    LoginState holds a short-lived pending login or reauthentication
-    interaction.
-
-type LogoutConfirmation struct {
-	Action                      string // issuer-prefixed form target without query parameters
-	ID, CSRF, ClientID, Subject string
-	PostLogoutRedirectURI       string
-	State                       string
-}
-    LogoutConfirmation contains display fields and one-use form values for POST
-    /logout.
-
-type LogoutDeliveryReport struct {
-	Delivered int
-	Skipped   int
-	Failed    int
-}
-    LogoutDeliveryReport summarizes one DeliverLogoutJobs pass.
-
-type LogoutJob struct {
-	EventID    string
-	ClientID   string
-	SessionRef string
-	Subject    string
-	SID        string
-}
-    LogoutJob describes one pending RP back-channel logout notification.
-    EventID is stable across retries so the RP can deduplicate by jti.
-
-type LogoutState struct {
-	SessionRef, Subject, Browser, Proof string
-	ClientID, RedirectURI, State        string
-	At                                  time.Time
-}
-    LogoutState holds a short-lived logout confirmation record bound to one
-    browser and session.
-
-type Middleware func(http.Handler) http.Handler
-    Middleware wraps an http.Handler.
-
-type NotifyLogout func(context.Context, LogoutJob) error
-    NotifyLogout delivers one back-channel logout notification to an RP.
-
-type Observation struct {
-	Operation string
-	Endpoint  Endpoint
-	Outcome   string
-	Status    int
-	Count     int
-	Attempts  int // Update callbacks, including the initial attempt.
-	Duration  time.Duration
-}
-    Observation uses bounded labels only. It never contains request paths,
-    client or subject IDs, storage keys, event payloads, or error strings.
-
-type Observer func(context.Context, Observation)
-    Observer receives bounded observations outside protocol transactions.
-
-func LogObserver(log *slog.Logger) Observer
-
-func (o Observer) Middleware(name Endpoint, next http.Handler) http.Handler
-    Middleware observes a named endpoint. Use it as the outermost layer to
-    include responses produced by other middleware.
-
-func (o Observer) Store(s Store) Store
-
-type OutboxStatus struct{ Pending, Dead uint64 }
-    OutboxStatus counts queued events, including leased or deferred ones.
-
-type PARConfig struct {
-	// TTL is the short lifetime of a pushed authorization request_uri
-	// (default 60s, capped at 10m).
-	TTL time.Duration
-	// RequirePAR rejects direct GET /authorize requests without a valid PAR
-	// request_uri and advertises require_pushed_authorization_requests=true
-	// in discovery metadata.
-	RequirePAR bool
-}
-    PARConfig enables RFC 9126 Pushed Authorization Requests when non-nil on
-    Dependencies. When nil, the /par endpoint is disabled and omitted from
-    discovery metadata.
-
-func (c *PARConfig) Lifetime() time.Duration
-    Lifetime returns the effective PAR request_uri lifetime, defaulting to 60s
-    and capped at 10m.
-
-type ParentRef struct {
-	GrantID       GrantID
-	FamilyID      FamilyID
-	TokenHash     Digest
-	Depth         int
-	ActorSubject  SubjectID
-	ActorClientID ClientID
-}
-    ParentRef links an exchange to the exact source credential. Only the
-    immediate actor is stored. Earlier actors come from the verified lineage.
-
-type Policy interface {
-	Decide(context.Context, Access) (Decision, error)
-}
-
+func (*Admin).Client(ctx context.Context, id ClientID) (Client, error)
+func (*Admin).Clients() ClientRegistry
+func (*Admin).Consents() ConsentStore
+func (*Admin).DeliverLogoutJobs(ctx context.Context, limit int, notify NotifyLogout) (LogoutDeliveryReport, error)
+func (*Admin).Grants(ctx context.Context, q GrantQuery) (GrantPage, error)
+func (*Admin).LogoutPending(ctx context.Context, ref SessionRef) (bool, error)
+func (*Admin).Maintenance() *Maintenance
+func (*Admin).Outbox() *Outbox
+func (*Admin).RetryLogout(ctx context.Context, ref SessionRef, end EndSession) error
+func (*Admin).RevokeClientGrants(ctx context.Context, id ClientID) error
+func (*Admin).RevokeFamily(ctx context.Context, id FamilyID) error
+func (*Admin).RevokeGrant(ctx context.Context, id GrantID) error
+func (*Admin).RevokeGrants(ctx context.Context, q GrantQuery, reason string) (RevocationPage, error)
+func (*Admin).RevokeSession(ctx context.Context, ref SessionRef) error
+func (*Admin).RevokeSubject(ctx context.Context, id SubjectID) error
+func (*Admin).SaveClient(ctx context.Context, c Client) (Client, error)
+func (*Admin).SaveClientSecrets(ctx context.Context, id ClientID, secrets []ClientSecret) error
+func (*Admin).SetSubjectEnabled(ctx context.Context, id SubjectID, enabled bool) error
+func (*Admin).Worker(cfg WorkerConfig) (*Worker, error)
+const AlgES256 untyped string = "ES256"
+const AlgEdDSA untyped string = "EdDSA"
+const AlgRS256 untyped string = "RS256"
 func AllOf(policies ...Policy) Policy
-    AllOf intersects decisions about the same original request.
-
-func WithSession(next Policy, status SessionStatus, ref string) Policy
-    WithSession checks the active session before evaluating the policy.
-
-type PolicyFunc func(context.Context, Access) (bool, error)
-    PolicyFunc adapts an all-or-nothing policy.
-
-func (f PolicyFunc) Decide(c context.Context, a Access) (Decision, error)
-
-type Profile struct {
-	Name          string
-	Email         string
-	EmailVerified *bool // nil indicates unknown and is omitted
+type AllowExchange = github.com/apus-run/authxly/model.AllowExchange
+type AllowService = github.com/apus-run/authxly/model.AllowService
+func AppendEvent(c context.Context, t Tx, e Event) error
+type Authority struct {
+    // unexported fields
 }
-    Profile holds optional OIDC identity claims released according to granted
-    scopes. Protocol-reserved claims (such as sub) are always controlled by the
-    provider.
-
-type Prompt struct {
-	ID                string
-	Kind              PromptKind
-	ClientID, Subject string
-	Scopes            []string
-	Force             bool
-	MaxAge            *time.Duration
+func (*Authority).Admin() *Admin
+func (*Authority).Clients() ClientRegistry
+func (*Authority).Config() Config
+func (*Authority).Interactions() Interactions
+func (*Authority).Maintenance() *Maintenance
+func (*Authority).Outbox() *Outbox
+func (*Authority).Worker(cfg WorkerConfig) (*Worker, error)
+type BackChannelLogoutClaims = github.com/apus-run/authxly/model.BackChannelLogoutClaims
+const BackChannelLogoutEventURI untyped string = "http://schemas.openid.net/event/backchannel-logout"
+func Bind(r *net/http.Request) (Binding, error)
+type Binding struct {
+    // unexported fields
 }
-
-type PromptKind string
-
-type PublicKey struct {
-	ID        string
-	Algorithm string
-	Public    crypto.PublicKey
+type Browser struct {
+    Login Current
+    UI UI
+    EndSession EndSession
+    Logout func(net/http.ResponseWriter, *net/http.Request, LogoutConfirmation)
+    GrantIssued func(context.Context, GrantID, Access)
 }
-    PublicKey represents a verification key published in JWKS.
-
-func ResolvePublicKeys(ctx context.Context, ks KeySet) ([]PublicKey, error)
-    ResolvePublicKeys fetches and validates all currently published verification
-    keys from ks. It rejects empty sets, invalid keys, and duplicate key IDs.
-
-func (k PublicKey) Validate() error
-    Validate checks that k has a valid key ID, supported asymmetric algorithm,
-    and a matching public key of sufficient cryptographic strength.
-
-type QueueQuery struct {
-	Queue string
-	After uint64
-	Limit int
+func ChainClaims(sources ...ClaimsSource) ClaimsSource
+func Check(ctx context.Context, p Policy, a Access) error
+func Checkpoint(c context.Context, s Store, previous string, next string) error
+type ClaimsRequest struct {
+    Subject SubjectID
+    ClientID ClientID
+    Audience string
+    GrantedScopes []string
+    Target ClaimsTarget
 }
-    QueueQuery pages entries in enqueue order, including deferred and leased
-    jobs.
-
-type QueueReader interface {
-	Jobs(context.Context, QueueQuery) ([]Job, error)
-	QueueSize(context.Context, string) (uint64, error)
+type ClaimsSource interface{Claims(ctx context.Context, req ClaimsRequest) (map[string]any, error)}
+type ClaimsSourceFunc func(ctx context.Context, req ClaimsRequest) (map[string]any, error)
+func (ClaimsSourceFunc).Claims(ctx context.Context, req ClaimsRequest) (map[string]any, error)
+type ClaimsTarget string
+const ClaimsTargetIDToken ClaimsTarget = "id_token"
+const ClaimsTargetUserInfo ClaimsTarget = "userinfo"
+type Client = github.com/apus-run/authxly/model.Client
+type ClientID = github.com/apus-run/authxly/model.ClientID
+type ClientKeyLookup func(ctx context.Context, clientID string) ([]PublicKey, error)
+type ClientRegistry = github.com/apus-run/authxly/model.ClientRegistry
+type ClientSecret = github.com/apus-run/authxly/model.ClientSecret
+type Completion = github.com/apus-run/authxly/model.Completion
+type Config struct {
+    Issuer string
+    Audience string
+    Store Store
+    Clients ClientRegistry
+    Status SessionStatus
+    Policy Policy
+    Consents ConsentStore
+    ConsentTTL time.Duration
+    Tokens Tokens
+    Claims ClaimsSource
+    Keys KeySet
 }
-    QueueReader shares the enclosing transaction's snapshot.
-
-type QueueTx interface {
-	Enqueue(ctx context.Context, queue string, notBefore time.Time, item []byte) error
-	Claim(context.Context, Claim) ([]Job, error)
-	Ack(context.Context, Job, time.Time) error
-	Release(context.Context, Job, time.Time) error
+type ConsentKey = github.com/apus-run/authxly/model.ConsentKey
+type ConsentStore = github.com/apus-run/authxly/model.ConsentStore
+type Current interface{Current(*net/http.Request) (Identity, error)}
+type CurrentFunc func(*net/http.Request) (Identity, error)
+func (CurrentFunc).Current(r *net/http.Request) (Identity, error)
+type DPoPConfig = github.com/apus-run/authxly/model.DPoPConfig
+type DPoPProof = github.com/apus-run/authxly/model.DPoPProof
+func DPoPThumbprint(pub crypto.PublicKey) (string, error)
+type DPoPVerifyInput = github.com/apus-run/authxly/model.DPoPVerifyInput
+type DeadLetter = github.com/apus-run/authxly/model.DeadLetter
+func Decide(ctx context.Context, p Policy, a Access) (Decision, error)
+type Decision = github.com/apus-run/authxly/model.Decision
+type DecisionFunc = github.com/apus-run/authxly/model.DecisionFunc
+const DefaultConsentTTL time.Duration = 2592000000000000
+type Deliver = github.com/apus-run/authxly/model.Deliver
+func DeliverBackChannelHTTP(c context.Context, client *net/http.Client, targetURI string, logoutToken string) error
+type Denial = github.com/apus-run/authxly/model.Denial
+const DeviceAccessDenied github.com/apus-run/authxly/model.DeviceStatus = "access_denied"
+const DeviceApproved github.com/apus-run/authxly/model.DeviceStatus = "approved"
+type DeviceConfig = github.com/apus-run/authxly/model.DeviceConfig
+const DeviceExpired github.com/apus-run/authxly/model.DeviceStatus = "expired_token"
+const DevicePending github.com/apus-run/authxly/model.DeviceStatus = "authorization_pending"
+const DeviceSlowDown github.com/apus-run/authxly/model.DeviceStatus = "slow_down"
+type DeviceState = github.com/apus-run/authxly/model.DeviceState
+type DeviceStatus = github.com/apus-run/authxly/model.DeviceStatus
+type EndSession = github.com/apus-run/authxly/model.EndSession
+type Endpoint = github.com/apus-run/authxly/model.Endpoint
+const EndpointAuthorize github.com/apus-run/authxly/model.Endpoint = "authorize"
+const EndpointCallback github.com/apus-run/authxly/model.Endpoint = "authorization_callback"
+const EndpointDevice github.com/apus-run/authxly/model.Endpoint = "device_authorization"
+const EndpointDiscovery github.com/apus-run/authxly/model.Endpoint = "discovery"
+const EndpointInteraction github.com/apus-run/authxly/model.Endpoint = "interaction"
+const EndpointIntrospect github.com/apus-run/authxly/model.Endpoint = "introspect"
+const EndpointJWKS github.com/apus-run/authxly/model.Endpoint = "jwks"
+const EndpointLogout github.com/apus-run/authxly/model.Endpoint = "logout"
+type EndpointMiddleware func(Endpoint, net/http.Handler) net/http.Handler
+const EndpointPAR github.com/apus-run/authxly/model.Endpoint = "par"
+const EndpointResume github.com/apus-run/authxly/model.Endpoint = "interaction_resume"
+const EndpointRevoke github.com/apus-run/authxly/model.Endpoint = "revoke"
+const EndpointToken github.com/apus-run/authxly/model.Endpoint = "token"
+const EndpointUserInfo github.com/apus-run/authxly/model.Endpoint = "userinfo"
+var ErrCommitUnknown error
+var ErrConflict error
+var ErrDenied error
+var ErrDuplicate error
+var ErrExternalRegistry error
+var ErrInvalid error
+var ErrNoLogoutTarget error
+var ErrNotFound error
+type Event = github.com/apus-run/authxly/model.Event
+const EventBackChannelLogoutFailed untyped string = "backchannel_logout.failed"
+const EventBackChannelLogoutSent untyped string = "backchannel_logout.sent"
+const EventClientDisabled untyped string = "client.disabled"
+const EventClientGrantsRevoked untyped string = "client.grants_revoked"
+const EventCodeExchanged untyped string = "code.exchanged"
+const EventCodeReused untyped string = "code.reused"
+const EventConsentRevoked untyped string = "consent.revoked"
+const EventConsentSaved untyped string = "consent.saved"
+const EventDeviceApproved untyped string = "device.approved"
+const EventDeviceDenied untyped string = "device.denied"
+const EventDeviceStarted untyped string = "device.started"
+const EventGrantApproved untyped string = "grant.approved"
+const EventGrantDenied untyped string = "grant.denied"
+const EventGrantRevoked untyped string = "grant.revoked"
+const EventInteractionStarted untyped string = "interaction.started"
+const EventPARCreated untyped string = "par.created"
+const EventRefreshIssued untyped string = "refresh_token.issued"
+const EventRefreshReused untyped string = "refresh_token.reused"
+const EventRefreshRevoked untyped string = "refresh_token.revoked"
+const EventRefreshRotated untyped string = "refresh_token.rotated"
+const EventServiceTokenIssued untyped string = "service_token.issued"
+const EventSessionEnded untyped string = "session.ended"
+const EventSessionLogoutPending untyped string = "session.logout_pending"
+const EventTokenExchanged untyped string = "token.exchanged"
+const EventTokenRevoked untyped string = "token.revoked"
+type ExchangeConfig = github.com/apus-run/authxly/model.ExchangeConfig
+type FamilyID = github.com/apus-run/authxly/model.FamilyID
+type FormInteractions interface{Approve(Binding, GrantDecision) (Redirect, error); Deny(Binding) (Redirect, error); Get(Binding) (FormPrompt, error); Resume(Binding) (Redirect, error)}
+type FormPrompt struct {
+    Prompt
+    Action string
+    CSRF string
 }
-    QueueTx participates in the same commit as domain changes. Retry, dead
-    lettering and requeue are atomic Ack + Enqueue operations. Release keeps the
-    original position. Ack and Release reject stale or expired leases.
-
-type ReadProfile func(ctx context.Context, subject, clientID string, grantedScopes []string) (Profile, error)
-    ReadProfile returns optional identity claims for the subject, client,
-    and granted scopes.
-
-func (read ReadProfile) Claims(ctx context.Context, r ClaimsRequest) (map[string]any, error)
-    Claims adapts a profile lookup to a source for the UserInfo endpoint.
-    Skip the lookup when the client cannot receive either profile or email.
-
-type Reader interface {
-	QueueReader
-	Grant(context.Context, GrantID) (Grant, error)
-	GrantByFamily(context.Context, FamilyID) (Grant, error)
-	Token(context.Context, Digest) (Token, error)
-	Interaction(context.Context, InteractionID) (Interaction, error)
-	Grants(context.Context, GrantQuery) (GrantPage, error)
-	// State holds auxiliary records such as the local directory and receipts.
-	State() StateReader
+func FormUI(path string, render func(net/http.ResponseWriter, *net/http.Request, FormPrompt)) UI
+func GenerateUserCode() (string, error)
+func Get(ctx context.Context, s Store, key string) ([]byte, error)
+type Grant = github.com/apus-run/authxly/model.Grant
+type GrantDecision = github.com/apus-run/authxly/model.GrantDecision
+type GrantID = github.com/apus-run/authxly/model.GrantID
+type GrantPage = github.com/apus-run/authxly/model.GrantPage
+type GrantQuery = github.com/apus-run/authxly/model.GrantQuery
+type GrantType = github.com/apus-run/authxly/model.GrantType
+const GrantTypeAuthorizationCode untyped string = "authorization_code"
+const GrantTypeClientCredentials untyped string = "client_credentials"
+const GrantTypeDeviceCode untyped string = "urn:ietf:params:oauth:grant-type:device_code"
+const GrantTypeRefreshToken untyped string = "refresh_token"
+const GrantTypeTokenExchange untyped string = "urn:ietf:params:oauth:grant-type:token-exchange"
+func HashClientSecret(secret string) (string, error)
+type Identity = github.com/apus-run/authxly/model.Identity
+type InteractionID = github.com/apus-run/authxly/model.InteractionID
+const InteractionTTL time.Duration = 600000000000
+type Interactions interface{Approve(context.Context, InteractionID, Identity, GrantDecision) (Completion, error); Deny(context.Context, InteractionID, Identity) (Completion, error); Get(context.Context, InteractionID) (Prompt, error); Login(context.Context, InteractionID, Identity) (Completion, error)}
+func IsDenied(err error) bool
+func IsReservedClaim(name string) bool
+type JARConfig struct {
+    ClientKeys ClientKeyLookup
+    RequireJAR bool
+    MaxLifetime time.Duration
+    ClockSkew time.Duration
 }
-    Reader is a consistent snapshot. Missing records return ErrNotFound. Results
-    are detached from the store. Do not retain a reader after its callback.
-
-type Reason string
-
-type Redirect = browser.Redirect
-    Redirect is a provider-created HTTP handler. A zero value refuses to
-    redirect.
-
-type RefreshConfig struct {
-	// OnlineTTL is the maximum lifetime for session-bound refresh tokens (default 24h).
-	OnlineTTL time.Duration
-	// OfflineTTL is the maximum lifetime for offline_access refresh tokens (default 30 days).
-	OfflineTTL time.Duration
-	// OfflineSurvivesLogout controls whether offline_access refresh tokens and their
-	// derived access tokens remain valid after central session logout (RevokeSession / EndSession).
-	// Online refresh tokens are always invalidated by central logout.
-	OfflineSurvivesLogout bool
+func (*JARConfig).LifetimeLimit() time.Duration
+func (*JARConfig).Skew() time.Duration
+type JARVerifyInput struct {
+    RequestObject string
+    ClientID string
+    Issuer string
+    Keys []PublicKey
+    MaxLifetime time.Duration
+    ClockSkew time.Duration
+    Now time.Time
 }
-    RefreshConfig enables refresh_token issuance, single-use rotation, and
-    family revocation. When nil on Dependencies, refresh_token is disabled and
-    omitted from discovery metadata.
-
-func (c *RefreshConfig) TTL(offline bool) time.Duration
-    TTL returns the configured refresh family lifetime for online or
-    offline_access grants.
-
-type RememberedConsent struct {
-	Scopes    []string
-	ExpiresAt time.Time
+type KeySet interface{Keys(ctx context.Context) ([]PublicKey, error); SigningKey(ctx context.Context) (SigningKey, error)}
+func LogObserver(log *log/slog.Logger) Observer
+type LogoutConfirmation struct {
+    Action string
+    ID string
+    CSRF string
+    ClientID string
+    Subject string
+    PostLogoutRedirectURI string
+    State string
 }
-    RememberedConsent records previously granted scopes and their expiration
-    time.
-
-func (rc RememberedConsent) Covers(requested []string, now time.Time) bool
-    Covers reports whether rc is unexpired at now and covers every requested
-    scope.
-
-type ResourceAuth func(ctx context.Context, id, secret string) (string, error)
-    ResourceAuth authenticates a resource server and returns its audience.
-
-type RetryPolicy struct {
-	MaxAttempts            int
-	InitialDelay, MaxDelay time.Duration
+type LogoutDeliveryReport = github.com/apus-run/authxly/model.LogoutDeliveryReport
+type LogoutJob = github.com/apus-run/authxly/model.LogoutJob
+type Maintenance struct {
+    // unexported fields
 }
-    RetryPolicy controls per-item delays for events and logout work. Only
-    events are moved to dead letters. MaxAttempts includes the first attempt.
-    Zero values select 5 attempts, 1 second and 1 minute.
-
-type RevocationPage struct {
-	Revoked int
-	Next    string
-}
-
-type RotatingKeySet struct {
-	// Has unexported fields.
-}
-    RotatingKeySet is a concurrency-safe in-memory KeySet supporting staged
-    zero-restart key rotation: PrePublish -> Switch -> Retire. It accepts any
-    crypto.Signer (local key, KMS, or HSM).
-
-func NewRotatingKeySet(active SigningKey, extra ...PublicKey) (*RotatingKeySet, error)
-    NewRotatingKeySet validates active and optional extra verification keys and
-    rejects duplicate key IDs.
-
-func (r *RotatingKeySet) Keys(ctx context.Context) ([]PublicKey, error)
-    Keys returns the active signing key's public key followed by all overlap
-    verification keys.
-
-func (r *RotatingKeySet) PrePublish(pub PublicKey) error
-    PrePublish adds a future verification key to JWKS without changing the
-    active signing key (stage 1 of rotation).
-
-func (r *RotatingKeySet) Retire(id string) error
-    Retire removes a retired verification key from JWKS (stage 3 of rotation).
-    Retiring the currently active signing key is always rejected with ErrDenied.
-    Retiring an unknown key ID returns ErrNotFound.
-
-func (r *RotatingKeySet) SigningKey(ctx context.Context) (SigningKey, error)
-    SigningKey returns the currently active signing key.
-
-func (r *RotatingKeySet) Switch(next SigningKey, keepPrevious bool) error
-    Switch promotes next to the active signing key (stage 2 of rotation).
-    If next.ID was previously pre-published in the verification set, its
-    matching entry is promoted cleanly (mismatched key material for the same ID
-    is rejected). When keepPrevious is true, the previous active public key is
-    retained in JWKS for the overlap window.
-
-type ServiceIdentity struct {
-	ClientID, Audience string
-	Scopes             []string
-}
-    ServiceIdentity identifies a non-interactive client_credentials grant
-    request. It carries no human subject or browser session.
-
-type SessionRef string
-
-type SessionStatus interface {
-	Active(context.Context, string, string) (bool, error)
-}
-
-type SignFunc func(ctx context.Context, input []byte, opts crypto.SignerOpts) ([]byte, error)
-    SignFunc receives a SHA-256 digest for RS256 and ES256 or the unmodified
-    message for EdDSA. Return a PKCS#1 v1.5, ASN.1 DER ECDSA or Ed25519
-    signature, respectively. Bind the callback to the same immutable key version
-    as pub.
-
-type SigningKey struct {
-	ID        string
-	Algorithm string
-	Signer    crypto.Signer // nil for keys constructed by NewRemoteKey
-	// Has unexported fields.
-}
-    SigningKey pairs a key identifier and JWS algorithm with a standard
-    crypto.Signer (local key, KMS, or HSM). Signer.Public() must match
-    Algorithm.
-
+func (*Maintenance).ArchiveReceipt(ctx context.Context, id string, after time.Time) error
+func (*Maintenance).ArchiveSession(ctx context.Context, ref SessionRef, after time.Time) error
+func (*Maintenance).RebuildParticipants(ctx context.Context, ref SessionRef) error
+func (*Maintenance).RestoreLogout(ctx context.Context, ref SessionRef) error
+func MatchRedirectURI(registered string, requested string, public bool) bool
+type Middleware func(net/http.Handler) net/http.Handler
+const MinClientSecretBytes untyped int = 32
+func New(c Config) (*Authority, error)
+func NewAdmin(issuer string, store Store) (*Admin, error)
+func NewRSAKeySet(privateDER []byte, previousDER ...[]byte) (*RotatingKeySet, error)
 func NewRemoteKey(pub PublicKey, sign SignFunc) (SigningKey, error)
-    NewRemoteKey pairs published key material with a context-aware KMS
-    operation. The callback must honor cancellation. No private key is required
-    locally.
-
-func ResolveSigningKey(ctx context.Context, ks KeySet) (SigningKey, error)
-    ResolveSigningKey fetches and validates the active signing key from ks and
-    enforces the SPEC §7 invariant that the active key must be present in the
-    currently published verification set with matching algorithm and public key.
-
-func (k SigningKey) PublicKey() PublicKey
-    PublicKey returns the public verification view of k.
-
-func (k SigningKey) Sign(ctx context.Context, input []byte) ([]byte, error)
-    Sign signs a JWS signing input, verifies the result with the published key
-    and returns the signature in JOSE format. No automatic retries are made.
-
-func (k SigningKey) Validate() error
-    Validate checks that k has a valid key ID, supported asymmetric algorithm,
-    signing operation, and a public key matching Algorithm and minimum strength.
-
-type StateReader interface {
-	Get(context.Context, string) ([]byte, error)
-}
-    StateReader and StateTx are the byte storage port for auxiliary state.
-    Get returns an independent copy. Set copies input. Delete is idempotent.
-
-type StateTx interface {
-	StateReader
-	Set(context.Context, string, []byte) error
-	Delete(context.Context, string) error
-	// Expire schedules an existing key independently of its bytes. Missing keys are ignored. Set preserves the deadline,
-	// another Expire replaces it, and Delete clears it.
-	Expire(context.Context, string, time.Time) error
-}
-
-type StaticClient struct {
-	Client
-	Secret string
-}
-    StaticClient is constructor input only. Secrets are never returned by
-    Client.
-
-type StaticClients struct {
-	// Has unexported fields.
-}
-    StaticClients is an immutable directory shared by the two adapters.
-
-func (r *StaticClients) Client(ctx context.Context, id ClientID) (Client, error)
-
-func (r *StaticClients) HasPublicClients() bool
-    HasPublicClients lets adapters reject unsupported authentication methods at
-    setup.
-
-func (r *StaticClients) VerifySecret(ctx context.Context, id ClientID, secret string) error
-
+func NewRotatingKeySet(active SigningKey, extra ...PublicKey) (*RotatingKeySet, error)
 func NewStaticClients(entries ...StaticClient) (*StaticClients, error)
-    NewStaticClients rejects empty grant lists, duplicate IDs and invalid
-    credentials.
-
-type StatusFunc func(context.Context, string, string) (bool, error)
-
-func (f StatusFunc) Active(ctx context.Context, ref, sub string) (bool, error)
-
-type Store interface {
-	View(context.Context, func(Reader) error) error
-	Update(context.Context, func(Tx) error) error
-	DeleteExpired(ctx context.Context, before time.Time, limit int) (int, error)
+func NormalizeUserCode(raw string) string
+type NotifyLogout = github.com/apus-run/authxly/model.NotifyLogout
+type Observation = github.com/apus-run/authxly/model.Observation
+type Observer func(context.Context, Observation)
+func (Observer).Middleware(name Endpoint, next net/http.Handler) net/http.Handler
+func (Observer).Store(s Store) Store
+type Outbox struct {
+    // unexported fields
 }
-    Store owns transaction boundaries. View invokes its callback exactly once.
-    Update is serializable. Only proven, rolled-back storage conflicts may
-    retry. Never retry callback errors, cancellation, or an unknown commit.
-    Return ErrCommitUnknown if the outcome cannot be confirmed. Callbacks must
-    not nest transactions or perform external effects. DeleteExpired removes at
-    most limit records whose retention has ended, including the exact boundary.
-
-type SubjectID string
-
-type Token struct {
-	Digest                           Digest
-	Kind                             TokenKind
-	GrantID                          GrantID
-	Scopes                           []string
-	Audience                         string
-	IssuedAt, ExpiresAt, RetainUntil time.Time
-	UsedAt, RevokedAt                time.Time
-	Payload                          []byte
-	// Service credentials are bound to a registered machine identity.
-	ClientID                              ClientID
-	ClientRevision, SecurityEpoch, Issuer string
-	External                              bool
+func (*Outbox).DeadLetter(ctx context.Context) (DeadLetter, error)
+func (*Outbox).DeliverOrdered(ctx context.Context, limit int, deliver Deliver) (int, error)
+func (*Outbox).Discard(ctx context.Context, id string) error
+func (*Outbox).Requeue(ctx context.Context, id string) error
+func (*Outbox).SetEventRecording(ctx context.Context, enabled bool) error
+func (*Outbox).Status(ctx context.Context) (OutboxStatus, error)
+type OutboxStatus = github.com/apus-run/authxly/model.OutboxStatus
+type PARConfig = github.com/apus-run/authxly/model.PARConfig
+const PARRequestURIPrefix untyped string = "urn:ietf:params:oauth:request_uri:"
+type ParentRef = github.com/apus-run/authxly/model.ParentRef
+func ParseIssuer(raw string) (*net/url.URL, error)
+type Policy = github.com/apus-run/authxly/model.Policy
+type PolicyFunc = github.com/apus-run/authxly/model.PolicyFunc
+type Profile struct {
+    Name string
+    Email string
+    EmailVerified *bool
 }
-    Token stores the exact audience and permissions of this credential. Service
-    tokens have no user grant. Only codes carry opaque protocol data.
-
-func (v Token) ValidateCreation(g Grant) error
-    ValidateCreation checks the token and its owner. For a service credential
-    pass a zero Grant. Its owner is the registered client.
-
-type TokenExchangeDecision struct {
-	Audience string
-	Scopes   []string
-	TTL      time.Duration
+type Prompt = github.com/apus-run/authxly/model.Prompt
+const PromptConsent github.com/apus-run/authxly/model.PromptKind = "consent"
+type PromptKind = github.com/apus-run/authxly/model.PromptKind
+const PromptLogin github.com/apus-run/authxly/model.PromptKind = "login"
+const PromptReauthenticate github.com/apus-run/authxly/model.PromptKind = "reauthenticate"
+type PublicKey struct {
+    ID string
+    Algorithm string
+    Public crypto.PublicKey
 }
-    TokenExchangeDecision is the host policy outcome for one token exchange.
-
-type TokenExchangeRequest struct {
-	ClientID        string
-	Subject         string
-	SourceClientID  string
-	SourceAudience  string
-	SourceScopes    []string
-	SourceExpiresAt time.Time
-	// ChainDepth is the depth of the proposed child. The first exchange is 1.
-	ChainDepth         int
-	TargetAudience     string
-	RequestedScopes    []string
-	ActorSubject       string
-	ActorClientID      string
-	RequestedTokenType string
+func (PublicKey).Validate() error
+type ReadProfile func(ctx context.Context, subject string, clientID string, grantedScopes []string) (Profile, error)
+func (ReadProfile).Claims(ctx context.Context, r ClaimsRequest) (map[string]any, error)
+type Reader = github.com/apus-run/authxly/store.Reader
+func Ready(c context.Context, s Store, expected string) error
+func ReadyCheck(c context.Context, store Store, checks ...func(context.Context) error) error
+func ReadyHandler(store Store, checks ...func(context.Context) error) net/http.Handler
+type Reason = github.com/apus-run/authxly/model.Reason
+const ReasonClientChanged github.com/apus-run/authxly/model.Reason = "client_changed"
+const ReasonExpired github.com/apus-run/authxly/model.Reason = "expired"
+const ReasonReauthentication github.com/apus-run/authxly/model.Reason = "reauthentication_required"
+const ReasonScopeDenied github.com/apus-run/authxly/model.Reason = "scope_denied"
+const ReasonSessionInactive github.com/apus-run/authxly/model.Reason = "session_inactive"
+type Redirect struct {
+    // unexported fields
 }
-    TokenExchangeRequest describes a verified RFC 8693 token exchange request
-    passed to the host AllowExchange policy hook.
-
-type TokenKind uint8
-
+func (Redirect).ServeHTTP(w net/http.ResponseWriter, r *net/http.Request)
+type RefreshConfig = github.com/apus-run/authxly/model.RefreshConfig
+type RememberedConsent = github.com/apus-run/authxly/model.RememberedConsent
+func ReservedClaims() []string
+func ResolvePublicKeys(ctx context.Context, ks KeySet) ([]PublicKey, error)
+func ResolveSigningKey(ctx context.Context, ks KeySet) (SigningKey, error)
+type ResourceAuth func(ctx context.Context, id string, secret string) (string, error)
+type RetryPolicy = github.com/apus-run/authxly/model.RetryPolicy
+type RevocationPage = github.com/apus-run/authxly/model.RevocationPage
+type RotatingKeySet struct {
+    // unexported fields
+}
+func (*RotatingKeySet).Keys(ctx context.Context) ([]PublicKey, error)
+func (*RotatingKeySet).PrePublish(pub PublicKey) error
+func (*RotatingKeySet).Retire(id string) error
+func (*RotatingKeySet).SigningKey(ctx context.Context) (SigningKey, error)
+func (*RotatingKeySet).Switch(next SigningKey, keepPrevious bool) error
+func SanitizeClaims(raw map[string]any) map[string]any
+type ServiceIdentity = github.com/apus-run/authxly/model.ServiceIdentity
+func SessionID(issuer string, clientID string, sessionRef string) string
+type SessionRef = github.com/apus-run/authxly/model.SessionRef
+type SessionStatus = github.com/apus-run/authxly/model.SessionStatus
+type SignFunc func(ctx context.Context, input []byte, opts crypto.SignerOpts) ([]byte, error)
+type SigningKey struct {
+    ID string
+    Algorithm string
+    Signer crypto.Signer
+    // unexported fields
+}
+func (SigningKey).PublicKey() PublicKey
+func (SigningKey).Sign(ctx context.Context, input []byte) ([]byte, error)
+func (SigningKey).Validate() error
+type StaticClient = github.com/apus-run/authxly/model.StaticClient
+type StaticClients = github.com/apus-run/authxly/model.StaticClients
+type StatusFunc = github.com/apus-run/authxly/model.StatusFunc
+type Store = github.com/apus-run/authxly/store.Store
+type SubjectID = github.com/apus-run/authxly/model.SubjectID
+func SupportedAlgorithms(keys []PublicKey) []string
+type TokenExchangeDecision = github.com/apus-run/authxly/model.TokenExchangeDecision
+type TokenExchangeRequest = github.com/apus-run/authxly/model.TokenExchangeRequest
+const TokenTypeAccessToken untyped string = "urn:ietf:params:oauth:token-type:access_token"
+const TokenTypeIDToken untyped string = "urn:ietf:params:oauth:token-type:id_token"
+const TokenTypeJWT untyped string = "urn:ietf:params:oauth:token-type:jwt"
+const TokenTypeRefreshToken untyped string = "urn:ietf:params:oauth:token-type:refresh_token"
 type Tokens struct {
-	AllowService AllowService
-	// ResourceAuth enables introspection and revocation together.
-	ResourceAuth ResourceAuth
-	Refresh      *RefreshConfig
+    AllowService AllowService
+    ResourceAuth ResourceAuth
+    Refresh *RefreshConfig
 }
-    Tokens enables service accounts, resource endpoints and refresh rotation.
-
-type Tx interface {
-	QueueTx
-	Reader
-	CreateGrant(context.Context, Grant) error
-	ActivateGrant(context.Context, Activation) error
-	RevokeGrant(context.Context, GrantRevocation) error
-	CreateToken(context.Context, Token) error
-	ConsumeToken(context.Context, Digest, time.Time) error
-	RevokeToken(context.Context, Digest, time.Time) error
-	PutInteraction(context.Context, Interaction) error
-	DeleteInteraction(context.Context, InteractionID) error
-	// AppendEvent must be readable by Worker. Implement it using authxly.AppendEvent.
-	AppendEvent(context.Context, Event) error
-	StateTx() StateTx
-}
-    Tx reads its own writes. Creation never overwrites a record. Consumption,
-    activation and revocation are one-way transitions.
-
-type UI func(FormInteractions) (string, http.Handler)
-    UI is called once at assembly. Return a local path and its GET/POST handler.
-
-func FormUI(path string, render func(http.ResponseWriter, *http.Request, FormPrompt)) UI
-    FormUI serves a standard interaction form at path. The host renders the
-    GET prompt, including hidden id and csrf fields. POST decision is resume,
-    deny or approve. Approval uses repeated scope fields and optional
-    remember=yes and offline=yes checkboxes. Only the separate offline checkbox
-    adds offline_access. For a custom form protocol, implement UI directly.
-
-type WorkReport struct {
-	Sessions      int
-	Notifications LogoutDeliveryReport
-	Events        int
-	Retried, Dead int
-	Removed       int
-	// Backlog means at least one queue completed a full batch of attempts.
-	// Deferred entries scanned without a delivery do not count.
-	Backlog bool
-}
-
+type Tx = github.com/apus-run/authxly/store.Tx
+type UI func(FormInteractions) (string, net/http.Handler)
+func UpdateOnce(c context.Context, s Store, id string, fn func(Tx) error) error
+func ValidRedirectURI(raw string, public bool) bool
+func ValidateLogoutTokenClaims(claims BackChannelLogoutClaims, issuer string, clientID string, now time.Time, clockSkew time.Duration) error
+func VerifyClientSecret(secret string, encodedHash string) bool
+func VerifyClientSecrets(secret string, creds []ClientSecret, now time.Time) bool
+func VerifyDPoPProof(in DPoPVerifyInput) (DPoPProof, error)
+func VerifyRequestObject(in JARVerifyInput) (net/url.Values, error)
+func WithSession(next Policy, status SessionStatus, ref SessionRef) Policy
+type WorkReport = github.com/apus-run/authxly/model.WorkReport
 type Worker struct {
-	// Has unexported fields.
+    // unexported fields
 }
-    Worker runs maintenance for a single tenant. Construction starts no
-    goroutines.
+func (*Worker).Run(ctx context.Context) error
+func (*Worker).RunOnce(ctx context.Context) (WorkReport, error)
+type WorkerConfig = github.com/apus-run/authxly/model.WorkerConfig
+func Wrap(h net/http.Handler, outerToInner ...Middleware) net/http.Handler
 
-func (w *Worker) Run(ctx context.Context) error
-    Run starts one loop per enabled queue and waits for all callbacks to stop.
-    Full, successful batches drain immediately. Each queue backs off separately.
-    By default only cancellation stops the worker and Run returns its cause.
+package github.com/apus-run/authxly/contrib/authnly
+type Adapter struct {
+    Manager *github.com/apus-run/authnly/core.Manager
+    CookieName string
+    ExtractToken func(*net/http.Request) (github.com/apus-run/authnly/core.TokenValue, error)
+    Refs RefIndex
+}
+func (*Adapter).Active(ctx context.Context, sessionRef github.com/apus-run/authxly.SessionRef, subject github.com/apus-run/authxly.SubjectID) (bool, error)
+func (*Adapter).Current(r *net/http.Request) (github.com/apus-run/authxly.Identity, error)
+func (*Adapter).EndSession(ctx context.Context, sessionRef github.com/apus-run/authxly.SessionRef) error
+func (*Adapter).Login(ctx context.Context, subject string, token github.com/apus-run/authnly/core.TokenValue, meta SessionMetadata, opts ...github.com/apus-run/authnly/core.LoginOption) error
+const DefaultCookieName untyped string = "op"
+type MemoryRefIndex struct {
+    // unexported fields
+}
+func (*MemoryRefIndex).Bind(_ context.Context, ref string, token github.com/apus-run/authnly/core.TokenValue) error
+func (*MemoryRefIndex).Delete(_ context.Context, ref string) error
+func (*MemoryRefIndex).Lookup(_ context.Context, ref string) (github.com/apus-run/authnly/core.TokenValue, bool, error)
+func NewMemoryRefIndex() *MemoryRefIndex
+type RefIndex interface{Bind(ctx context.Context, sessionRef string, token github.com/apus-run/authnly/core.TokenValue) error; Delete(ctx context.Context, sessionRef string) error; Lookup(ctx context.Context, sessionRef string) (github.com/apus-run/authnly/core.TokenValue, bool, error)}
+type SessionMetadata struct {
+    Ref string "json:\"ref\""
+    At time.Time "json:\"at\""
+    ReauthFor string "json:\"reauth_for,omitempty\""
+    ACR string "json:\"acr,omitempty\""
+    AMR []string "json:\"amr,omitempty\""
+}
 
-func (w *Worker) RunOnce(ctx context.Context) (WorkReport, error)
-    RunOnce attempts each enabled queue once, in order. An error in one queue
-    does not skip later queues. Counts include only acknowledged work.
+package github.com/apus-run/authxly/contrib/authzly
+const DefaultAction untyped string = "delegate"
+const DefaultResourceKind untyped string = "scope"
+const DefaultSubjectKind untyped string = "user"
+type Policy struct {
+    Engine *github.com/apus-run/authzly/core.Engine
+    Tenant string
+    TenantFunc func(context.Context, github.com/apus-run/authxly.Access) (string, error)
+    AllowedAudiences []string
+    SubjectKind string
+    ResourceKind string
+    Action string
+    ResourceID func(clientID string, scope string) string
+}
+func (*Policy).Decide(ctx context.Context, a github.com/apus-run/authxly.Access) (github.com/apus-run/authxly.Decision, error)
 
+package github.com/apus-run/authxly/contrib/fosite
+type Config struct {
+    Secret string
+    Browser github.com/apus-run/authxly.Browser
+    BackChannelLogout bool
+    Device *github.com/apus-run/authxly.DeviceConfig
+    Exchange *github.com/apus-run/authxly.ExchangeConfig
+    PAR *github.com/apus-run/authxly.PARConfig
+    JAR *github.com/apus-run/authxly.JARConfig
+    DPoP *github.com/apus-run/authxly.DPoPConfig
+}
+type DeviceDecision struct {
+    UserCode string
+    RequestID github.com/apus-run/authxly/model.DeviceRequestID
+    Identity github.com/apus-run/authxly.Identity
+    Scopes []string
+}
+type Devices struct {
+    // unexported fields
+}
+func (*Devices).Approve(ctx context.Context, in DeviceDecision) error
+func (*Devices).Deny(ctx context.Context, userCode string, requestID github.com/apus-run/authxly/model.DeviceRequestID) error
+func (*Devices).Lookup(ctx context.Context, userCode string) (github.com/apus-run/authxly.DeviceState, bool, error)
+func New(a *github.com/apus-run/authxly.Authority, cfg Config, layers ...github.com/apus-run/authxly.EndpointMiddleware) (net/http.Handler, error)
+func NewDevices(a *github.com/apus-run/authxly.Authority, cfg Config) (*Devices, error)
+func NewLogoutNotifier(a *github.com/apus-run/authxly.Authority, cfg Config, httpClient *net/http.Client) (github.com/apus-run/authxly.NotifyLogout, error)
+func NewService(cfg ServiceConfig, layers ...github.com/apus-run/authxly.EndpointMiddleware) (net/http.Handler, error)
+type ServiceConfig struct {
+    Issuer string
+    Audience string
+    Clients github.com/apus-run/authxly.ClientRegistry
+    Store github.com/apus-run/authxly.Store
+    Allow github.com/apus-run/authxly.AllowService
+    ResourceAuth github.com/apus-run/authxly.ResourceAuth
+    DPoP *github.com/apus-run/authxly.DPoPConfig
+}
+
+package github.com/apus-run/authxly/contrib/oidcclient
+type AccountLinker interface{Link(ctx context.Context, ext ExternalIdentity, localSubject string) error; Lookup(ctx context.Context, ext ExternalIdentity) (localSubject string, found bool, err error); Unlink(ctx context.Context, ext ExternalIdentity) error}
+const BrowserCookieName untyped string = "__Host-ax_up_bind"
+type CallbackResult struct {
+    Identity UpstreamIdentity
+    InteractionID string
+}
+type Client struct {
+    // unexported fields
+}
+func (*Client).BeginLogin() func(net/http.ResponseWriter, *net/http.Request, github.com/apus-run/authxly.FormPrompt)
+func (*Client).CallbackHandler(onSuccess func(net/http.ResponseWriter, *net/http.Request, CallbackResult), onError func(net/http.ResponseWriter, *net/http.Request, error)) net/http.Handler
+func (*Client).Cleanup(ctx context.Context, limit int) (int, error)
+func (*Client).CompleteCallback(w net/http.ResponseWriter, r *net/http.Request) (CallbackResult, error)
+func (*Client).StartLogin(w net/http.ResponseWriter, r *net/http.Request, opts StartOptions) error
+type Config struct {
+    Name string
+    Issuer string
+    ClientID string
+    ClientSecret string
+    Public bool
+    RedirectURI string
+    Scopes []string
+    SupportedSigningAlgs []string
+    FetchUserInfo bool
+    RequireIssuerParam bool
+    AuthStyle golang.org/x/oauth2.AuthStyle
+    StateTTL time.Duration
+    ClockSkew time.Duration
+    Store github.com/apus-run/authxly.Store
+    HTTPClient *net/http.Client
+    Now func() time.Time
+}
+var ErrAuthTimeRequired error
+var ErrInvalidCallback error
+var ErrInvalidConfig error
+var ErrInvalidState error
+var ErrIssuerMismatch error
+var ErrNonceMismatch error
+var ErrSubjectMismatch error
+var ErrUnlinked error
+type ExternalIdentity struct {
+    Issuer string "json:\"issuer\""
+    Subject string "json:\"subject\""
+}
+func (ExternalIdentity).Key() string
+func (ExternalIdentity).Valid() bool
+func New(ctx context.Context, cfg Config) (*Client, error)
+type StartOptions struct {
+    InteractionID string
+    Force bool
+    MaxAge *time.Duration
+}
+type StoreLinker struct {
+    Store github.com/apus-run/authxly.Store
+    Now func() time.Time
+}
+func (StoreLinker).Link(ctx context.Context, ext ExternalIdentity, localSubject string) error
+func (StoreLinker).Lookup(ctx context.Context, ext ExternalIdentity) (string, bool, error)
+func (StoreLinker).Unlink(ctx context.Context, ext ExternalIdentity) error
+type UpstreamError struct {
+    Code string
+    Description string
+}
+func (*UpstreamError).Error() string
+type UpstreamIdentity struct {
+    Provider string
+    External ExternalIdentity
+    AuthTime time.Time
+    Email string
+    EmailVerified *bool
+    Name string
+}
+
+package github.com/apus-run/authxly/contrib/zitadel
+func New(p github.com/zitadel/oidc/v3/pkg/op.OpenIDProvider, login net/http.Handler, layers ...github.com/apus-run/authxly.EndpointMiddleware) (net/http.Handler, error)
+func NewStorage(base github.com/zitadel/oidc/v3/pkg/op.Storage, a *github.com/apus-run/authxly.Authority, browser github.com/apus-run/authxly.Browser) (*Storage, error)
+type Storage struct {
+    github.com/zitadel/oidc/v3/pkg/op.Storage
+    // unexported fields
+}
+func (*Storage).AuthRequestByCode(c context.Context, code string) (github.com/zitadel/oidc/v3/pkg/op.AuthRequest, error)
+func (*Storage).AuthRequestByID(c context.Context, id string) (github.com/zitadel/oidc/v3/pkg/op.AuthRequest, error)
+func (*Storage).AuthorizeClientIDSecret(ctx context.Context, clientID string, clientSecret string) error
+func (*Storage).CreateAccessAndRefreshTokens(context.Context, github.com/zitadel/oidc/v3/pkg/op.TokenRequest, string) (string, string, time.Time, error)
+func (*Storage).CreateAccessToken(c context.Context, q github.com/zitadel/oidc/v3/pkg/op.TokenRequest) (string, time.Time, error)
+func (*Storage).CreateAuthRequest(c context.Context, q *github.com/zitadel/oidc/v3/pkg/oidc.AuthRequest, hint string) (github.com/zitadel/oidc/v3/pkg/op.AuthRequest, error)
+func (*Storage).DeleteAuthRequest(c context.Context, id string) error
+func (*Storage).GetClientByClientID(ctx context.Context, id string) (github.com/zitadel/oidc/v3/pkg/op.Client, error)
+func (*Storage).GetRefreshTokenInfo(context.Context, string, string) (string, string, error)
+func (*Storage).KeySet(ctx context.Context) ([]github.com/zitadel/oidc/v3/pkg/op.Key, error)
+func (*Storage).RevokeToken(context.Context, string, string, string) *github.com/zitadel/oidc/v3/pkg/oidc.Error
+func (*Storage).SaveAuthCode(c context.Context, id string, code string) error
+func (*Storage).SetIntrospectionFromToken(context.Context, *github.com/zitadel/oidc/v3/pkg/oidc.IntrospectionResponse, string, string, string) error
+func (*Storage).SetUserinfoFromScopes(c context.Context, u *github.com/zitadel/oidc/v3/pkg/oidc.UserInfo, sub string, client string, scopes []string) error
+func (*Storage).SetUserinfoFromToken(c context.Context, u *github.com/zitadel/oidc/v3/pkg/oidc.UserInfo, id string, sub string, origin string) error
+func (*Storage).SignatureAlgorithms(ctx context.Context) ([]github.com/go-jose/go-jose/v4.SignatureAlgorithm, error)
+func (*Storage).SigningKey(ctx context.Context) (github.com/zitadel/oidc/v3/pkg/op.SigningKey, error)
+func (*Storage).TerminateSession(context.Context, string, string) error
+func (*Storage).TokenRequestByRefreshToken(context.Context, string) (github.com/zitadel/oidc/v3/pkg/op.RefreshTokenRequest, error)
+func WithKeySet(base github.com/zitadel/oidc/v3/pkg/op.Storage, ks github.com/apus-run/authxly.KeySet) (github.com/zitadel/oidc/v3/pkg/op.Storage, error)
+func WithVerificationKeys(ctx context.Context, base github.com/zitadel/oidc/v3/pkg/op.Storage, extra ...github.com/zitadel/oidc/v3/pkg/op.Key) (github.com/zitadel/oidc/v3/pkg/op.Storage, error)
+
+package github.com/apus-run/authxly/model
+type Access struct {
+    ClientRevision string
+    Subject SubjectID
+    ClientID ClientID
+    Audience string
+    Scopes []string
+}
+type Activation struct {
+    GrantID GrantID
+    At time.Time
+    ExpiresAt time.Time
+    FamilyID FamilyID
+    Offline bool
+    OfflineSurvivesLogout bool
+}
+type Actor struct {
+    Subject SubjectID "json:\"sub\""
+    ClientID ClientID "json:\"client_id,omitempty\""
+    Act *Actor "json:\"act,omitempty\""
+}
+const AlgES256 untyped string = "ES256"
+const AlgEdDSA untyped string = "EdDSA"
+const AlgRS256 untyped string = "RS256"
+func AllOf(policies ...Policy) Policy
+type AllowExchange func(context.Context, TokenExchangeRequest) (TokenExchangeDecision, bool, error)
+type AllowService func(context.Context, ServiceIdentity) (bool, error)
+type BackChannelLogoutClaims struct {
+    Issuer string "json:\"iss\""
+    Subject string "json:\"sub,omitempty\""
+    Audience any "json:\"aud\""
+    IssuedAt int64 "json:\"iat\""
+    Expires int64 "json:\"exp,omitempty\""
+    JTI string "json:\"jti\""
+    SID string "json:\"sid,omitempty\""
+    Nonce string "json:\"nonce,omitempty\""
+    Events map[string]any "json:\"events\""
+}
+const BackChannelLogoutEventURI untyped string = "http://schemas.openid.net/event/backchannel-logout"
+func Check(ctx context.Context, p Policy, a Access) error
+type Client struct {
+    ID ClientID
+    Revision string
+    SecurityEpoch string
+    Enabled bool
+    Public bool
+    GrantTypes []GrantType
+    RedirectURIs []string
+    LogoutRedirectURIs []string
+    BackChannelLogoutURI string
+    Scopes []string
+    Audiences []string
+}
+func (Client).AcceptsEpoch(epoch string, revision string) bool
+func (Client).Allows(kind GrantType, audience string, scopes []string) bool
+func (Client).Clone() Client
+func (Client).EffectiveEpoch() string
+func (Client).MatchesRedirect(raw string) bool
+func (Client).Valid() bool
+type ClientID string
+type ClientRegistry interface{Client(context.Context, ClientID) (Client, error); VerifySecret(context.Context, ClientID, string) error}
+type ClientSecret struct {
+    ID string
+    Hash string
+    ExpiresAt time.Time
+}
+type Completion struct {
+    ResumeURL string
+}
+type Confirmation struct {
+    Verifier Digest
+    SessionRef SessionRef
+    Decision GrantDecision
+}
+type ConsentKey struct {
+    External bool
+    Subject SubjectID
+    ClientID ClientID
+    ClientRevision string
+    Audience string
+}
+type ConsentState struct {
+    Grant Grant
+    Proof string
+    Query string
+    Confirmation *Confirmation "json:\",omitempty\""
+}
+type ConsentStore interface{Delete(context.Context, ConsentKey) error; Find(context.Context, ConsentKey) (RememberedConsent, bool, error); Save(context.Context, ConsentKey, RememberedConsent) error}
+type Continuation struct {
+    AuthTime time.Time
+    Subject SubjectID
+    SessionRef SessionRef
+    Deny bool
+    Decision GrantDecision
+}
+type DPoPConfig struct {
+    MaxAge time.Duration
+    ClockSkew time.Duration
+    RequireDPoP bool
+}
+func (*DPoPConfig).Accepts(issued time.Time, now time.Time) bool
+func (*DPoPConfig).ProofMaxAge() time.Duration
+func (*DPoPConfig).Skew() time.Duration
+type DPoPProof struct {
+    Thumbprint string
+    JTI string
+    Algorithm string
+    IssuedAt time.Time
+}
+type DPoPVerifyInput struct {
+    Proof string
+    Method string
+    URI string
+    AccessToken string
+    ExpectedNonce string
+    MaxAge time.Duration
+    ClockSkew time.Duration
+    Now time.Time
+}
+type DeadLetter struct {
+    Event Event
+    Attempts int
+    FailedAt time.Time
+}
+func Decide(ctx context.Context, p Policy, a Access) (Decision, error)
+type Decision struct {
+    Scopes []string
+    Reason string
+}
+type DecisionFunc func(context.Context, Access) (Decision, error)
+func (DecisionFunc).Decide(c context.Context, a Access) (Decision, error)
+const DefaultConsentTTL time.Duration = 2592000000000000
+type Deliver func(context.Context, Event) error
+type Denial struct {
+    Reason Reason
+}
+func (*Denial).Error() string
+func (*Denial).Unwrap() error
+const DeviceAccessDenied DeviceStatus = "access_denied"
+const DeviceApproved DeviceStatus = "approved"
+type DeviceConfig struct {
+    AllowLookup func(context.Context) error
+    VerificationURI string
+    TTL time.Duration
+    Interval time.Duration
+    AccessTTL time.Duration
+}
+func (*DeviceConfig).Lifetime() time.Duration
+func (*DeviceConfig).PollInterval() time.Duration
+func (*DeviceConfig).TokenTTL() time.Duration
+const DeviceExpired DeviceStatus = "expired_token"
+const DevicePending DeviceStatus = "authorization_pending"
+type DeviceRequestID string
+const DeviceSlowDown DeviceStatus = "slow_down"
+type DeviceState struct {
+    RequestID DeviceRequestID
+    ClientID ClientID
+    Audience string
+    Scopes []string
+    ExpiresAt time.Time
+    Status DeviceStatus
+}
+type DeviceStatus string
+type Digest string
+type EndSession func(ctx context.Context, sessionRef SessionRef) error
+type Endpoint string
+const EndpointAuthorize Endpoint = "authorize"
+const EndpointCallback Endpoint = "authorization_callback"
+const EndpointDevice Endpoint = "device_authorization"
+const EndpointDiscovery Endpoint = "discovery"
+const EndpointInteraction Endpoint = "interaction"
+const EndpointIntrospect Endpoint = "introspect"
+const EndpointJWKS Endpoint = "jwks"
+const EndpointLogout Endpoint = "logout"
+const EndpointPAR Endpoint = "par"
+const EndpointResume Endpoint = "interaction_resume"
+const EndpointRevoke Endpoint = "revoke"
+const EndpointToken Endpoint = "token"
+const EndpointUserInfo Endpoint = "userinfo"
+var ErrCommitUnknown error
+var ErrConflict error
+var ErrDenied error
+var ErrDuplicate error
+var ErrInvalid error
+var ErrNoLogoutTarget error
+var ErrNotFound error
+type Event struct {
+    ID string
+    Issuer string
+    Kind string
+    Reference string
+    OccurredAt time.Time
+}
+const EventBackChannelLogoutFailed untyped string = "backchannel_logout.failed"
+const EventBackChannelLogoutSent untyped string = "backchannel_logout.sent"
+const EventClientDisabled untyped string = "client.disabled"
+const EventClientGrantsRevoked untyped string = "client.grants_revoked"
+const EventCodeExchanged untyped string = "code.exchanged"
+const EventCodeReused untyped string = "code.reused"
+const EventConsentRevoked untyped string = "consent.revoked"
+const EventConsentSaved untyped string = "consent.saved"
+const EventDeviceApproved untyped string = "device.approved"
+const EventDeviceDenied untyped string = "device.denied"
+const EventDeviceStarted untyped string = "device.started"
+const EventGrantApproved untyped string = "grant.approved"
+const EventGrantDenied untyped string = "grant.denied"
+const EventGrantRevoked untyped string = "grant.revoked"
+const EventInteractionStarted untyped string = "interaction.started"
+const EventPARCreated untyped string = "par.created"
+const EventRefreshIssued untyped string = "refresh_token.issued"
+const EventRefreshReused untyped string = "refresh_token.reused"
+const EventRefreshRevoked untyped string = "refresh_token.revoked"
+const EventRefreshRotated untyped string = "refresh_token.rotated"
+const EventServiceTokenIssued untyped string = "service_token.issued"
+const EventSessionEnded untyped string = "session.ended"
+const EventSessionLogoutPending untyped string = "session.logout_pending"
+const EventTokenExchanged untyped string = "token.exchanged"
+const EventTokenRevoked untyped string = "token.revoked"
+type ExchangeConfig struct {
+    Allow AllowExchange
+    AccessTTL time.Duration
+    AllowDelegation bool
+    MaxChainDepth int
+}
+func (*ExchangeConfig).TokenTTL() time.Duration
+func (ExchangeConfig).AllowsDepth(depth int) bool
+type FamilyID string
+func GenerateUserCode() (string, error)
+type Grant struct {
+    ID GrantID
+    Subject SubjectID
+    SessionRef SessionRef
+    ClientID ClientID
+    GrantType GrantType
+    Issuer string
+    Audience string
+    RedirectURI string
+    Scopes []string
+    ClientRevision string
+    SubjectRevision string
+    SecurityEpoch string
+    Parent ParentRef "json:\",omitzero\""
+    CreatedAt time.Time
+    RedeemBy time.Time
+    ActivatedAt time.Time
+    ExpiresAt time.Time
+    RevokedAt time.Time
+    RevokeReason string
+    FamilyID FamilyID
+    Offline bool
+    OfflineSurvivesLogout bool
+    External bool
+    Standalone bool
+    Refresh bool
+}
+func (*Grant).Activate(v Activation, code Token) error
+func (Grant).Access() Access
+func (Grant).Active(now time.Time) bool
+func (Grant).Allows(audience string, scopes []string) bool
+func (Grant).Deadline() time.Time
+func (Grant).MatchesClient(v Client) bool
+func (Grant).ValidParent() bool
+func (Grant).ValidateCreation() error
+type GrantDecision struct {
+    Scopes []string
+    Remember bool
+    Offline bool
+}
+func (GrantDecision).ValidFor(offered []string) bool
+type GrantID string
+type GrantPage struct {
+    Grants []Grant
+    Next string
+}
+type GrantQuery struct {
+    Issuer string
+    Subject SubjectID
+    ClientID ClientID
+    SessionRef SessionRef
+    Cursor string
+    Limit int
+}
+func (GrantQuery).Match(g Grant) bool
+type GrantRevocation struct {
+    GrantID GrantID
+    At time.Time
+    Reason string
+}
+type GrantType string
+const GrantTypeAuthorizationCode untyped string = "authorization_code"
+const GrantTypeClientCredentials untyped string = "client_credentials"
+const GrantTypeDeviceCode untyped string = "urn:ietf:params:oauth:grant-type:device_code"
+const GrantTypeRefreshToken untyped string = "refresh_token"
+const GrantTypeTokenExchange untyped string = "urn:ietf:params:oauth:grant-type:token-exchange"
+type Identity struct {
+    Subject SubjectID
+    SessionRef SessionRef
+    ACR string
+    AMR []string
+    ReauthenticatedFor InteractionID
+    AuthTime time.Time
+}
+func (Identity).SatisfiesAuth(interactionID InteractionID, force bool, maxAge *time.Duration, now time.Time) bool
+type Interaction struct {
+    Resume *Continuation "json:\",omitempty\""
+    ID InteractionID
+    CreatedAt time.Time
+    ExpiresAt time.Time
+    Login *LoginState "json:\",omitempty\""
+    Consent *ConsentState "json:\",omitempty\""
+    Logout *LogoutState "json:\",omitempty\""
+}
+func (Interaction).Validate() error
+type InteractionID string
+const InteractionTTL time.Duration = 600000000000
+func IsDenied(err error) bool
+const KindAccess TokenKind = 2
+const KindCode TokenKind = 1
+const KindRefresh TokenKind = 3
+const KindService TokenKind = 4
+type LoginState struct {
+    Issuer string
+    Audience string
+    ClientID ClientID
+    ClientRevision string
+    Query string
+    Browser string
+    Force bool
+    MaxAge *time.Duration
+    At time.Time
+}
+type LogoutDeliveryReport struct {
+    Delivered int
+    Skipped int
+    Failed int
+}
+type LogoutJob struct {
+    EventID string
+    ClientID ClientID
+    SessionRef SessionRef
+    Subject SubjectID
+    SID string
+}
+type LogoutState struct {
+    SessionRef SessionRef
+    Subject SubjectID
+    Browser string
+    Proof string
+    ClientID ClientID
+    RedirectURI string
+    State string
+    At time.Time
+}
+func MatchRedirectURI(registered string, requested string, public bool) bool
+const MaxPARTTL time.Duration = 600000000000
+const MinClientSecretBytes untyped int = 32
+func NewStaticClients(entries ...StaticClient) (*StaticClients, error)
+func NormalizeUserCode(raw string) string
+type NotifyLogout func(context.Context, LogoutJob) error
+type Observation struct {
+    Operation string
+    Endpoint Endpoint
+    Outcome string
+    Status int
+    Count int
+    Attempts int
+    Duration time.Duration
+}
+type OutboxStatus struct {
+    Pending uint64
+    Dead uint64
+}
+type PARConfig struct {
+    TTL time.Duration
+    RequirePAR bool
+}
+func (*PARConfig).Lifetime() time.Duration
+const PARRequestURIPrefix untyped string = "urn:ietf:params:oauth:request_uri:"
+type ParentRef struct {
+    GrantID GrantID
+    FamilyID FamilyID
+    TokenHash Digest
+    Depth int
+    ActorSubject SubjectID
+    ActorClientID ClientID
+}
+type Policy interface{Decide(context.Context, Access) (Decision, error)}
+type PolicyFunc func(context.Context, Access) (bool, error)
+func (PolicyFunc).Decide(c context.Context, a Access) (Decision, error)
+type Prompt struct {
+    ID InteractionID
+    Kind PromptKind
+    ClientID ClientID
+    Subject SubjectID
+    Scopes []string
+    Force bool
+    MaxAge *time.Duration
+}
+const PromptConsent PromptKind = "consent"
+type PromptKind string
+const PromptLogin PromptKind = "login"
+const PromptReauthenticate PromptKind = "reauthenticate"
+type Reason string
+const ReasonClientChanged Reason = "client_changed"
+const ReasonExpired Reason = "expired"
+const ReasonReauthentication Reason = "reauthentication_required"
+const ReasonScopeDenied Reason = "scope_denied"
+const ReasonSessionInactive Reason = "session_inactive"
+type RefreshConfig struct {
+    OnlineTTL time.Duration
+    OfflineTTL time.Duration
+    OfflineSurvivesLogout bool
+}
+func (*RefreshConfig).TTL(offline bool) time.Duration
+type RememberedConsent struct {
+    Scopes []string
+    ExpiresAt time.Time
+}
+func (RememberedConsent).Covers(requested []string, now time.Time) bool
+type RetryPolicy struct {
+    MaxAttempts int
+    InitialDelay time.Duration
+    MaxDelay time.Duration
+}
+type RevocationPage struct {
+    Revoked int
+    Next string
+}
+func ScopeSubset(scopes []string, allowed []string) bool
+type ServiceIdentity struct {
+    ClientID ClientID
+    Audience string
+    Scopes []string
+}
+type SessionRef string
+type SessionStatus interface{Active(context.Context, SessionRef, SubjectID) (bool, error)}
+type StaticClient struct {
+    Client
+    Secret string
+}
+type StaticClients struct {
+    // unexported fields
+}
+func (*StaticClients).Client(ctx context.Context, id ClientID) (Client, error)
+func (*StaticClients).HasPublicClients() bool
+func (*StaticClients).VerifySecret(ctx context.Context, id ClientID, secret string) error
+type StatusFunc func(context.Context, SessionRef, SubjectID) (bool, error)
+func (StatusFunc).Active(ctx context.Context, ref SessionRef, sub SubjectID) (bool, error)
+type SubjectID string
+type Token struct {
+    Digest Digest
+    Kind TokenKind
+    GrantID GrantID
+    Scopes []string
+    Audience string
+    IssuedAt time.Time
+    ExpiresAt time.Time
+    RetainUntil time.Time
+    UsedAt time.Time
+    RevokedAt time.Time
+    Payload []byte
+    ClientID ClientID
+    ClientRevision string
+    SecurityEpoch string
+    Issuer string
+    External bool
+}
+func (Token).ValidateCreation(g Grant) error
+type TokenExchangeDecision struct {
+    Audience string
+    Scopes []string
+    TTL time.Duration
+}
+type TokenExchangeRequest struct {
+    ClientID ClientID
+    Subject SubjectID
+    SourceClientID ClientID
+    SourceAudience string
+    SourceScopes []string
+    SourceExpiresAt time.Time
+    ChainDepth int
+    TargetAudience string
+    RequestedScopes []string
+    ActorSubject SubjectID
+    ActorClientID ClientID
+    RequestedTokenType string
+}
+type TokenKind uint8
+const TokenTypeAccessToken untyped string = "urn:ietf:params:oauth:token-type:access_token"
+const TokenTypeIDToken untyped string = "urn:ietf:params:oauth:token-type:id_token"
+const TokenTypeJWT untyped string = "urn:ietf:params:oauth:token-type:jwt"
+const TokenTypeRefreshToken untyped string = "urn:ietf:params:oauth:token-type:refresh_token"
+func ValidRedirectURI(raw string, public bool) bool
+func ValidScope(scope string) bool
+func ValidSelection(scopes []string, offered []string) bool
+func WithSession(next Policy, status SessionStatus, ref SessionRef) Policy
+type WorkReport struct {
+    Sessions int
+    Notifications LogoutDeliveryReport
+    Events int
+    Retried int
+    Dead int
+    Removed int
+    Backlog bool
+}
 type WorkerConfig struct {
-	Observer     func(context.Context, Observation)
-	Interval     time.Duration // idle interval and base delay, default one minute
-	MaxBackoff   time.Duration // caps every failure delay, default five minutes
-	BatchSize    int           // per queue, default 100, maximum 1000
-	EndSession   EndSession
-	NotifyLogout NotifyLogout
-	Deliver      Deliver
-	Retry        RetryPolicy
-	// OnError receives serialized failure notifications from Run.
-	OnError func(error)
-	// StopOnError restores the former exit behavior for unhandled failures.
-	// OnError and successfully recorded outbox retries still allow Run to continue.
-	StopOnError bool
+    Observer func(context.Context, Observation)
+    Interval time.Duration
+    MaxBackoff time.Duration
+    BatchSize int
+    EndSession EndSession
+    NotifyLogout NotifyLogout
+    Deliver Deliver
+    Retry RetryPolicy
+    OnError func(error)
+    StopOnError bool
 }
-    WorkerConfig enables each delivery queue by supplying its callback.
-    Cleanup always runs. Callbacks must be idempotent and honor cancellation.
-    Run may invoke callbacks for different queues concurrently.
 
-
-=== ./resource ===
-package resource // import "github.com/apus-run/authxly/resource"
-
-Package resource provides zero-dependency OAuth 2.0 Resource Server (RS)
-protection middleware, RFC 6750 Bearer token extraction, and RFC 7662 online
-token introspection with fail-closed 503 semantics.
-
-VARIABLES
-
-var (
-	// ErrMissingToken indicates that the request carried no Authorization header.
-	ErrMissingToken = errors.New("resource: missing bearer token")
-	// ErrInvalidToken indicates a malformed, inactive, expired, or mismatched token.
-	ErrInvalidToken = errors.New("resource: invalid token")
-	// ErrInsufficientScope indicates a valid token lacking required scope(s).
-	ErrInsufficientScope = errors.New("resource: insufficient scope")
-	// ErrUnavailable indicates an introspection or dependency outage; callers must fail closed.
-	ErrUnavailable = errors.New("resource: validation unavailable")
-)
-
-FUNCTIONS
-
-func ExtractBearer(r *http.Request) (string, error)
-    ExtractBearer extracts a Bearer token strictly from the HTTP Authorization
-    header per RFC 6750 §2.1. Query parameters and form bodies are never read.
-
-func Middleware(v Validator, opts ...Options) func(http.Handler) http.Handler
-    Middleware returns a standard net/http middleware that extracts the Bearer
-    token, validates it via v, enforces optional RequiredScopes, and injects the
-    verified Principal into r.Context().
-
-    Error mapping follows RFC 6750 and fail-closed semantics:
-      - Missing Authorization header: 401 with WWW-Authenticate: Bearer
-        realm="..."
-      - Malformed/inactive/mismatched token: 401 with error="invalid_token"
-      - Missing required scope: 403 with error="insufficient_scope"
-      - Validator outage or nil validator: 503 fail-closed (never allows access)
-
-func RequireScopes(scopes ...string) func(http.Handler) http.Handler
-    RequireScopes returns a route-level middleware that verifies the Principal
-    in r.Context() holds every listed scope. Layer it inside Middleware.
-
-func WithPrincipal(ctx context.Context, p Principal) context.Context
-    WithPrincipal returns a child context carrying a defensive copy of p.
-
-
-TYPES
-
-type Introspector struct {
-	// Has unexported fields.
-}
-    Introspector validates opaque or JWT Bearer tokens against an RFC 7662
-    introspection endpoint using HTTP Basic authentication.
-
-func NewIntrospector(cfg IntrospectorConfig) (*Introspector, error)
-    NewIntrospector validates cfg and returns a ready-to-use RFC 7662
-    Introspector.
-
-func (in *Introspector) Validate(ctx context.Context, token string) (Principal, error)
-    Validate introspects token against the configured RFC 7662 endpoint. Network
-    errors, non-200 responses, and malformed payloads return ErrUnavailable
-    so callers fail closed with HTTP 503. Inactive, expired, wrong-audience,
-    wrong-issuer, or non-Bearer tokens return ErrInvalidToken.
-
-type IntrospectorConfig struct {
-	// Endpoint is the required HTTPS RFC 7662 introspection endpoint URL.
-	Endpoint string
-	// ClientID and Secret authenticate the resource server via HTTP Basic auth.
-	ClientID string
-	Secret   string
-	// Audience is the required expected audience for this resource server.
-	// Tokens whose aud claim does not match Audience are rejected.
-	Audience string
-	// Issuer optionally pins the expected token issuer (iss claim).
-	Issuer string
-	// HTTPClient optionally overrides the HTTP client used for introspection calls.
-	// Redirects are always disabled to avoid leaking credentials or tokens.
-	HTTPClient *http.Client
-	// Now optionally overrides the clock used for exp/nbf boundary checks.
-	Now func() time.Time
-	// ClockSkew optionally allows a small non-negative skew for exp/nbf checks.
-	ClockSkew time.Duration
-}
-    IntrospectorConfig configures an RFC 7662 online token introspector.
-
-type Options struct {
-	// Realm sets the WWW-Authenticate Bearer realm. Defaults to "authxly".
-	Realm string
-	// RequiredScopes optionally enforces that every request carries all listed scopes.
-	RequiredScopes []string
-}
-    Options configures Middleware behavior.
-
-type Principal struct {
-	Issuer    string
-	Subject   string
-	ClientID  string
-	Audience  string
-	Scopes    []string
-	TokenType string
-	ExpiresAt time.Time
-}
-    Principal holds the verified token attributes attached to the request
-    context after successful validation.
-
-func FromContext(ctx context.Context) (Principal, bool)
-    FromContext retrieves the verified Principal stored by Middleware.
-
-func (p Principal) HasAllScopes(scopes ...string) bool
-    HasAllScopes reports whether the principal holds every required scope.
-
-func (p Principal) HasAnyScope(scopes ...string) bool
-    HasAnyScope reports whether the principal holds at least one of the given
-    scopes.
-
-func (p Principal) HasScope(scope string) bool
-    HasScope reports whether the principal was granted the given scope.
-
-type Validator interface {
-	Validate(ctx context.Context, token string) (Principal, error)
-}
-    Validator validates a raw Bearer token and returns its verified Principal.
-    Return ErrInvalidToken for inactive/rejected tokens, ErrInsufficientScope
-    for scope denials, or any other error (such as ErrUnavailable) for
-    operational outages so Middleware fails closed with HTTP 503.
-
-type ValidatorFunc func(ctx context.Context, token string) (Principal, error)
-    ValidatorFunc adapts an ordinary function to Validator.
-
-func (f ValidatorFunc) Validate(ctx context.Context, token string) (Principal, error)
-
-
-=== ./providertest ===
-package providertest // import "github.com/apus-run/authxly/providertest"
-
-Package providertest provides a reusable, zero-dependency protocol contract and
-security regression suite for any OAuth 2.0 / OIDC http.Handler implementation.
-
-FUNCTIONS
-
-func GeneratePKCE() (verifier, challenge string)
-    GeneratePKCE returns a fresh RFC 7636 S256 verifier and challenge pair.
-
-func Run(t *testing.T, h Harness)
-    Run executes the cross-engine OAuth 2.0 / OIDC contract and security suite.
-
-
-TYPES
-
+package github.com/apus-run/authxly/providertest
 type ClientConfig struct {
-	ID          string
-	Secret      string
-	RedirectURI string
-	Public      bool
-	Scopes      []string
+    ID string
+    Secret string
+    RedirectURI string
+    Public bool
+    Scopes []string
 }
-    ClientConfig describes a registered OAuth 2.0 / OIDC client or resource
-    server credential used by the contract suite.
-
+func GeneratePKCE() (verifier string, challenge string)
 type Harness struct {
-	// Issuer is the exact HTTPS origin of the provider (e.g. "https://id.example.org").
-	Issuer string
-	// Handler is the mounted provider http.Handler. When HTTPClient is nil,
-	// requests are dispatched directly against Handler via httptest.ResponseRecorder.
-	Handler http.Handler
-	// HTTPClient is an optional HTTP client (such as httptest.Server.Client())
-	// used when testing over a real TLS listener. When set, requests are sent
-	// to Issuer over HTTPClient with redirect following disabled.
-	HTTPClient *http.Client
-	// Client is the primary client used for authorization and token tests.
-	Client ClientConfig
-	// ResourceClient holds optional Basic credentials for POST /introspect.
-	ResourceClient *ClientConfig
-	// Approve optionally completes the host login/consent interaction for an
-	// authorization response and returns the final redirect response to the RP.
-	Approve func(t *testing.T, client *http.Client, authorizeResp *http.Response) *http.Response
-	// Deny optionally completes user denial on the host consent interaction
-	// and returns the final redirect response to the RP.
-	Deny func(t *testing.T, client *http.Client, authorizeResp *http.Response) *http.Response
+    Issuer string
+    Handler net/http.Handler
+    HTTPClient *net/http.Client
+    Client ClientConfig
+    ResourceClient *ClientConfig
+    Approve func(t *testing.T, client *net/http.Client, authorizeResp *net/http.Response) *net/http.Response
+    Deny func(t *testing.T, client *net/http.Client, authorizeResp *net/http.Response) *net/http.Response
 }
-    Harness configures a provider under test.
+func Run(t *testing.T, h Harness)
 
-
-=== ./storetest ===
-package storetest // import "github.com/apus-run/authxly/storetest"
-
-Package storetest checks authxly.Store implementations through their public API.
-
-FUNCTIONS
-
-func RetryOnce(store ax.Store, between func() error) ax.Store
-    RetryOnce wraps a test store to force one rollback per successful Update
-    callback before running it again. The optional between hook runs outside the
-    transaction. Use only in tests, with a store that supports rollback.
-
-func Run(t *testing.T, fresh func() ax.Store)
-    Run exercises the supplied implementation directly. Each call to fresh must
-    return an empty, isolated store for a single subtest.
-
-
-=== ./storage/kv ===
-package kv // import "github.com/apus-run/authxly/storage/kv"
-
-Package kv adapts transactional key-value backends to the domain Store.
-
-FUNCTIONS
-
-func Retry(ctx context.Context, attempt func() (retry bool, err error)) error
-    Retry runs up to 16 attempts. Return true only for a proven rollback caused
-    by backend contention. Application errors always take precedence.
-
-
-TYPES
-
-type Backend interface {
-	View(ctx context.Context, namespace string, fn func(Reader) error) error
-	Update(ctx context.Context, namespace string, fn func(Tx) error) error
+package github.com/apus-run/authxly/resource
+var ErrInsufficientScope error
+var ErrInvalidToken error
+var ErrMissingToken error
+var ErrUnavailable error
+func ExtractBearer(r *net/http.Request) (string, error)
+func FromContext(ctx context.Context) (Principal, bool)
+type Introspector struct {
+    // unexported fields
 }
-    Backend handles one isolated namespace per callback. View runs once.
-    Update is serializable and may replay only proven storage rollbacks.
-    Implementations must honor the same failure rules as authxly.Store.
+func (*Introspector).Validate(ctx context.Context, token string) (Principal, error)
+type IntrospectorConfig struct {
+    Endpoint string
+    ClientID string
+    Secret string
+    Audience string
+    Issuer string
+    HTTPClient *net/http.Client
+    Now func() time.Time
+    ClockSkew time.Duration
+}
+func Middleware(v Validator, opts ...Options) func(net/http.Handler) net/http.Handler
+func NewIntrospector(cfg IntrospectorConfig) (*Introspector, error)
+type Options struct {
+    Realm string
+    RequiredScopes []string
+}
+type Principal struct {
+    Issuer string
+    Subject string
+    ClientID string
+    Audience string
+    Scopes []string
+    TokenType string
+    ExpiresAt time.Time
+}
+func (Principal).HasAllScopes(scopes ...string) bool
+func (Principal).HasAnyScope(scopes ...string) bool
+func (Principal).HasScope(scope string) bool
+func RequireScopes(scopes ...string) func(net/http.Handler) net/http.Handler
+type Validator interface{Validate(ctx context.Context, token string) (Principal, error)}
+type ValidatorFunc func(ctx context.Context, token string) (Principal, error)
+func (ValidatorFunc).Validate(ctx context.Context, token string) (Principal, error)
+func WithPrincipal(ctx context.Context, p Principal) context.Context
 
+package github.com/apus-run/authxly/storage/db
+func New(provider github.com/apus-run/gala/components/db.Provider, opts ...Option) (*Store, error)
+type Option func(*Store)
+type Store struct {
+    *github.com/apus-run/authxly/storage/kv.Store
+    // unexported fields
+}
+func (*Store).Migrate(ctx context.Context) error
+func WithTable(name string) Option
+
+package github.com/apus-run/authxly/storage/kv
+type Backend interface{Update(ctx context.Context, namespace string, fn func(Tx) error) error; View(ctx context.Context, namespace string, fn func(Reader) error) error}
 type Filter struct {
-	ax.QueueQuery
-	ID               string
-	ReadyAt          time.Time
-	Lock, SkipLocked bool
+    github.com/apus-run/authxly/store.QueueQuery
+    ID string
+    ReadyAt time.Time
+    Lock bool
+    SkipLocked bool
 }
-    Filter is the backend's ordered queue selection. A nonempty ID means exact
-    lookup. ReadyAt filters scheduled jobs and outstanding leases. Lock requests
-    a claim inside Update. Only unordered claims may skip locks.
-
-type Reader interface {
-	ax.StateReader
-	Select(context.Context, Filter) ([]ax.Job, error)
-	Count(context.Context, string) (uint64, error)
-}
-    Reader returns detached records and ordered native queue entries.
-
-type Source interface {
-	ax.Store
-	// Has unexported methods.
-}
-    Source is a KV-backed domain store. Only KV stores support these decorators.
-
-type Store struct {
-	// Has unexported fields.
-}
-
 func Namespace(store Source, id string) *Store
-    Namespace applies identical length-delimited prefixes inside and outside Tx.
-    Use a stable issuer/tenant identifier. It is not a database ACL.
-
-func New(b Backend) *Store
-
+func New(b Backend) (*Store, error)
 func Protect(store Source, key []byte) (*Store, error)
-    Protect wraps store with AES-256-GCM authenticated encryption at rest. Each
-    record key is bound as AAD so ciphertext cannot be transplanted across keys.
-    key must be exactly 32 bytes.
-
-func (s *Store) DeleteExpired(ctx context.Context, before time.Time, limit int) (int, error)
-
-func (s *Store) Update(ctx context.Context, fn func(ax.Tx) error) error
-
-func (s *Store) View(ctx context.Context, fn func(ax.Reader) error) error
-
-type Tx interface {
-	Reader
-	Set(context.Context, string, []byte) error
-	Delete(context.Context, string) error
-	Expire(context.Context, string, time.Time) error
-	Due(context.Context, time.Time, int) ([]string, error)
-	Push(context.Context, ax.Job) error
-	Lease(ctx context.Context, queue, id, token string, until time.Time) error
-	Remove(ctx context.Context, queue, id string) error
-}
-    Tx provides read-your-writes across records, deadlines and jobs.
-    Set preserves an existing deadline, Expire replaces it, Delete clears it.
-    Due returns at most limit due keys and protects them through commit. Push
-    assigns the next queue position. Lease and Remove operate on a selection
-    locked or validated by this same transaction.
-
-
-=== ./storage/memory ===
-package memory // import "github.com/apus-run/authxly/storage/memory"
-
-Package memory provides a process-local optimistic store for tests and examples.
-
-TYPES
-
+type Reader interface{Count(context.Context, string) (uint64, error); Select(context.Context, Filter) ([]github.com/apus-run/authxly/store.Job, error); github.com/apus-run/authxly/store.StateReader}
+func Retry(ctx context.Context, attempt func() (retry bool, err error)) error
+type Source interface{kvBackend() Backend; github.com/apus-run/authxly.Store}
 type Store struct {
-	*kv.Store
-	// Has unexported fields.
+    // unexported fields
 }
-    Each partition publishes immutable snapshots. No lock spans a callback.
-    Record pointers double as versions, including nil for absent keys.
+func (*Store).DeleteExpired(ctx context.Context, before time.Time, limit int) (int, error)
+func (*Store).Update(ctx context.Context, fn func(github.com/apus-run/authxly.Tx) error) error
+func (*Store).View(ctx context.Context, fn func(github.com/apus-run/authxly.Reader) error) error
+type Tx interface{Delete(context.Context, string) error; Due(context.Context, time.Time, int) ([]string, error); Expire(context.Context, string, time.Time) error; Lease(ctx context.Context, queue string, id string, token string, until time.Time) error; Push(context.Context, github.com/apus-run/authxly/store.Job) error; Remove(ctx context.Context, queue string, id string) error; Set(context.Context, string, []byte) error; Reader}
 
+package github.com/apus-run/authxly/storage/memory
 func New() *Store
+type Store struct {
+    *github.com/apus-run/authxly/storage/kv.Store
+    // unexported fields
+}
+
+package github.com/apus-run/authxly/storage/rdb
+var ErrTxClosed error
+func New(provider github.com/apus-run/gala/components/rdb.Provider, opts ...Option) (*Store, error)
+type Option func(*Store)
+type Store struct {
+    *github.com/apus-run/authxly/storage/kv.Store
+    // unexported fields
+}
+func WithPrefix(prefix string) Option
+
+package github.com/apus-run/authxly/store
+type Claim struct {
+    Queue string
+    Now time.Time
+    Lease time.Duration
+    Limit int
+    Ordered bool
+}
+type Job struct {
+    Queue string
+    ID string
+    Position uint64
+    Item []byte
+    NotBefore time.Time
+    Until time.Time
+    Lease string
+}
+type QueueQuery struct {
+    Queue string
+    After uint64
+    Limit int
+}
+type QueueReader interface{Jobs(context.Context, QueueQuery) ([]Job, error); QueueSize(context.Context, string) (uint64, error)}
+type QueueTx interface{Ack(context.Context, Job, time.Time) error; Claim(context.Context, Claim) ([]Job, error); Enqueue(ctx context.Context, queue string, notBefore time.Time, item []byte) error; Release(context.Context, Job, time.Time) error}
+type Reader interface{Grant(context.Context, github.com/apus-run/authxly/model.GrantID) (github.com/apus-run/authxly/model.Grant, error); GrantByFamily(context.Context, github.com/apus-run/authxly/model.FamilyID) (github.com/apus-run/authxly/model.Grant, error); Grants(context.Context, github.com/apus-run/authxly/model.GrantQuery) (github.com/apus-run/authxly/model.GrantPage, error); Interaction(context.Context, github.com/apus-run/authxly/model.InteractionID) (github.com/apus-run/authxly/model.Interaction, error); State() StateReader; Token(context.Context, github.com/apus-run/authxly/model.Digest) (github.com/apus-run/authxly/model.Token, error); QueueReader}
+type StateReader interface{Get(context.Context, string) ([]byte, error)}
+type StateTx interface{Delete(context.Context, string) error; Expire(context.Context, string, time.Time) error; Set(context.Context, string, []byte) error; StateReader}
+type Store interface{DeleteExpired(ctx context.Context, before time.Time, limit int) (int, error); Update(context.Context, func(Tx) error) error; View(context.Context, func(Reader) error) error}
+type Tx interface{ActivateGrant(context.Context, github.com/apus-run/authxly/model.Activation) error; AppendEvent(context.Context, github.com/apus-run/authxly/model.Event) error; ConsumeToken(context.Context, github.com/apus-run/authxly/model.Digest, time.Time) error; CreateGrant(context.Context, github.com/apus-run/authxly/model.Grant) error; CreateToken(context.Context, github.com/apus-run/authxly/model.Token) error; DeleteInteraction(context.Context, github.com/apus-run/authxly/model.InteractionID) error; PutInteraction(context.Context, github.com/apus-run/authxly/model.Interaction) error; RevokeGrant(context.Context, github.com/apus-run/authxly/model.GrantRevocation) error; RevokeToken(context.Context, github.com/apus-run/authxly/model.Digest, time.Time) error; StateTx() StateTx; QueueTx; Reader}
+
+package github.com/apus-run/authxly/storetest
+func RetryOnce(store github.com/apus-run/authxly.Store, between func() error) github.com/apus-run/authxly.Store
+func Run(t *testing.T, fresh func() github.com/apus-run/authxly.Store)
 

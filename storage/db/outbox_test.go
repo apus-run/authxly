@@ -142,11 +142,11 @@ func TestDeadLetterRestart(t *testing.T) {
 	}
 	reopened, _ := openSQLiteStore(t, path)
 	other, _ := ax.NewAdmin("https://other.example", reopened)
-	if err := other.Requeue(ctx, id); !errors.Is(err, ax.ErrConflict) {
+	if err := other.Outbox().Requeue(ctx, id); !errors.Is(err, ax.ErrConflict) {
 		t.Fatal(err)
 	}
 	admin, _ = ax.NewAdmin(issuer, reopened)
-	if err := admin.Requeue(ctx, id); err != nil {
+	if err := admin.Outbox().Requeue(ctx, id); err != nil {
 		t.Fatal(err)
 	}
 	w, _ := admin.Worker(ax.WorkerConfig{Deliver: func(_ context.Context, e ax.Event) error {

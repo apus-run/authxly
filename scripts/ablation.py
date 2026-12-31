@@ -79,7 +79,7 @@ CASES: list[AblationCase] = [
     AblationCase(
         name="public_client_non_loopback_http",
         description="RFC 8252: non-loopback http:// redirect URIs must be rejected",
-        rel_file="internal/ledger/client.go",
+        rel_file="model/client.go",
         old="return isLoopbackLiteral(u)",
         new='return u.Host != "" // ablated',
         pkg=".",
@@ -115,7 +115,7 @@ CASES: list[AblationCase] = [
     AblationCase(
         name="exchange_scope_escalation_guard",
         description="RFC 8693: AuthorizeExchange must block policy scope escalation beyond RequestedScopes",
-        rel_file="provider.go",
+        rel_file="internal/protocol/host.go",
         old="if len(req.RequestedScopes) > 0 && !slices.Contains(req.RequestedScopes, sc) {",
         new="if false && len(req.RequestedScopes) > 0 && !slices.Contains(req.RequestedScopes, sc) {",
         pkg=".",

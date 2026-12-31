@@ -7,34 +7,23 @@ import (
 	"encoding/json"
 	"errors"
 	"time"
+
+	"github.com/apus-run/authxly/model"
+	"github.com/apus-run/authxly/store"
 )
 
-// StateReader and StateTx are the byte storage port for auxiliary state.
-// Get returns an independent copy. Set copies input. Delete is idempotent.
-type StateReader interface {
-	Get(context.Context, string) ([]byte, error)
-}
-type StateTx interface {
-	StateReader
-	Set(context.Context, string, []byte) error
-	Delete(context.Context, string) error
-	// Expire schedules an existing key independently of its bytes. Missing keys are ignored. Set preserves the deadline,
-	// another Expire replaces it, and Delete clears it.
-	Expire(context.Context, string, time.Time) error
-}
-
 // Get reads one key and discards the result if the snapshot fails.
-func Get(ctx context.Context, s Store, key string) ([]byte, error) {
+func Get(ctx context.Context, s store.Store, key string) ([]byte, error) {
 	if ctx == nil || s == nil {
-		return nil, ErrInvalid
+		return nil, model.ErrInvalid
 	}
 	var value []byte
 	var readErr error
-	err := s.View(ctx, func(r Reader) error {
+	err := s.View(ctx, func(r store.Reader) error {
 		value, readErr = r.State().Get(ctx, key)
 		// Absence is a snapshot result. Do not report it if the backend
 		// subsequently rejects the snapshot.
-		if errors.Is(readErr, ErrNotFound) {
+		if errors.Is(readErr, model.ErrNotFound) {
 			return nil
 		}
 		return readErr
@@ -57,13 +46,13 @@ func fingerprint(v string) string {
 // mutation. The key must identify exactly one immutable operation in this
 // namespace. The callback can run more than once, but its changes commit
 // only once. It must only modify the supplied Tx, never an external service.
-func UpdateOnce(c context.Context, s Store, id string, fn func(Tx) error) error {
+func UpdateOnce(c context.Context, s store.Store, id string, fn func(store.Tx) error) error {
 	if c == nil || s == nil || id == "" || fn == nil {
-		return ErrInvalid
+		return model.ErrInvalid
 	}
 	key := "receipt/" + fingerprint(id)
-	e := s.Update(c, func(t Tx) error {
-		if b, e := t.State().Get(c, key); !errors.Is(e, ErrNotFound) {
+	e := s.Update(c, func(t store.Tx) error {
+		if b, e := t.State().Get(c, key); !errors.Is(e, model.ErrNotFound) {
 			if e == nil && (len(b) != 1 || b[0] != 1) {
 				return errors.New("authxly: invalid receipt")
 			}
@@ -77,7 +66,7 @@ func UpdateOnce(c context.Context, s Store, id string, fn func(Tx) error) error 
 		}
 		return t.StateTx().Set(c, key, []byte{1})
 	})
-	if errors.Is(e, ErrCommitUnknown) {
+	if errors.Is(e, model.ErrCommitUnknown) {
 		// Only a positive receipt on the authoritative store resolves ambiguity.
 		if b, readErr := Get(c, s, key); readErr == nil && len(b) == 1 && b[0] == 1 {
 			return nil
@@ -86,9 +75,9 @@ func UpdateOnce(c context.Context, s Store, id string, fn func(Tx) error) error 
 	return e
 }
 
-func load(c context.Context, r Reader, key string, out any) (bool, error) {
+func load(c context.Context, r store.Reader, key string, out any) (bool, error) {
 	data, err := r.State().Get(c, key)
-	if errors.Is(err, ErrNotFound) {
+	if errors.Is(err, model.ErrNotFound) {
 		return false, nil
 	}
 	if err != nil {
@@ -100,7 +89,7 @@ func load(c context.Context, r Reader, key string, out any) (bool, error) {
 	return true, nil
 }
 
-func put(c context.Context, t Tx, key string, v any) error {
+func put(c context.Context, t store.Tx, key string, v any) error {
 	data, e := json.Marshal(v)
 	if e != nil {
 		return e
@@ -108,17 +97,17 @@ func put(c context.Context, t Tx, key string, v any) error {
 	return t.StateTx().Set(c, key, data)
 }
 
-func create(c context.Context, t Tx, key string, v any) error {
+func create(c context.Context, t store.Tx, key string, v any) error {
 	_, err := t.State().Get(c, key)
 	if err == nil {
-		return ErrDuplicate
+		return model.ErrDuplicate
 	}
-	if !errors.Is(err, ErrNotFound) {
+	if !errors.Is(err, model.ErrNotFound) {
 		return err
 	}
 	return put(c, t, key, v)
 }
 
-func enqueue(ctx context.Context, t Tx, kind, id string, at time.Time) error {
+func enqueue(ctx context.Context, t store.Tx, kind, id string, at time.Time) error {
 	return t.StateTx().Expire(ctx, kind+"/"+id, at)
 }

@@ -13,6 +13,7 @@ import (
 
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/storage/kv"
+	port "github.com/apus-run/authxly/store"
 )
 
 // Each partition publishes immutable snapshots. No lock spans a callback.
@@ -29,7 +30,7 @@ type row struct {
 
 type queue struct {
 	next uint64
-	jobs []*ax.Job
+	jobs []*port.Job
 }
 
 type snapshot struct {
@@ -65,7 +66,7 @@ func (s *snapshot) apply(writes map[string]*row) {
 
 func New() *Store {
 	s := new(Store)
-	s.Store = kv.New(driver{s})
+	s.Store, _ = kv.New(driver{s}) // A concrete driver cannot be nil.
 	return s
 }
 
@@ -132,18 +133,18 @@ func size(q *queue) uint64 {
 	return uint64(len(q.jobs))
 }
 
-func (r *reader) Select(c context.Context, f kv.Filter) ([]ax.Job, error) {
+func (r *reader) Select(c context.Context, f kv.Filter) ([]port.Job, error) {
 	if err := r.check(c); err != nil {
 		return nil, err
 	}
 	return selectJobs(r.base.queues[f.Queue], f), nil
 }
 
-func selectJobs(q *queue, f kv.Filter) []ax.Job {
+func selectJobs(q *queue, f kv.Filter) []port.Job {
 	if q == nil {
 		return nil
 	}
-	var out []ax.Job
+	var out []port.Job
 	for _, ptr := range q.jobs {
 		j := *ptr
 		if j.Position <= f.After || f.ID != "" && f.ID != j.ID {
@@ -167,7 +168,7 @@ type tx struct {
 	writes  map[string]*row
 	queues  map[string]*queue
 	scanned bool
-	pending map[string][]ax.Job
+	pending map[string][]port.Job
 }
 
 func (d driver) Update(ctx context.Context, ns string, fn func(kv.Tx) error) error {
@@ -289,11 +290,11 @@ func (t *tx) Due(c context.Context, before time.Time, n int) ([]string, error) {
 	return keys[:min(len(keys), n)], nil
 }
 
-func appendJobs(old *queue, adds []ax.Job) *queue {
+func appendJobs(old *queue, adds []port.Job) *queue {
 	q := new(queue)
 	if old != nil {
 		q.next = old.next
-		q.jobs = make([]*ax.Job, len(old.jobs), len(old.jobs)+len(adds))
+		q.jobs = make([]*port.Job, len(old.jobs), len(old.jobs)+len(adds))
 		copy(q.jobs, old.jobs)
 	}
 	for _, j := range adds {
@@ -302,7 +303,7 @@ func appendJobs(old *queue, adds []ax.Job) *queue {
 	return q
 }
 
-func (q *queue) push(j ax.Job) { q.next++; j.Position = q.next; q.jobs = append(q.jobs, &j) }
+func (q *queue) push(j port.Job) { q.next++; j.Position = q.next; q.jobs = append(q.jobs, &j) }
 func (t *tx) queue(name string) *queue {
 	if q, ok := t.queues[name]; ok {
 		return q
@@ -320,14 +321,14 @@ func (t *tx) Count(c context.Context, q string) (uint64, error) {
 	return size(t.queue(q)), nil
 }
 
-func (t *tx) Select(c context.Context, f kv.Filter) ([]ax.Job, error) {
+func (t *tx) Select(c context.Context, f kv.Filter) ([]port.Job, error) {
 	if err := t.check(c); err != nil {
 		return nil, err
 	}
 	return selectJobs(t.queue(f.Queue), f), nil
 }
 
-func (t *tx) Push(c context.Context, j ax.Job) error {
+func (t *tx) Push(c context.Context, j port.Job) error {
 	if err := t.check(c); err != nil {
 		return err
 	}
@@ -338,7 +339,7 @@ func (t *tx) Push(c context.Context, j ax.Job) error {
 		q.push(j)
 	} else {
 		if t.pending == nil {
-			t.pending = make(map[string][]ax.Job)
+			t.pending = make(map[string][]port.Job)
 		}
 		t.pending[j.Queue] = append(t.pending[j.Queue], j)
 	}

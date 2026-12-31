@@ -9,6 +9,7 @@ import (
 	"time"
 
 	ax "github.com/apus-run/authxly"
+	port "github.com/apus-run/authxly/store"
 )
 
 // Stall the first attempt after its write. An unrelated transaction must
@@ -29,7 +30,7 @@ func independent(t *testing.T, s ax.Store) {
 			if err := tx.AppendEvent(c, ax.Event{ID: k, Kind: ax.EventGrantApproved, OccurredAt: time.Now()}); err != nil {
 				return err
 			}
-			if _, err := tx.Jobs(c, ax.QueueQuery{Queue: "another", Limit: 1}); err != nil {
+			if _, err := tx.Jobs(c, port.QueueQuery{Queue: "another", Limit: 1}); err != nil {
 				return err
 			}
 			if pause {

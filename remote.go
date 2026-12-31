@@ -30,7 +30,7 @@ func NewRemoteKey(pub PublicKey, sign SignFunc) (SigningKey, error) {
 		return SigningKey{}, ErrInvalid
 	}
 	if err := pub.Validate(); err != nil {
-		return SigningKey{}, err
+		return SigningKey{}, ErrInvalid
 	}
 	return SigningKey{ID: pub.ID, Algorithm: pub.Algorithm, remote: &remoteKey{pub, sign}}, nil
 }

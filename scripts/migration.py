@@ -10,7 +10,8 @@ from pathlib import Path
 
 
 def run(go, env, core, stable, current):
-    in_place = stable[core] == "v0.8.0"
+    in_place = stable[core] in ("v0.8.0","v0.9.0")
+    previous_release = stable[core] == "v0.9.0"
     domain_api = in_place or stable[core] in ("v0.6.0", "v0.6.1", "v0.7.0")
     grouped = domain_api or stable[core] in ("v0.4.0", "v0.5.0")
     shared_ui = grouped or stable[core] == "v0.3.0"
@@ -82,10 +83,20 @@ def run(go, env, core, stable, current):
                 errors[adapter] = r"does not implement kv\.(Backend|Reader|Tx)|wrong type for method (Update|View)|missing method (Select|Count|Expire)"
         for adapter in ("contrib/fosite", "contrib/zitadel"):
             # The root package no longer exports protocol issuance primitives.
-            changed = (r"undefined: (?:ax|authxly)\.(?:Ledger|ClientView|AccessToken|RefreshIssue|Rotation)|"
+            changed = (r"undefined: (?:ax|authxly)\.(?:Ledger|ClientView|AccessToken|RefreshIssue|Rotation|Dependencies|Extensions)|"
                        r"cannot use .*Prompt|.*Prompt has no field or method (?:Action|CSRF)|"
                        r"too many arguments in call to .*\.(?:Get|Approve|Deny)")
             errors[adapter] = f"{errors[adapter]}|{changed}" if adapter in errors else changed
+        # Go validates the actual selected versions. Only errors from a changed
+        # ID, constructor or a retired dependency contract qualify as a mismatch.
+        changed_id = (r"mismatched types .*?(?:ClientID|SubjectID|SessionRef|InteractionID)|"
+                      r"cannot use .*?(?:ClientID|SubjectID|SessionRef|InteractionID).*? as |"
+                      r"as .*?(?:ClientID|SubjectID|SessionRef|InteractionID) value|"
+                      r"undefined: ax\.(?:Job|Claim|QueueReader|QueueTx|QueueQuery|StateReader|StateTx|Digest|Token|Activation|GrantRevocation|ConsentState|Confirmation|KindCode)\b|"
+                      r"assignment mismatch: 1 variable but kv.New returns 2 values")
+        for adapter in ("contrib/authnly", "contrib/authzly", "contrib/oidcclient",
+                        "contrib/fosite", "contrib/zitadel", "storage/db", "storage/rdb"):
+            errors[adapter] = f"{errors[adapter]}|{changed_id}" if adapter in errors else changed_id
         for module, old in stable.items():
             if module == core:
                 continue
@@ -127,8 +138,8 @@ def run(go, env, core, stable, current):
                 subprocess.run([go, "mod", "edit", *(f"-require={k}@{v}" for k, v in versions.items())],
                                cwd=host, env=env, check=True)
                 build(host, ["test", "-race", "-mod=mod", "-run", "^$", "."],
-                      r"undefined: (?:ax|authxly)\.(?:Ledger|ClientView|Consent|Update|Namespace|ProtectStore)|"
-                      r"cannot use .*Prompt|unknown field (?:Login|Status|Refresh|EndSession|AllowService|GrantIssued|UI|Consent|Device|Policy)\b|"
+                      r"undefined: (?:ax|authxly)\.(?:Ledger|ClientView|Consent|Update|Namespace|ProtectStore|Dependencies|Extensions)|"
+                      r"undefined: (?:f|fosite)\.Client|assignment mismatch: 1 variable but db.New returns 2 values|cannot use .*Prompt|unknown field (?:Login|Status|Refresh|EndSession|AllowService|GrantIssued|UI|Consent|Device|Policy)\b|"
                       r"has no field or method (?:Set|Get|Delete|UI|LookupClient|Consent)\b|too many arguments in call to fosite.NewService")
             name = "old" if legacy else "new"
             (host / "host_test.go").write_bytes(fixture("host_test.go", legacy))
@@ -136,7 +147,7 @@ def run(go, env, core, stable, current):
             if not legacy or not maintenance:
                 (host / "registration.go").write_bytes(fixture("registration.go", legacy))
             if in_place:
-                rollback = host / "rollback08_test.go"
+                rollback = host / ("rollback09_test.go" if previous_release else "rollback08_test.go")
                 if legacy:
                     rollback.write_bytes((fixtures / rollback.name).read_bytes())
                 else:
@@ -165,6 +176,28 @@ def run(go, env, core, stable, current):
                 summary = next(line.strip() for line in result.stdout.splitlines() if "administrative logout:" in line)
                 print(summary, flush=True)
             print("PASS", binary, phase, flush=True)
+
+        if previous_release:
+            def previous_host(phase):
+                result = subprocess.run([root / "old", "-test.run=^(TestHost09|TestLogoutFailure|Example_service)$",
+                                         "-test.v", "-test.timeout=45s"], cwd=root, env=dict(env, AX_PHASE=phase),
+                                        text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                if result.returncode or any(f"--- PASS: {case} " not in result.stdout
+                                            for case in ("TestHost09","TestLogoutFailure","Example_service")):
+                    raise SystemExit(f"v0.9.0 {phase} failed\n{result.stdout}")
+                if phase == "recover09":
+                    print(next(line.strip() for line in result.stdout.splitlines() if "administrative logout:" in line))
+                print("PASS old", phase, flush=True)
+
+            previous_host("seed09")
+            frozen = (root / "old.db").read_bytes()
+            exercise("new", "old", "trial09")
+            if frozen != (root / "old.db").read_bytes():
+                raise RuntimeError("read-only v0.9 trial changed data")
+            previous_host("before09")
+            exercise("new", "old", "live09")
+            previous_host("recover09")
+            return
 
         exercise("old", "old", "seed")
         if in_place:

@@ -18,6 +18,9 @@ import (
 
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/internal/ledger"
+	"github.com/apus-run/authxly/internal/protocol"
+	"github.com/apus-run/authxly/model"
+	port "github.com/apus-run/authxly/store"
 )
 
 const rootModule = "github.com/apus-run/authxly"
@@ -35,27 +38,27 @@ func TestClientDirectoryContract(t *testing.T) {
 }
 
 type readerContract interface {
-	ax.QueueReader
+	port.QueueReader
 	Grant(context.Context, ax.GrantID) (ax.Grant, error)
 	GrantByFamily(context.Context, ax.FamilyID) (ax.Grant, error)
-	Token(context.Context, ax.Digest) (ax.Token, error)
-	Interaction(context.Context, ax.InteractionID) (ax.Interaction, error)
+	Token(context.Context, model.Digest) (model.Token, error)
+	Interaction(context.Context, ax.InteractionID) (model.Interaction, error)
 	Grants(context.Context, ax.GrantQuery) (ax.GrantPage, error)
-	State() ax.StateReader
+	State() port.StateReader
 }
 type txContract interface {
-	ax.QueueTx
+	port.QueueTx
 	readerContract
 	CreateGrant(context.Context, ax.Grant) error
-	ActivateGrant(context.Context, ax.Activation) error
-	RevokeGrant(context.Context, ax.GrantRevocation) error
-	CreateToken(context.Context, ax.Token) error
-	ConsumeToken(context.Context, ax.Digest, time.Time) error
-	RevokeToken(context.Context, ax.Digest, time.Time) error
-	PutInteraction(context.Context, ax.Interaction) error
+	ActivateGrant(context.Context, model.Activation) error
+	RevokeGrant(context.Context, model.GrantRevocation) error
+	CreateToken(context.Context, model.Token) error
+	ConsumeToken(context.Context, model.Digest, time.Time) error
+	RevokeToken(context.Context, model.Digest, time.Time) error
+	PutInteraction(context.Context, model.Interaction) error
 	DeleteInteraction(context.Context, ax.InteractionID) error
 	AppendEvent(context.Context, ax.Event) error
-	StateTx() ax.StateTx
+	StateTx() port.StateTx
 }
 type storeContract interface {
 	DeleteExpired(context.Context, time.Time, int) (int, error)
@@ -219,9 +222,9 @@ func TestAllOfPolicy(t *testing.T) {
 
 func TestNotifyGrantIssuedRecoversPanic(t *testing.T) {
 	called := false
-	deps := ax.Dependencies{
-		Browser: ax.Browser{
-			GrantIssued: func(_ context.Context, _ string, _ ax.Access) {
+	deps := protocol.Host{
+		Browser: protocol.Browser{
+			GrantIssued: func(_ context.Context, _ ax.GrantID, _ ax.Access) {
 				called = true
 				panic("observer exploded")
 			},

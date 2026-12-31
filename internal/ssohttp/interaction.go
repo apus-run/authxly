@@ -15,6 +15,7 @@ import (
 	"github.com/apus-run/authxly/internal/endpoints"
 	"github.com/apus-run/authxly/internal/interaction"
 	"github.com/apus-run/authxly/internal/ledger"
+	"github.com/apus-run/authxly/internal/protocol"
 )
 
 var (
@@ -26,7 +27,7 @@ type Approval = interaction.Approval
 
 // Flow binds HTTP requests to the protocol interaction service.
 type Flow struct {
-	Host      ax.Dependencies
+	Host      protocol.Host
 	Audience  string
 	Issuer    func(context.Context) string
 	IssueCode func(context.Context, Approval) (string, error)
@@ -38,11 +39,7 @@ type Flow struct {
 func (f *Flow) core(ctx context.Context) *interaction.Flow {
 	b := f.Host.Browser
 	return &interaction.Flow{
-		Service: interaction.Service{
-			DB: f.Ledger(ctx), Audience: f.Audience,
-			Policy: b.Policy, Status: b.Status,
-			Remember: b.Consents != nil, Offline: f.Host.Tokens.Refresh != nil,
-		},
+		Service:  interaction.NewService(f.ledger(ctx), f.Audience, b.Policy, b.Status, b.Consents, f.Host.Tokens.Refresh),
 		Action:   action(f.Issuer(ctx), f.path),
 		Consents: b.Consents, ConsentTTL: f.Host.ConsentDuration(),
 		Notify:    f.Host.NotifyGrantIssued,
@@ -74,7 +71,7 @@ func (f *Flow) Mount(mux *endpoints.Router, wrap func(http.Handler) http.Handler
 	return nil
 }
 
-func (f *Flow) Ledger(ctx context.Context) ledger.Ledger {
+func (f *Flow) ledger(ctx context.Context) ledger.Ledger {
 	return ledger.Ledger{Issuer: f.Issuer(ctx), Store: f.Host.Store, Registry: f.Host.Registry()}
 }
 
@@ -89,7 +86,7 @@ type boundRequest struct {
 }
 
 func (f *Flow) bound(b ax.Binding, method string) (boundRequest, error) {
-	r, id, token := browser.Request(b)
+	r, id, token := browser.Request(browser.Binding(b))
 	if r == nil || id == "" || r.Method != method || f.Issuer(r.Context()) == "" {
 		return boundRequest{}, ax.ErrDenied
 	}
@@ -156,7 +153,7 @@ func (f *Flow) submit(b ax.Binding, fn func(*interaction.Flow, context.Context, 
 	if err != nil {
 		return ax.Redirect{}, err
 	}
-	return browser.To(dest), nil
+	return ax.Redirect(browser.To(dest)), nil
 }
 func (f *Flow) Resume(b ax.Binding) (ax.Redirect, error) {
 	return f.submit(b, (*interaction.Flow).Login)
@@ -215,3 +212,5 @@ func (f *Flow) Confirmed(r *http.Request, id string) (Approval, error) {
 	}
 	return f.core(r.Context()).Confirmed(r.Context(), id, q.Get("verifier"), proof, i)
 }
+
+func (f *Flow) Engine(ctx context.Context) protocol.Engine { return f.ledger(ctx) }

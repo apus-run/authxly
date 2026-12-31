@@ -2,7 +2,6 @@ package fosite
 
 import (
 	"context"
-	"crypto/x509"
 	"fmt"
 	"maps"
 	"net/http"
@@ -14,17 +13,17 @@ import (
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/internal/check"
 	"github.com/apus-run/authxly/internal/endpoints"
-	"github.com/apus-run/authxly/internal/ledger"
+	"github.com/apus-run/authxly/internal/protocol"
 	"github.com/apus-run/authxly/internal/ssohttp"
 )
 
-func (c Config) checkBinding(ctx context.Context, db ledger.Ledger, h Dependencies, hash string, userInfo bool) (ledger.AccessToken, error) {
+func (c providerConfig) checkBinding(ctx context.Context, db protocol.Engine, h protocol.Host, hash string, userInfo bool) (protocol.AccessToken, error) {
 	token, err := db.InspectAccessToken(ctx, hash)
 	if err != nil {
-		return ledger.AccessToken{}, err
+		return protocol.AccessToken{}, err
 	}
 	if token.ID == "" || userInfo && (!slices.Contains(token.Scopes, "openid") || token.Audience != c.Audience) {
-		return ledger.AccessToken{}, ax.ErrDenied
+		return protocol.AccessToken{}, ax.ErrDenied
 	}
 	a := token.Access()
 	ref := string(token.SessionRef)
@@ -32,7 +31,6 @@ func (c Config) checkBinding(ctx context.Context, db ledger.Ledger, h Dependenci
 }
 
 // One local issuer. The host supplies login and policy, never protocol routes.
-type Dependencies = ax.Dependencies
 
 const (
 	authorizePath = "/authorize"
@@ -55,43 +53,46 @@ func jwksFromPublicKeys(pubs []ax.PublicKey) jose.JSONWebKeySet {
 
 // New builds a single-issuer OAuth2 and OpenID Connect provider.
 // Use NewService for machine-to-machine access without browser endpoints.
-func New(c Config, h Dependencies, layers ...ax.EndpointMiddleware) (http.Handler, error) {
+func New(a *ax.Authority, cfg Config, layers ...ax.EndpointMiddleware) (http.Handler, error) {
+	c, h, err := bind(a, cfg)
+	if err != nil {
+		return nil, err
+	}
+	return handler(c, h, layers...)
+}
+
+func handler(c providerConfig, h protocol.Host, layers ...ax.EndpointMiddleware) (http.Handler, error) {
 	switch {
 	case len(c.Secret) < 32:
-		return nil, fmt.Errorf("fosite: secret must contain at least 32 bytes")
+		return nil, fmt.Errorf("fosite: secret must contain at least 32 bytes: %w", ax.ErrInvalid)
 	case h.Extensions.Device != nil && !ax.ValidRedirectURI(h.Extensions.Device.VerificationURI, false):
-		return nil, fmt.Errorf("fosite: invalid Device VerificationURI")
+		return nil, fmt.Errorf("fosite: invalid Device VerificationURI: %w", ax.ErrInvalid)
 	case h.Extensions.Exchange != nil && h.Extensions.Exchange.Allow == nil:
-		return nil, fmt.Errorf("fosite: missing Exchange.Allow")
+		return nil, fmt.Errorf("fosite: missing Exchange.Allow: %w", ax.ErrInvalid)
 	case h.Extensions.Exchange != nil && !h.Extensions.Exchange.AllowsDepth(1):
-		return nil, fmt.Errorf("fosite: invalid Exchange.MaxChainDepth")
+		return nil, fmt.Errorf("fosite: invalid Exchange.MaxChainDepth: %w", ax.ErrInvalid)
 	case h.Extensions.JAR != nil && h.Extensions.JAR.ClientKeys == nil:
-		return nil, fmt.Errorf("fosite: missing JAR.ClientKeys")
+		return nil, fmt.Errorf("fosite: missing JAR.ClientKeys: %w", ax.ErrInvalid)
 	}
 	if err := ssohttp.Validate(h); err != nil {
 		return nil, err
 	}
-	if err := c.prepareClients(&h); err != nil {
-		return nil, err
-	}
-	db := ledger.Ledger{Store: h.Store, Issuer: c.Issuer, Registry: h.ClientRegistry}
-	keys, err := c.signingKeys(h.KeySet)
-	if err != nil {
+
+	db := h.Engine()
+	if err := checkKeys(h.KeySet); err != nil {
 		return nil, err
 	}
 	mux := new(endpoints.Router)
 	metadata := c.mountOAuth(mux, db, h)
 	mux.HandleFunc(ax.EndpointDiscovery, "GET "+endpoints.OIDCMetadata, func(w http.ResponseWriter, r *http.Request) {
-		signingAlgs := []string{"RS256"}
-		if h.KeySet != nil {
-			pubs, err := ax.ResolvePublicKeys(r.Context(), h.KeySet)
-			if err != nil {
-				w.Header().Set("Cache-Control", "no-store")
-				w.WriteHeader(503)
-				return
-			}
-			signingAlgs = ax.SupportedAlgorithms(pubs)
+
+		pubs, err := ax.ResolvePublicKeys(r.Context(), h.KeySet)
+		if err != nil {
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(503)
+			return
 		}
+		signingAlgs := ax.SupportedAlgorithms(pubs)
 		w.Header().Set("Cache-Control", "public, max-age=300")
 		m := maps.Clone(metadata)
 		m["authorization_endpoint"] = c.Issuer + authorizePath
@@ -128,33 +129,27 @@ func New(c Config, h Dependencies, layers ...ax.EndpointMiddleware) (http.Handle
 		jsonout(w, m)
 	})
 	mux.HandleFunc(ax.EndpointJWKS, "GET /jwks", func(w http.ResponseWriter, r *http.Request) {
-		if h.KeySet != nil {
-			pubs, err := ax.ResolvePublicKeys(r.Context(), h.KeySet)
-			if err != nil {
-				w.Header().Set("Cache-Control", "no-store")
-				w.WriteHeader(503)
-				return
-			}
-			w.Header().Set("Cache-Control", "public, max-age=300")
-			jsonout(w, jwksFromPublicKeys(pubs))
+
+		pubs, err := ax.ResolvePublicKeys(r.Context(), h.KeySet)
+		if err != nil {
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(503)
 			return
 		}
 		w.Header().Set("Cache-Control", "public, max-age=300")
-		jsonout(w, keys)
+		jsonout(w, jwksFromPublicKeys(pubs))
 	})
 	if h.Browser.EndSession != nil {
 		logoutSvc := ssohttp.LogoutService{
 			Host:   h,
 			Issuer: func(*http.Request) string { return c.Issuer },
 			VerifyHint: func(ctx context.Context, raw string) (string, string, bool) {
-				if h.KeySet != nil {
-					pubs, err := ax.ResolvePublicKeys(ctx, h.KeySet)
-					if err != nil {
-						return "", "", false
-					}
-					return verifyIDTokenHint(raw, c.Issuer, jwksFromPublicKeys(pubs))
+
+				pubs, err := ax.ResolvePublicKeys(ctx, h.KeySet)
+				if err != nil {
+					return "", "", false
 				}
-				return verifyIDTokenHint(raw, c.Issuer, keys)
+				return verifyIDTokenHint(raw, c.Issuer, jwksFromPublicKeys(pubs))
 			},
 		}
 		mux.Handle(ax.EndpointLogout, "/logout", logoutSvc.Handler())
@@ -215,38 +210,15 @@ func New(c Config, h Dependencies, layers ...ax.EndpointMiddleware) (http.Handle
 func digest(s string) string { return ssohttp.Digest(s) }
 func random() string         { return ssohttp.RandomToken() }
 
-func (c *Config) signingKeys(keySet ax.KeySet) (jose.JSONWebKeySet, error) {
-	c.Key = slices.Clone(c.Key)
-	keys := jose.JSONWebKeySet{}
-	if keySet != nil {
-		if check.Nil(keySet) || len(c.Key) != 0 || len(c.VerificationKeys) != 0 {
-			return jose.JSONWebKeySet{}, fmt.Errorf("fosite: choose KeySet or static signing keys")
-		}
-		_, err := ax.ResolveSigningKey(context.Background(), keySet)
-		if err != nil {
-			return jose.JSONWebKeySet{}, fmt.Errorf("fosite: invalid KeySet: %w", err)
-		}
-	} else {
-		key, err := x509.ParsePKCS1PrivateKey(c.Key)
-		if err != nil {
-			return jose.JSONWebKeySet{}, err
-		}
-		if key.N.BitLen() < 2048 {
-			return jose.JSONWebKeySet{}, fmt.Errorf("RSA key too short")
-		}
-		c.priv = key
-		active := x509.MarshalPKCS1PublicKey(&key.PublicKey)
-		c.kid = digest(string(active))
-		ids := map[string]bool{}
-		for _, der := range append([][]byte{active}, c.VerificationKeys...) {
-			pub, err := x509.ParsePKCS1PublicKey(der)
-			kid := digest(string(der))
-			if err != nil || pub.N.BitLen() < 2048 || ids[kid] {
-				return jose.JSONWebKeySet{}, fmt.Errorf("invalid or duplicate verification key")
-			}
-			ids[kid] = true
-			keys.Keys = append(keys.Keys, jose.JSONWebKey{Key: pub, KeyID: kid, Use: "sig", Algorithm: "RS256"})
-		}
+func checkKeys(keys ax.KeySet) error {
+	if check.Nil(keys) {
+		return fmt.Errorf("fosite: signing keys required: %w", ax.ErrInvalid)
 	}
-	return keys, nil
+	if _, err := ax.ResolveSigningKey(context.Background(), keys); err != nil {
+		if ax.IsDenied(err) {
+			return fmt.Errorf("fosite: invalid signing key: %w", ax.ErrInvalid)
+		}
+		return fmt.Errorf("fosite: signing keys: %w", err)
+	}
+	return nil
 }

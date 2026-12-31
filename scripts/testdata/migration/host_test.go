@@ -60,7 +60,8 @@ func TestCutover(t *testing.T) {
 	p, err := galadb.NewDB(sqlite.Open(part+".db"), &gorm.Config{Logger: logger.Discard})
 	check(t, err)
 	t.Cleanup(func() { _ = p.Close() })
-	s := db.New(p)
+	s, err := db.New(p)
+	check(t, err)
 	if phase == "init" {
 		check(t, s.Migrate(ctx))
 		return
@@ -90,25 +91,31 @@ func TestCutover(t *testing.T) {
 	state, user := loadState(t, l, phase)
 	h := newHost(t, l, state, user)
 	switch phase {
-	case "trial08":
+	case "trial08", "trial09":
 		check(t, ax.Ready(ctx, s, "frozen"))
 		h.active(t, state.Old, true)
+		if phase == "trial09" {
+			return
+		}
 		verifySessions(t, l, state)
 		return
 	case "trial":
 		h.rejectOld(t, state.Old)
 		verifySessions(t, l, state)
 		return
-	case "live", "live08":
-		if phase == "live08" {
+	case "live", "live08", "live09":
+		if phase == "live08" || phase == "live09" {
 			check(t, ax.Checkpoint(ctx, s, "retired", "live"))
 			h.active(t, state.Old, true)
 		} else {
 			check(t, ax.Checkpoint(ctx, s, "", "live"))
 			h.rejectOld(t, state.Old)
 		}
-		verifySessions(t, l, state)
-		resumeWork(t, l, state)
+		if phase != "live09" {
+			verifySessions(t, l, state)
+			resumeLogout(t, l, "pending", state.JobID)
+		}
+		resumeEvent(t, l, state)
 		state.New = h.issue(t)
 		h.active(t, state.New, true)
 		check(t, l.RevokeSession(ctx, ax.SessionRef(h.session)))
@@ -119,7 +126,7 @@ func TestCutover(t *testing.T) {
 		}
 		check(t, update(ctx, s, func(tx ax.Tx) error { return tx.StateTx().Set(ctx, "effect/cutover", []byte("accepted")) }))
 		check(t, ax.Checkpoint(ctx, s, "live", "new-frozen"))
-		if phase == "live08" {
+		if phase == "live08" || phase == "live09" {
 			check(t, l.RevokeClientGrants(ctx, "web"))
 			h.active(t, state.Old, false)
 			h.active(t, state.New, false)
@@ -163,10 +170,10 @@ func loadState(t *testing.T, l localState, phase string) (handoff, string) {
 		t.Fatal("upstream binding lost")
 	}
 
-	key := ax.ConsentKey{Subject: user, ClientID: "web", Audience: "api", ClientRevision: client.Revision}
+	key := ax.ConsentKey{Subject: ax.SubjectID(user), ClientID: "web", Audience: "api", ClientRevision: client.Revision}
 	_, remembered, err := l.Consents().Find(ctx, key)
 	check(t, err)
-	if remembered != (phase == "trial08" || phase == "live08") {
+	if remembered != (phase == "trial08" || phase == "live08" || phase == "trial09" || phase == "live09") {
 		t.Fatal("wrong consent partition")
 	}
 
@@ -180,15 +187,12 @@ type host struct {
 
 func newHost(t *testing.T, l localState, state handoff, user string) *host {
 	host := &host{secret: state.Secret, session: "active"}
-	h := ax.Dependencies{
-		Store: l.Store,
-		Browser: ax.Browser{
-			Login: ax.CurrentFunc(func(*http.Request) (ax.Identity, error) {
-				return ax.Identity{Subject: user, SessionRef: host.session, AuthTime: time.Now()}, nil
-			}),
-			Status: ax.StatusFunc(func(context.Context, string, string) (bool, error) { return true, nil }),
-			Policy: ax.PolicyFunc(func(context.Context, ax.Access) (bool, error) { return true, nil }),
-		},
+	keys, err := ax.NewRSAKeySet(state.SigningKey)
+	check(t, err)
+	a, err := ax.New(ax.Config{
+		Issuer: issuer, Audience: "api", Store: l.Store, Keys: keys,
+		Status: ax.StatusFunc(func(context.Context, ax.SessionRef, ax.SubjectID) (bool, error) { return true, nil }),
+		Policy: ax.PolicyFunc(func(context.Context, ax.Access) (bool, error) { return true, nil }),
 		Tokens: ax.Tokens{
 			Refresh:      &ax.RefreshConfig{},
 			AllowService: func(context.Context, ax.ServiceIdentity) (bool, error) { return true, nil },
@@ -199,13 +203,13 @@ func newHost(t *testing.T, l localState, state handoff, user string) *host {
 				return "", ax.ErrDenied
 			},
 		},
-		Extensions: ax.Extensions{
-			Device: &ax.DeviceConfig{VerificationURI: issuer + "/verify"},
-			PAR:    &ax.PARConfig{},
-		},
-	}
-	configure(&h)
-	op, err := fosite.New(fosite.Config{Issuer: issuer, Audience: "api", Key: state.SigningKey, Secret: state.Protocol}, h)
+	})
+	check(t, err)
+	b := ax.Browser{Login: ax.CurrentFunc(func(*http.Request) (ax.Identity, error) {
+		return ax.Identity{Subject: ax.SubjectID(user), SessionRef: ax.SessionRef(host.session), AuthTime: time.Now()}, nil
+	})}
+	configure(&b)
+	op, err := fosite.New(a, fosite.Config{Browser: b, Secret: state.Protocol, Device: &ax.DeviceConfig{VerificationURI: issuer + "/verify"}, PAR: &ax.PARConfig{}})
 	check(t, err)
 	host.Handler = op
 	return host
@@ -368,8 +372,8 @@ func resumeLogout(t *testing.T, l localState, session, jobID string) {
 	ctx := t.Context()
 	calls := 0
 	for range 2 {
-		err := l.RetryLogout(ctx, ax.SessionRef(session), func(_ context.Context, ref string) error {
-			if ref != session {
+		err := l.RetryLogout(ctx, ax.SessionRef(session), func(_ context.Context, ref ax.SessionRef) error {
+			if string(ref) != session {
 				return errors.New("wrong host session")
 			}
 			calls++
@@ -381,7 +385,7 @@ func resumeLogout(t *testing.T, l localState, session, jobID string) {
 		t.Fatal("wrong number of session terminations", calls)
 	}
 	rep, err := l.DeliverLogoutJobs(ctx, 10, func(_ context.Context, j ax.LogoutJob) error {
-		if j.EventID == "" || (jobID != "" && j.EventID != jobID) || j.SessionRef != session || j.Subject != "alice" || j.ClientID != "web" {
+		if j.EventID == "" || (jobID != "" && j.EventID != jobID) || string(j.SessionRef) != session || j.Subject != "alice" || j.ClientID != "web" {
 			return errors.New("job identity changed")
 		}
 		return nil
@@ -392,10 +396,9 @@ func resumeLogout(t *testing.T, l localState, session, jobID string) {
 	}
 }
 
-func resumeWork(t *testing.T, l localState, state handoff) {
+func resumeEvent(t *testing.T, l localState, state handoff) {
 	ctx := t.Context()
-	resumeLogout(t, l, "pending", state.JobID)
-	n, err := l.DeliverOrdered(ctx, 1, func(ctx context.Context, e ax.Event) error {
+	n, err := l.Outbox().DeliverOrdered(ctx, 1, func(ctx context.Context, e ax.Event) error {
 		if e.ID != state.EventID || e.Issuer != issuer {
 			return errors.New("event identity changed")
 		}

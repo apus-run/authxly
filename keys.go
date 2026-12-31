@@ -8,20 +8,24 @@ import (
 	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/hex"
+	"fmt"
 	"slices"
 	"sync"
 	"unicode"
 
 	"github.com/apus-run/authxly/internal/check"
-	"github.com/apus-run/authxly/internal/ledger"
+	"github.com/apus-run/authxly/model"
 )
 
 // Supported asymmetric JWS signing algorithms for dynamic KeySet.
 // Symmetric algorithms (HS*) and "none" are intentionally unsupported.
 const (
-	AlgRS256 = ledger.AlgRS256
-	AlgES256 = ledger.AlgES256
-	AlgEdDSA = ledger.AlgEdDSA
+	AlgRS256 = model.AlgRS256
+	AlgES256 = model.AlgES256
+	AlgEdDSA = model.AlgEdDSA
 )
 
 // SigningKey pairs a key identifier and JWS algorithm with a standard crypto.Signer
@@ -242,13 +246,13 @@ var _ KeySet = (*RotatingKeySet)(nil)
 // rejects duplicate key IDs.
 func NewRotatingKeySet(active SigningKey, extra ...PublicKey) (*RotatingKeySet, error) {
 	if err := active.Validate(); err != nil {
-		return nil, err
+		return nil, ErrInvalid
 	}
 	seen := map[string]struct{}{active.ID: {}}
 	cloned := make([]PublicKey, 0, len(extra))
 	for _, k := range extra {
 		if err := k.Validate(); err != nil {
-			return nil, err
+			return nil, ErrInvalid
 		}
 		if _, dup := seen[k.ID]; dup {
 			return nil, ErrDuplicate
@@ -402,4 +406,26 @@ func SupportedAlgorithms(keys []PublicKey) []string {
 		algs = append(algs, k.Algorithm)
 	}
 	return algs
+}
+
+// NewRSAKeySet loads a PKCS#1 private key and optional verification-only public
+// keys. It preserves the key identifiers used by earlier Fosite configurations.
+func NewRSAKeySet(privateDER []byte, previousDER ...[]byte) (*RotatingKeySet, error) {
+	key, err := x509.ParsePKCS1PrivateKey(privateDER)
+	if err != nil {
+		return nil, fmt.Errorf("authxly: invalid PKCS#1 signing key: %w", ErrInvalid)
+	}
+	id := func(public *rsa.PublicKey) string {
+		sum := sha256.Sum256(x509.MarshalPKCS1PublicKey(public))
+		return hex.EncodeToString(sum[:])
+	}
+	extra := make([]PublicKey, 0, len(previousDER))
+	for _, raw := range previousDER {
+		k, err := x509.ParsePKCS1PublicKey(raw)
+		if err != nil {
+			return nil, fmt.Errorf("authxly: invalid PKCS#1 verification key: %w", ErrInvalid)
+		}
+		extra = append(extra, PublicKey{ID: id(k), Algorithm: AlgRS256, Public: k})
+	}
+	return NewRotatingKeySet(SigningKey{ID: id(&key.PublicKey), Algorithm: AlgRS256, Signer: key}, extra...)
 }

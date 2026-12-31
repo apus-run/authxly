@@ -58,7 +58,11 @@ func backend(b *testing.B, name string) ax.Store {
 			b.Fatal(err)
 		}
 		b.Cleanup(func() { _ = p.Close() })
-		return redisstore.New(p, redisstore.WithPrefix(id))
+		s, err := redisstore.New(p, redisstore.WithPrefix(id))
+		if err != nil {
+			b.Fatal(err)
+		}
+		return s
 	default:
 		b.Fatal(name)
 	}
@@ -67,7 +71,10 @@ func backend(b *testing.B, name string) ax.Store {
 		b.Fatal(err)
 	}
 	b.Cleanup(func() { _ = p.Close() })
-	s := dbstore.New(p, dbstore.WithTable(id))
+	s, err := dbstore.New(p, dbstore.WithTable(id))
+	if err != nil {
+		b.Fatal(err)
+	}
 	if err := s.Migrate(b.Context()); err != nil {
 		b.Fatal(err)
 	}
@@ -93,7 +100,7 @@ func flow(b *testing.B, name string) {
 	l := ledger.Ledger{Store: s, Issuer: "https://op.example"}
 	const callback = "https://app.example/cb"
 	for i := 0; i < b.N; i++ {
-		_, err := l.SaveClient(c, ax.Client{ID: strconv.Itoa(i), Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode, ax.GrantTypeRefreshToken}, RedirectURIs: []string{callback}, Scopes: []string{"read"}, Audiences: []string{"api"}})
+		_, err := l.SaveClient(c, ax.Client{ID: ax.ClientID(strconv.Itoa(i)), Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode, ax.GrantTypeRefreshToken}, RedirectURIs: []string{callback}, Scopes: []string{"read"}, Audiences: []string{"api"}})
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -108,7 +115,7 @@ func flow(b *testing.B, name string) {
 		for pb.Next() {
 			i := next.Add(1) - 1
 			id := strconv.FormatInt(i, 10)
-			a := ax.Access{Subject: id, ClientID: id, Audience: "api", Scopes: []string{"read"}}
+			a := ax.Access{Subject: ax.SubjectID(id), ClientID: ax.ClientID(id), Audience: "api", Scopes: []string{"read"}}
 			start := time.Now()
 			ok, err := l.ApproveSilent(c, "code"+id, id, nil, a, callback)
 			if err != nil || !ok {
@@ -144,7 +151,7 @@ func flow(b *testing.B, name string) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	q, err := admin.Outbox(c)
+	q, err := admin.Outbox().Status(c)
 	if err != nil || q.Pending != uint64(4*b.N) {
 		b.Fatalf("outbox %+v: %v, want %d", q, err, 4*b.N)
 	}

@@ -3,20 +3,21 @@
 package fosite
 
 import (
-	ax "github.com/apus-run/authxly"
-
 	"context"
 	"encoding/json"
 	"errors"
-	n "github.com/apus-run/authnly/core"
-	"github.com/apus-run/authnly/storage/memory"
-
-	z "github.com/apus-run/authzly/core"
-	"github.com/apus-run/authzly/core/policy"
 	"net/http"
 	"sync"
 	"testing"
 	"time"
+
+	n "github.com/apus-run/authnly/core"
+	"github.com/apus-run/authnly/storage/memory"
+	z "github.com/apus-run/authzly/core"
+	"github.com/apus-run/authzly/core/policy"
+
+	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/protocol"
 )
 
 type host struct {
@@ -58,7 +59,7 @@ func makeHost() *host {
 		if json.Unmarshal(id.Metadata, &meta) != nil || meta.Ref == "" || meta.At.IsZero() {
 			return ax.Identity{}, ax.ErrDenied
 		}
-		return ax.Identity{Subject: id.LoginID, SessionRef: meta.Ref, AuthTime: meta.At}, nil
+		return ax.Identity{Subject: ax.SubjectID(id.LoginID), SessionRef: ax.SessionRef(meta.Ref), AuthTime: meta.At}, nil
 	})
 	h.policy = ax.PolicyFunc(func(ctx context.Context, a ax.Access) (bool, error) {
 		if (a.ClientID != "web" && a.ClientID != "sign") || a.Audience != "api" {
@@ -69,7 +70,7 @@ func makeHost() *host {
 			if s == "" {
 				return false, nil
 			}
-			req = append(req, z.NewRequest("tenant", z.Subject{Kind: "user", ID: a.Subject}, z.Resource{Kind: "scope", ID: a.ClientID + "-" + s}, "delegate"))
+			req = append(req, z.NewRequest("tenant", z.Subject{Kind: "user", ID: string(a.Subject)}, z.Resource{Kind: "scope", ID: string(a.ClientID) + "-" + s}, "delegate"))
 		}
 		ds, err := e.BatchCheck(ctx, req)
 		if err != nil {
@@ -120,8 +121,8 @@ func TestHost(t *testing.T) {
 	_, err := h.manager.GetTokenState(ctx, y)
 	must(err)
 }
-func (h *host) Active(ctx context.Context, ref, sub string) (bool, error) {
-	raw, ok := h.tokens.Load(ref)
+func (h *host) Active(ctx context.Context, ref ax.SessionRef, sub ax.SubjectID) (bool, error) {
+	raw, ok := h.tokens.Load(string(ref))
 	if !ok {
 		return false, nil
 	}
@@ -133,7 +134,7 @@ func (h *host) Active(ctx context.Context, ref, sub string) (bool, error) {
 	if e = json.Unmarshal(s.Metadata, &md); e != nil {
 		return false, e
 	}
-	return md.Ref == ref && s.Kind == n.TokenKindAccess && s.LoginID == sub, nil
+	return md.Ref == string(ref) && s.Kind == n.TokenKindAccess && s.LoginID == string(sub), nil
 }
 func TestPolicyChange(t *testing.T) {
 	h := makeHost()
@@ -144,19 +145,19 @@ func TestPolicyChange(t *testing.T) {
 	must(e)
 	a := ax.Access{Subject: id.Subject, ClientID: "web", Audience: "api", Scopes: []string{"openid"}}
 	h.issue()
-	d := Dependencies{
-		Browser: ax.Browser{
+	d := protocol.Host{
+		Browser: protocol.Browser{
 			Login:  h.login,
 			Status: h,
 			Policy: h.policy,
 		},
 	}
-	must(d.Bound(r.Context(), id.SessionRef, a))
+	must(d.Bound(r.Context(), string(id.SessionRef), a))
 	if d.Bound(r.Context(), "different", a) == nil {
 		t.Fatal("session binding lost")
 	}
 	must(h.engine.ReplacePolicySet("tenant", policy.Set{}))
-	if d.Bound(r.Context(), id.SessionRef, a) == nil {
+	if d.Bound(r.Context(), string(id.SessionRef), a) == nil {
 		t.Fatal("stale permission")
 	}
 }
@@ -164,7 +165,7 @@ func TestPolicyChange(t *testing.T) {
 const mode = "Authnly + Authzly"
 
 func (h *host) logout(ctx context.Context, ref string) error {
-	v, ok := h.tokens.Load(ref)
+	v, ok := h.tokens.Load(string(ref))
 	if !ok {
 		return ax.ErrDenied
 	}

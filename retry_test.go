@@ -8,6 +8,7 @@ import (
 
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/internal/ledger"
+	"github.com/apus-run/authxly/model"
 	"github.com/apus-run/authxly/storage/memory"
 	"github.com/apus-run/authxly/storetest"
 )
@@ -84,7 +85,7 @@ func TestUnknownLogoutResult(t *testing.T) {
 	}
 	l.Store = &commitFailStore{Store: l.Store, commitErr: ax.ErrDenied, commitOK: true}
 	got, err := l.ConfirmLogout(ctx, "confirm", "sid", "browser", "proof", time.Now())
-	if !errors.Is(err, ax.ErrCommitUnknown) || got != (ax.LogoutState{}) {
+	if !errors.Is(err, ax.ErrCommitUnknown) || got != (model.LogoutState{}) {
 		t.Fatal("ambiguous logout exposed confirmation", err)
 	}
 	if pending, err := l.LogoutPending(ctx, "sid"); err != nil || !pending {

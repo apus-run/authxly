@@ -13,6 +13,7 @@ import (
 	"golang.org/x/oauth2"
 
 	ax "github.com/apus-run/authxly"
+	f "github.com/apus-run/authxly/contrib/fosite"
 	"github.com/apus-run/authxly/storage/memory"
 )
 
@@ -25,7 +26,15 @@ func TestRegistryLogoutRecheck(t *testing.T) {
 				// The protocol store still has a matching address. It must never be
 				// consulted as a backup for the selected directory.
 				store := memory.New()
-				client := ax.Client{ID: "web", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode}, Audiences: []string{"api"}, Scopes: []string{"openid"}, RedirectURIs: []string{callback}, LogoutRedirectURIs: []string{target}}
+				client := ax.Client{
+					ID:                 "web",
+					Enabled:            true,
+					GrantTypes:         []ax.GrantType{ax.GrantTypeAuthorizationCode},
+					Audiences:          []string{"api"},
+					Scopes:             []string{"openid"},
+					RedirectURIs:       []string{callback},
+					LogoutRedirectURIs: []string{target},
+				}
 				_, err := (newAdmin(t, store)).SaveClient(t.Context(), client)
 				check(t, err)
 				directory := newAdmin(t, memory.New())
@@ -39,19 +48,21 @@ func TestRegistryLogoutRecheck(t *testing.T) {
 				}
 				var confirm ax.LogoutConfirmation
 				ended := 0
-				deps := ax.Dependencies{
-					Store:          store,
-					ClientRegistry: reg,
-					Browser: ax.Browser{
+				deps := setup{
+					Config: ax.Config{
+						Store:   store,
+						Clients: reg,
+						Status:  ax.StatusFunc(func(context.Context, ax.SessionRef, ax.SubjectID) (bool, error) { return true, nil }),
+						Policy:  ax.PolicyFunc(func(context.Context, ax.Access) (bool, error) { return true, nil }),
+					},
+					HTTP: f.Config{Browser: ax.Browser{
 						Login: ax.CurrentFunc(func(*http.Request) (ax.Identity, error) {
 							return ax.Identity{Subject: "alice", SessionRef: "s", AuthTime: time.Now()}, nil
 						}),
-						Status:     ax.StatusFunc(func(context.Context, string, string) (bool, error) { return true, nil }),
-						Policy:     ax.PolicyFunc(func(context.Context, ax.Access) (bool, error) { return true, nil }),
 						UI:         testUI(func(http.ResponseWriter, *http.Request, ax.FormPrompt) { t.Fatal("unexpected consent") }),
-						EndSession: func(context.Context, string) error { ended++; return nil },
+						EndSession: func(context.Context, ax.SessionRef) error { ended++; return nil },
 						Logout:     func(_ http.ResponseWriter, _ *http.Request, v ax.LogoutConfirmation) { confirm = v },
-					},
+					}},
 				}
 				h := build(t, engine, issuer, secret, deps)
 				w := httptest.NewRecorder()

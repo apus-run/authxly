@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
@@ -17,7 +18,7 @@ import (
 
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/internal/check"
-	"github.com/apus-run/authxly/internal/ledger"
+	"github.com/apus-run/authxly/internal/protocol"
 	"github.com/apus-run/authxly/internal/ssohttp"
 )
 
@@ -26,37 +27,36 @@ import (
 // Use a separate namespace per engine and issuer.
 type Storage struct {
 	op.Storage
-	deps     ax.Dependencies
-	db       ledger.Ledger
+	deps     protocol.Host
+	db       protocol.Engine
 	audience string
 }
 
 var _ op.Storage = (*Storage)(nil)
 
-func NewStorage(base op.Storage, h ax.Dependencies, audience string) (*Storage, error) {
+func NewStorage(base op.Storage, a *ax.Authority, browser ax.Browser) (*Storage, error) {
+	h, err := protocol.Bind(a, browser)
+	if err != nil {
+		return nil, err
+	}
+	audience := h.Audience
 	if check.Nil(base) || audience == "" {
-		return nil, ax.ErrDenied
+		return nil, ax.ErrInvalid
 	}
 	if err := ssohttp.Validate(h); err != nil {
 		return nil, err
 	}
-	if h.Tokens.AllowService != nil || h.Tokens.Refresh != nil || h.Extensions != (ax.Extensions{}) {
-		return nil, errors.New("zitadel: ledger storage supports code flow only")
+	if h.Tokens.AllowService != nil || h.Tokens.Refresh != nil {
+		return nil, fmt.Errorf("zitadel: ledger storage supports code flow only: %w", ax.ErrInvalid)
 	}
 	h.ClientRegistry = h.Registry()
 	if check.Nil(h.ClientRegistry) {
-		return nil, errors.New("zitadel: missing ClientRegistry")
+		return nil, fmt.Errorf("zitadel: missing ClientRegistry: %w", ax.ErrInvalid)
 	}
 	if static, ok := h.ClientRegistry.(*ax.StaticClients); ok && static.HasPublicClients() {
-		return nil, errors.New("zitadel: only confidential clients are supported")
+		return nil, fmt.Errorf("zitadel: only confidential clients are supported: %w", ax.ErrInvalid)
 	}
-	return &Storage{base, h, ledger.Ledger{Store: h.Store, Registry: h.ClientRegistry}, audience}, nil
-}
-
-func (s *Storage) ledger(c context.Context) ledger.Ledger {
-	l := s.db
-	l.Issuer = op.IssuerFromContext(c)
-	return l
+	return &Storage{base, h, h.Engine(), audience}, nil
 }
 
 type browserKey struct{}
@@ -84,7 +84,7 @@ type request struct {
 }
 
 func (r *request) GetID() string          { return r.ID }
-func (r *request) GetSubject() string     { return r.Identity.Subject }
+func (r *request) GetSubject() string     { return string(r.Identity.Subject) }
 func (r *request) GetClientID() string    { return r.ClientID }
 func (r *request) GetScopes() []string    { return slices.Clone(r.Scopes) }
 func (r *request) GetAudience() []string  { return []string{r.ClientID} }
@@ -97,7 +97,7 @@ func (r *request) GetCodeChallenge() *oidc.CodeChallenge {
 }
 func hash(v string) string { return ssohttp.Digest(v) }
 func (s *Storage) check(c context.Context, r *request) error {
-	return s.deps.Bound(c, r.Identity.SessionRef, ax.Access{Subject: r.GetSubject(), ClientID: r.ClientID, Audience: s.audience, Scopes: r.GetScopes()})
+	return s.deps.Bound(c, string(r.Identity.SessionRef), ax.Access{Subject: ax.SubjectID(r.GetSubject()), ClientID: ax.ClientID(r.ClientID), Audience: s.audience, Scopes: r.GetScopes()})
 }
 func (s *Storage) CreateAuthRequest(c context.Context, q *oidc.AuthRequest, hint string) (op.AuthRequest, error) {
 	if q == nil || q.ResponseType != "code" || q.CodeChallengeMethod != "S256" || q.CodeChallenge == "" || q.Nonce == "" || !slices.Contains(q.Scopes, "openid") || slices.Contains(q.Scopes, "offline_access") || len(q.ACRValues) > 0 || q.IDTokenHint != "" || q.RequestParam != "" || q.LoginHint != "" {
@@ -152,7 +152,7 @@ func (s *Storage) AuthRequestByID(c context.Context, id string) (op.AuthRequest,
 	}
 	q := a.Query
 	return &request{ID: id, Identity: a.Identity, approved: true, AuthRequest: oidc.AuthRequest{
-		ClientID: a.Client.ID, RedirectURI: q.Get("redirect_uri"), State: q.Get("state"),
+		ClientID: string(a.Client.ID), RedirectURI: q.Get("redirect_uri"), State: q.Get("state"),
 		Nonce: q.Get("nonce"), ResponseType: oidc.ResponseTypeCode, ResponseMode: oidc.ResponseMode(q.Get("response_mode")),
 		Scopes: a.Access.Scopes, CodeChallenge: q.Get("code_challenge"), CodeChallengeMethod: "S256",
 	}}, nil
@@ -180,7 +180,7 @@ func (s *Storage) SaveAuthCode(c context.Context, id, code string) error {
 	if e != nil {
 		return e
 	}
-	ok, e := s.ledger(c).ApproveScopes(c, hash(code), a.Identity.SessionRef, b, hash(id), a.Access.Scopes)
+	ok, e := s.db.ApproveScopes(c, hash(code), string(a.Identity.SessionRef), b, hash(id), a.Access.Scopes)
 	if e != nil {
 		return dependencyError(c, e)
 	}
@@ -192,7 +192,7 @@ func (s *Storage) SaveAuthCode(c context.Context, id, code string) error {
 }
 func (s *Storage) DeleteAuthRequest(c context.Context, id string) error {
 	// The OP calls this after Publish. A failed cleanup cannot undo issuance.
-	if err := s.db.Store.Update(c, func(t ax.Tx) error { return t.DeleteInteraction(c, ax.InteractionID(hash(id))) }); err != nil {
+	if err := s.deps.Store.Update(c, func(t ax.Tx) error { return t.DeleteInteraction(c, ax.InteractionID(hash(id))) }); err != nil {
 		if errors.Is(err, ax.ErrCommitUnknown) {
 			return dependencyError(c, err)
 		}
@@ -201,7 +201,7 @@ func (s *Storage) DeleteAuthRequest(c context.Context, id string) error {
 	return nil
 }
 func (s *Storage) AuthRequestByCode(c context.Context, code string) (op.AuthRequest, error) {
-	g, b, err := s.ledger(c).CodeGrant(c, hash(code))
+	g, b, err := s.db.CodeGrant(c, hash(code))
 	if err != nil {
 		return nil, dependencyError(c, err)
 	}
@@ -218,8 +218,8 @@ func (s *Storage) AuthRequestByCode(c context.Context, code string) (op.AuthRequ
 	r.Identity.AuthTime = data.AuthTime
 	r.Identity.ACR, r.Identity.AMR = data.ACR, data.AMR
 	r.ClientID = string(g.ClientID)
-	r.Identity.Subject = string(g.Subject)
-	r.Identity.SessionRef = string(g.SessionRef)
+	r.Identity.Subject = g.Subject
+	r.Identity.SessionRef = g.SessionRef
 	r.Scopes = g.Scopes
 	r.RedirectURI = g.RedirectURI
 	r.approved = true
@@ -248,7 +248,7 @@ func (s *Storage) CreateAccessToken(c context.Context, q op.TokenRequest) (strin
 	}
 	id := rand.Text()
 	exp := time.Now().Add(599 * time.Second)
-	ok, e := s.ledger(c).Publish(c, r.codeHash, r.Identity.SessionRef, hash(id))
+	ok, e := s.db.Publish(c, r.codeHash, string(r.Identity.SessionRef), hash(id))
 	if e != nil {
 		return "", time.Time{}, dependencyError(c, e)
 	}
@@ -258,7 +258,7 @@ func (s *Storage) CreateAccessToken(c context.Context, q op.TokenRequest) (strin
 	return id, exp, nil
 }
 func (s *Storage) SetUserinfoFromToken(c context.Context, u *oidc.UserInfo, id, sub, origin string) error {
-	token, err := s.ledger(c).InspectAccessToken(c, hash(id))
+	token, err := s.db.InspectAccessToken(c, hash(id))
 	if err != nil {
 		return dependencyError(c, err)
 	}
@@ -273,8 +273,8 @@ func (s *Storage) SetUserinfoFromToken(c context.Context, u *oidc.UserInfo, id, 
 func (s *Storage) SetUserinfoFromScopes(c context.Context, u *oidc.UserInfo, sub, client string, scopes []string) error {
 	u.Subject = sub
 	custom, err := s.deps.ResolveClaims(c, ax.ClaimsRequest{
-		Subject:       sub,
-		ClientID:      client,
+		Subject:       ax.SubjectID(sub),
+		ClientID:      ax.ClientID(client),
 		Audience:      s.audience,
 		GrantedScopes: scopes,
 		Target:        ax.ClaimsTargetUserInfo,

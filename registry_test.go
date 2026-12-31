@@ -68,7 +68,7 @@ func registerTestClient(t *testing.T, l ledger.Ledger, id string, grantTypes ...
 		return old
 	}
 	c, err := l.SaveClient(t.Context(), ax.Client{
-		ID: id, Enabled: true, GrantTypes: grantTypes, Audiences: []string{"api", "case-api"},
+		ID: ax.ClientID(id), Enabled: true, GrantTypes: grantTypes, Audiences: []string{"api", "case-api"},
 		Scopes:       []string{"read", "case.read", "openid", "offline_access"},
 		RedirectURIs: []string{"https://app.example.com/cb", "https://app.example/callback", "https://a.example/cb", "https://b.example/cb", "https://rp-admin.example/cb"},
 	})
@@ -122,7 +122,7 @@ func TestGrantTypesAreExplicit(t *testing.T) {
 	c := registerTestClient(t, l, "app", ax.GrantTypeAuthorizationCode)
 	for _, kinds := range [][]ax.GrantType{nil, {"unknown"}, {ax.GrantTypeRefreshToken}, {ax.GrantTypeAuthorizationCode, ax.GrantTypeAuthorizationCode}} {
 		c.GrantTypes = kinds
-		if _, err := l.SaveClient(ctx, c); !errors.Is(err, ax.ErrDenied) {
+		if _, err := l.SaveClient(ctx, c); !errors.Is(err, ax.ErrInvalid) {
 			t.Fatal("invalid registration accepted", kinds)
 		}
 	}

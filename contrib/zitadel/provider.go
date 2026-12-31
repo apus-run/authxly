@@ -4,27 +4,27 @@ package zitadel
 import (
 	"context"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 
-	ax "github.com/apus-run/authxly"
 	jose "github.com/go-jose/go-jose/v4"
 	"github.com/zitadel/oidc/v3/pkg/oidc"
 	"github.com/zitadel/oidc/v3/pkg/op"
 
+	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/internal/check"
 	"github.com/apus-run/authxly/internal/endpoints"
 	"github.com/apus-run/authxly/internal/ssohttp"
 	"github.com/apus-run/authxly/internal/tokenhttp"
 )
 
-// New uses Dependencies.Browser.UI with the ledger adapter. Pass nil for login in that
+// New uses Browser.UI with the ledger adapter. Pass nil for login in that
 // case. A native OP with other storage requires its own /login/ handler.
 func New(p op.OpenIDProvider, login http.Handler, layers ...ax.EndpointMiddleware) (http.Handler, error) {
 	if check.Nil(p) {
-		return nil, errors.New("zitadel: provider required")
+		return nil, fmt.Errorf("zitadel: provider required: %w", ax.ErrInvalid)
 	}
 	authorize, token := p.AuthorizationEndpoint().Relative(), p.TokenEndpoint().Relative()
 	userinfo, keys := p.UserinfoEndpoint().Relative(), p.KeysEndpoint().Relative()
@@ -33,14 +33,14 @@ func New(p op.OpenIDProvider, login http.Handler, layers ...ax.EndpointMiddlewar
 	ip, rp, ep := p.IntrospectionEndpoint().Relative(), p.RevocationEndpoint().Relative(), p.EndSessionEndpoint().Relative()
 	for _, v := range []string{authorize, token, userinfo, keys, ip, rp, ep, device} {
 		if v == "/login" || strings.HasPrefix(v, "/login/") {
-			return nil, errors.New("zitadel: login route conflict")
+			return nil, fmt.Errorf("zitadel: login route conflict: %w", ax.ErrInvalid)
 		}
 	}
 	mux := new(endpoints.Router)
 	mux.Handle(ax.EndpointJWKS, keys, p)
 	if st, ok := p.Storage().(*Storage); ok {
 		if login != nil {
-			return nil, errors.New("zitadel: use Dependencies.Browser.UI with ledger storage")
+			return nil, fmt.Errorf("zitadel: use Browser.UI with ledger storage: %w", ax.ErrInvalid)
 		}
 		mux.Block(device)
 		flow := &ssohttp.Flow{Host: st.deps, Audience: st.audience, Issuer: op.IssuerFromContext, Callback: op.AuthCallbackURL(p)}
@@ -136,7 +136,7 @@ func New(p op.OpenIDProvider, login http.Handler, layers ...ax.EndpointMiddlewar
 		}
 	} else {
 		if check.Nil(login) {
-			return nil, errors.New("zitadel: native login required")
+			return nil, fmt.Errorf("zitadel: native login required: %w", ax.ErrInvalid)
 		}
 		mux.Handle(ax.EndpointDiscovery, oidc.DiscoveryEndpoint, p)
 		mux.Handle(ax.EndpointAuthorize, authorize, p)
@@ -158,7 +158,17 @@ func New(p op.OpenIDProvider, login http.Handler, layers ...ax.EndpointMiddlewar
 	if err != nil {
 		return nil, err
 	}
-	return endpoints.Mount(handler, p.IssuerFromRequest, false), nil
+	issuer := p.IssuerFromRequest
+	if st, ok := p.Storage().(*Storage); ok {
+		issuer = func(r *http.Request) string {
+			v := p.IssuerFromRequest(r)
+			if v != st.deps.Issuer {
+				return ""
+			}
+			return v
+		}
+	}
+	return endpoints.Mount(handler, issuer, false), nil
 }
 
 type dependencyKey struct{}

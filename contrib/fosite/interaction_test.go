@@ -10,10 +10,10 @@ import (
 	ax "github.com/apus-run/authxly"
 )
 
-func approve(t *testing.T, cl *http.Client, c Config, p ax.FormPrompt) *http.Response {
+func approve(t *testing.T, cl *http.Client, c flowConfig, p ax.FormPrompt) *http.Response {
 	t.Helper()
 	post := func(csrf string) *http.Response {
-		r, e := http.NewRequest("POST", c.Issuer+"/confirm", strings.NewReader(url.Values{"id": {p.ID}, "scope": p.Scopes, "csrf": {csrf}}.Encode()))
+		r, e := http.NewRequest("POST", c.Issuer+"/confirm", strings.NewReader(url.Values{"id": {string(p.ID)}, "scope": p.Scopes, "csrf": {csrf}}.Encode()))
 		must(e)
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		r.Header.Set("Origin", c.Issuer)

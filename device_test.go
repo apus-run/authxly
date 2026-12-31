@@ -293,7 +293,7 @@ func deviceDecision(ctx context.Context, l ledger.Ledger, code, ref string) (boo
 		if l.Now != nil {
 			at = l.Now()
 		}
-		who = &ax.Identity{Subject: "alice", SessionRef: ref, AuthTime: at}
+		who = &ax.Identity{Subject: "alice", SessionRef: ax.SessionRef(ref), AuthTime: at}
 	}
 	err = l.DecideDevice(ctx, state, who, state.Scopes)
 	return err == nil, err

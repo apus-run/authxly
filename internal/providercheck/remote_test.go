@@ -22,6 +22,7 @@ import (
 	"golang.org/x/oauth2"
 
 	ax "github.com/apus-run/authxly"
+	f "github.com/apus-run/authxly/contrib/fosite"
 	"github.com/apus-run/authxly/storage/memory"
 )
 
@@ -56,14 +57,20 @@ func TestRemoteSigning(t *testing.T) {
 					check(t, err)
 					keys, err := ax.NewRotatingKeySet(key)
 					check(t, err)
-					deps := ax.Dependencies{Store: memory.New(), KeySet: failingKeys{keys, func(operation string) bool { return operation == "jwks" && keyOutage.Load() }}, Browser: ax.Browser{
-						Login: ax.CurrentFunc(func(*http.Request) (ax.Identity, error) {
-							return ax.Identity{Subject: "alice", SessionRef: "s", AuthTime: time.Now()}, nil
-						}),
-						Status: ax.StatusFunc(func(context.Context, string, string) (bool, error) { return true, nil }),
-						Policy: ax.PolicyFunc(func(context.Context, ax.Access) (bool, error) { return true, nil }),
-						UI:     testUI(nil),
-					}}
+					deps := setup{
+						Config: ax.Config{
+							Store:  memory.New(),
+							Keys:   failingKeys{keys, func(operation string) bool { return operation == "jwks" && keyOutage.Load() }},
+							Status: ax.StatusFunc(func(context.Context, ax.SessionRef, ax.SubjectID) (bool, error) { return true, nil }),
+							Policy: ax.PolicyFunc(func(context.Context, ax.Access) (bool, error) { return true, nil }),
+						},
+						HTTP: f.Config{Browser: ax.Browser{
+							Login: ax.CurrentFunc(func(*http.Request) (ax.Identity, error) {
+								return ax.Identity{Subject: "alice", SessionRef: "s", AuthTime: time.Now()}, nil
+							}),
+							UI: testUI(nil),
+						}},
+					}
 					srv.Config.Handler = build(t, engine, issuer, secret, deps, func(e ax.Endpoint, h http.Handler) http.Handler {
 						if e != ax.EndpointToken {
 							return h
@@ -101,7 +108,7 @@ func TestRemoteSigning(t *testing.T) {
 						if prompt.Action != prefix+"/choose" {
 							t.Fatalf("form target %q", prompt.Action)
 						}
-						form := url.Values{"id": {prompt.ID}, "csrf": {prompt.CSRF}, "scope": {"openid"}}
+						form := url.Values{"id": {string(prompt.ID)}, "csrf": {prompt.CSRF}, "scope": {"openid"}}
 						req, err := http.NewRequest("POST", origin+prompt.Action, strings.NewReader(form.Encode()))
 						check(t, err)
 						req.Header.Set("Origin", origin)

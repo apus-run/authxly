@@ -2,6 +2,26 @@
 
 [v0.9.0](#53-正式版本安装验收) 将协议账本移入内部包，支持独立交互与设备部分同意。[升级与回退](../tasks/spec-authxly-api-migration.md#v090-升级与回退)按存储布局分成同库和隔离分区两条路径。上一版见 [v0.8.0 验收报告](https://github.com/apus-run/authxly/blob/8487e281c75098106930d1897337f235fd263b0a/docs/RELEASE_CANDIDATE.md)。
 
+## v0.10.0 开发验收
+
+本节记录本地预演，正式版 v0.9.0 的远端验收见 §5。升级前阅读[接口替换与回退步骤](../tasks/spec-authxly-api-migration.md#v0100-升级与回退)。
+
+| 范围 | 结果 |
+|---|---|
+| 公开契约 | 领域类型和存储端口由 [model](../model) 和 [store](../store) 定义。根包指向内部包的类型别名由 87 个降至 0 个。八模块、十五个公开包的 [Go 类型快照](../PUBLIC-API.txt) 可复跑。官方提供方通过 [protocol.Engine](../internal/protocol/engine.go) 访问协议状态转换 |
+| 构造与错误 | [Authority 测试](../authority_test.go)验证本地与外部目录、含切片的值类型存储及观察器包装、选项快照、空 Worker 和管理参数。无效配置与真正的认证拒绝可分别识别 |
+| 独立接入 | 使用 `v0.10.0-dev.3` 临时文件代理。八个模块和第九个双引擎宿主分别在空 Go 项目中运行，关闭工作区，不使用 replace。预先复制第三方依赖缓存。验证独立交互、部分授权、路径型 issuer、远程签名、设备确认和退出 |
+| 跨版本编译 | 维护版至 v0.9.0 共十套基线，每套 16 组混装，80 组编译成功，80 组因接口差异按预期拒绝。新版子模块会提升根模块版本。旧子模块不能直接搭配新根模块，使用的模块必须同步升级 |
+| 同库升级 | [v0.9.0](../scripts/testdata/migration/rollback09_test.go) 和 [v0.8.0](../scripts/testdata/migration/rollback08_test.go) 分别在原 SQLite 分区执行旧版写入、新版试用、切换前回退、新版写入及撤销、旧版恢复。v0.9.0 还核对试用前后文件内容、登记版本、密钥、绑定、记忆同意与事件回执 |
+| 隔离升级 | v0.7.0 和更早的八套基线通过 48 步切换与回退。重复导入结果一致，延期和死信触发的 16 次不安全降级全部被拒绝。十条路径恢复后各只有一条退出完成事件和一次业务效果 |
+| 工具链 | macOS arm64，Go 1.25.8 通过根模块零外部依赖验收。Go 1.27.5 通过工作区 vet、竞态测试、PostgreSQL 16.15 同步主备与 Fosite standalone。性能样本见[对照报告](STORAGE_BENCHMARKS.md) |
+
+### 接口冻结前的检查
+
+1. 使用 `go run scripts/public_api.go | diff -u PUBLIC-API.txt -` 比较签名。新增名称、类型变化和移除入口均需单独解释。快照差异本身不判定语义兼容性。
+2. 运行 `./verify.sh --workspace` 和 `python3 scripts/check_consumer.py --preview`。自定义存储运行 `storetest.Run`。新发布的 v0.10.x 和 v1.x 适配器需另用旧宿主源码复验，不能把本轮预期不兼容当作以后允许的退化。
+3. 本轮迁移仅在临时 SQLite 文件运行。生产部署前复核真实分区、权限、密钥及队列交接。测试没有覆盖生产切流或存储故障切换。
+
 ## v0.9.0 功能验收
 
 2026-12-31，macOS arm64。以下为发布前的本地文件代理 `v0.9.0-dev.4` 预演和工作区验证。正式版复验见 §5。
@@ -20,7 +40,7 @@
 
 **隔离分区**　维护版到 v0.7.0 共八套基线通过 48 个切换与回退步骤，16 次延期任务和死信回退保护生效。每条路径两次导入的内容一致。九次恢复分别只产生一条管理退出完成事件和一次业务效果。演练仅操作临时、未加密、单命名空间 SQLite 文件。生产切换前须另行核对自定义存储、密钥和在途交互，见[迁移说明](../tasks/spec-authxly-api-migration.md#v090-升级与回退)。
 
-**复跑**　使用 `./verify.sh --workspace`、`python3 scripts/public_api.py | diff -u PUBLIC-API.txt -` 及 `python3 scripts/check_consumer.py --preview`。完整预演需要历史标签、已缓存的第三方依赖和旧版本模块。性能数据见[存储基准](STORAGE_BENCHMARKS.md)。
+**复跑**　使用 `./verify.sh --workspace`、`go run scripts/public_api.go | diff -u PUBLIC-API.txt -` 及 `python3 scripts/check_consumer.py --preview`。完整预演需要历史标签、已缓存的第三方依赖和旧版本模块。性能数据见[存储基准](STORAGE_BENCHMARKS.md)。
 
 ## v0.8.0 功能验收
 
@@ -267,10 +287,10 @@ python3 scripts/check_consumer.py --preview
 核对根模块的[公开 API 快照](../PUBLIC-API.txt)时，在仓库根目录运行以下命令。只比较输出，不覆盖已提交文件。
 
 ```sh
-python3 scripts/public_api.py | diff -u PUBLIC-API.txt -
+go run scripts/public_api.go | diff -u PUBLIC-API.txt -
 ```
 
-脚本使用工作区工具链，展开根包引用的内部类型，便于检查字段、接口和方法集。
+脚本读取工作区编译器导出数据，覆盖八个公开模块。它检查公开名称、签名、类型归属、结构体字段、标签和方法，同时限制官方适配器对内部包的引用。
 
 ### 5.2 子模块发布与验证
 

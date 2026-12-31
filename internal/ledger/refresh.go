@@ -4,48 +4,19 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/apus-run/authxly/model"
+	"github.com/apus-run/authxly/store"
 )
-
-const (
-	defaultOnlineRefreshTTL  = 24 * time.Hour
-	defaultOfflineRefreshTTL = 30 * 24 * time.Hour
-)
-
-// RefreshConfig enables refresh_token issuance, single-use rotation, and family revocation.
-// When nil on Dependencies, refresh_token is disabled and omitted from discovery metadata.
-type RefreshConfig struct {
-	// OnlineTTL is the maximum lifetime for session-bound refresh tokens (default 24h).
-	OnlineTTL time.Duration
-	// OfflineTTL is the maximum lifetime for offline_access refresh tokens (default 30 days).
-	OfflineTTL time.Duration
-	// OfflineSurvivesLogout controls whether offline_access refresh tokens and their
-	// derived access tokens remain valid after central session logout (RevokeSession / EndSession).
-	// Online refresh tokens are always invalidated by central logout.
-	OfflineSurvivesLogout bool
-}
-
-// TTL returns the configured refresh family lifetime for online or offline_access grants.
-func (c *RefreshConfig) TTL(offline bool) time.Duration {
-	if offline {
-		if c != nil && c.OfflineTTL > 0 {
-			return c.OfflineTTL
-		}
-		return defaultOfflineRefreshTTL
-	}
-	if c != nil && c.OnlineTTL > 0 {
-		return c.OnlineTTL
-	}
-	return defaultOnlineRefreshTTL
-}
 
 // RefreshGrant describes the persisted metadata of a refresh token family.
-type RefreshGrant struct{ Grant }
+type RefreshGrant struct{ model.Grant }
 
 // RefreshIssue binds the initial credentials to a specific grant and session.
 type RefreshIssue struct {
-	GrantID                        GrantID
-	SessionRef                     SessionRef
-	FamilyID                       FamilyID
+	GrantID                        model.GrantID
+	SessionRef                     model.SessionRef
+	FamilyID                       model.FamilyID
 	AccessHash, RefreshHash        string
 	Offline, OfflineSurvivesLogout bool
 	TTL                            time.Duration
@@ -54,21 +25,30 @@ type RefreshIssue struct {
 // PublishWithRefresh activates one rotation chain under the original grant.
 func (l Ledger) PublishWithRefresh(ctx context.Context, in RefreshIssue) (bool, error) {
 	if in.FamilyID == "" || in.RefreshHash == "" || in.TTL <= 0 {
-		return false, ErrDenied
+		return false, model.ErrDenied
 	}
 	return l.publish(ctx, in)
 }
 
-func issueRefresh(ctx context.Context, tx Tx, g Grant, id Digest, now time.Time, ttl time.Duration) error {
+func issueRefresh(ctx context.Context, tx store.Tx, g model.Grant, id model.Digest, now time.Time, ttl time.Duration) error {
 	expiry := now.Add(ttl)
 	if expiry.After(g.ExpiresAt) {
 		expiry = g.ExpiresAt
 	}
-	return tx.CreateToken(ctx, Token{Digest: id, Kind: KindRefresh, GrantID: g.ID, Audience: g.Audience, Scopes: g.Scopes, IssuedAt: now, ExpiresAt: expiry, RetainUntil: g.ExpiresAt})
+	return tx.CreateToken(ctx, model.Token{
+		Digest:      id,
+		Kind:        model.KindRefresh,
+		GrantID:     g.ID,
+		Audience:    g.Audience,
+		Scopes:      g.Scopes,
+		IssuedAt:    now,
+		ExpiresAt:   expiry,
+		RetainUntil: g.ExpiresAt,
+	})
 }
 
 func (l Ledger) lookupRefresh(ctx context.Context, hash string) (RefreshGrant, time.Time, bool, error) {
-	tok, g, err := l.lookup(ctx, Digest(hash), KindRefresh)
+	tok, g, err := l.lookup(ctx, model.Digest(hash), model.KindRefresh)
 	return RefreshGrant{g}, tok.ExpiresAt, !tok.UsedAt.IsZero(), err
 }
 
@@ -83,7 +63,7 @@ func (l Ledger) PeekRefresh(c context.Context, refreshHash string) (RefreshGrant
 // Rotation selects an effective scope subset. Nil inherits the family grant.
 type Rotation struct {
 	RefreshHash, NextRefreshHash, AccessHash string
-	ClientID                                 ClientID
+	ClientID                                 model.ClientID
 	Scopes                                   []string
 	TTL                                      time.Duration
 }
@@ -92,7 +72,7 @@ type Rotation struct {
 func (l Ledger) RotateRefresh(c context.Context, in Rotation) (RefreshGrant, bool, error) {
 	oldRefreshHash, newRefreshHash, newAccessHash, refreshTTL := in.RefreshHash, in.NextRefreshHash, in.AccessHash, in.TTL
 	if oldRefreshHash == "" || newRefreshHash == "" || newAccessHash == "" || refreshTTL <= 0 || in.ClientID == "" {
-		return RefreshGrant{}, false, ErrDenied
+		return RefreshGrant{}, false, model.ErrDenied
 	}
 	if l.external() {
 		rg, _, found, err := l.PeekRefresh(c, oldRefreshHash)
@@ -102,34 +82,34 @@ func (l Ledger) RotateRefresh(c context.Context, in Rotation) (RefreshGrant, boo
 	}
 	var out RefreshGrant
 	rotated := false
-	err := l.Store.Update(c, func(t Tx) error {
+	err := l.Store.Update(c, func(t store.Tx) error {
 		rotated = false
 		out = RefreshGrant{}
 		now := l.now()
-		rt, g, e := l.resolve(c, t, Digest(oldRefreshHash), KindRefresh, now)
+		rt, g, e := l.resolve(c, t, model.Digest(oldRefreshHash), model.KindRefresh, now)
 		if e != nil || g.ID == "" || g.ClientID != in.ClientID {
 			return e
 		}
 		if !rt.UsedAt.IsZero() {
-			return l.revoke(c, t, g, now, EventRefreshReused, string(g.FamilyID))
+			return l.revoke(c, t, g, now, model.EventRefreshReused, string(g.FamilyID))
 		}
 		scopes := in.Scopes
 		if scopes == nil {
 			scopes = g.Scopes
 		}
-		if !ScopeSubset(scopes, g.Scopes) {
-			return ErrDenied
+		if !model.ScopeSubset(scopes, g.Scopes) {
+			return model.ErrDenied
 		}
 		if e = t.ConsumeToken(c, rt.Digest, now); e != nil {
 			return e
 		}
-		if e = issueRefresh(c, t, g, Digest(newRefreshHash), now, refreshTTL); e != nil {
+		if e = issueRefresh(c, t, g, model.Digest(newRefreshHash), now, refreshTTL); e != nil {
 			return e
 		}
-		if e = issueAccess(c, t, g, Digest(newAccessHash), scopes, now, 599*time.Second); e != nil {
+		if e = issueAccess(c, t, g, model.Digest(newAccessHash), scopes, now, 599*time.Second); e != nil {
 			return e
 		}
-		if e = l.emit(c, t, EventRefreshRotated, string(g.FamilyID), now); e != nil {
+		if e = l.emit(c, t, model.EventRefreshRotated, string(g.FamilyID), now); e != nil {
 			return e
 		}
 		out = RefreshGrant{g}
@@ -155,43 +135,43 @@ func (l Ledger) InspectRefreshToken(c context.Context, refreshHash string) (Refr
 // RevokeRefreshToken conditionally revokes the entire refresh token family owned
 // by the authenticated client. Unknown, expired, already-revoked, or unowned
 // tokens are silent no-ops. owns must be a pure in-memory check.
-func (l Ledger) RevokeRefreshToken(c context.Context, refreshHash string, owns func(Grant) bool) error {
+func (l Ledger) RevokeRefreshToken(c context.Context, refreshHash string, owns func(model.Grant) bool) error {
 	if refreshHash == "" || owns == nil {
-		return ErrDenied
+		return model.ErrDenied
 	}
-	return l.Store.Update(c, func(t Tx) error {
+	return l.Store.Update(c, func(t store.Tx) error {
 		now := l.now()
-		tok, err := t.Token(c, Digest(refreshHash))
-		if errors.Is(err, ErrNotFound) {
+		tok, err := t.Token(c, model.Digest(refreshHash))
+		if errors.Is(err, model.ErrNotFound) {
 			return nil
 		}
-		if err != nil || tok.Kind != KindRefresh || !now.Before(tok.ExpiresAt) {
+		if err != nil || tok.Kind != model.KindRefresh || !now.Before(tok.ExpiresAt) {
 			return err
 		}
 		g, err := t.Grant(c, tok.GrantID)
-		if errors.Is(err, ErrNotFound) {
+		if errors.Is(err, model.ErrNotFound) {
 			return nil
 		}
 		if err != nil || g.FamilyID == "" || g.Issuer != l.Issuer || !now.Before(g.ExpiresAt) || !owns(g) {
 			return err
 		}
-		return l.revoke(c, t, g, now, EventRefreshRevoked, string(g.FamilyID))
+		return l.revoke(c, t, g, now, model.EventRefreshRevoked, string(g.FamilyID))
 	})
 }
 
 // RevokeFamily resolves the stable family alias and revokes its grant.
 func (l Ledger) RevokeFamily(ctx context.Context, id string) error {
 	if id == "" {
-		return ErrDenied
+		return model.ErrInvalid
 	}
-	return l.Store.Update(ctx, func(t Tx) error {
-		g, err := t.GrantByFamily(ctx, FamilyID(id))
-		if errors.Is(err, ErrNotFound) {
+	return l.Store.Update(ctx, func(t store.Tx) error {
+		g, err := t.GrantByFamily(ctx, model.FamilyID(id))
+		if errors.Is(err, model.ErrNotFound) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		return l.revoke(ctx, t, g, l.now(), EventRefreshRevoked, id)
+		return l.revoke(ctx, t, g, l.now(), model.EventRefreshRevoked, id)
 	})
 }

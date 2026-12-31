@@ -56,21 +56,21 @@ func TestOutboxIsolation(t *testing.T) {
 		if r, err := run(); !errors.Is(err, failed) || r.Dead != 1 || len(ids) != 4 {
 			t.Fatal(r, err)
 		}
-		status, err := admin.Outbox(ctx)
+		status, err := admin.Outbox().Status(ctx)
 		if err != nil || status.Pending != 0 || status.Dead != 1 {
 			t.Fatal(status, err)
 		}
-		letter, err := admin.DeadLetter(ctx)
+		letter, err := admin.Outbox().DeadLetter(ctx)
 		if err != nil || letter.Event.ID != ids[0] || letter.Attempts != 3 || letter.FailedAt.IsZero() {
 			t.Fatal(letter, err)
 		}
-		if err := admin.Requeue(ctx, "wrong"); !errors.Is(err, ax.ErrConflict) {
+		if err := admin.Outbox().Requeue(ctx, "wrong"); !errors.Is(err, ax.ErrConflict) {
 			t.Fatal(err)
 		}
-		if err := admin.Requeue(ctx, ids[0]); err != nil {
+		if err := admin.Outbox().Requeue(ctx, ids[0]); err != nil {
 			t.Fatal(err)
 		}
-		if err := admin.Requeue(ctx, ids[0]); !errors.Is(err, ax.ErrNotFound) {
+		if err := admin.Outbox().Requeue(ctx, ids[0]); !errors.Is(err, ax.ErrNotFound) {
 			t.Fatal(err)
 		}
 		cfg.Deliver = func(_ context.Context, e ax.Event) error { ids = append(ids, e.ID); return nil }

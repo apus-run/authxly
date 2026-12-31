@@ -15,6 +15,7 @@ import (
 	"golang.org/x/oauth2"
 
 	ax "github.com/apus-run/authxly"
+	f "github.com/apus-run/authxly/contrib/fosite"
 	"github.com/apus-run/authxly/storage/memory"
 )
 
@@ -28,17 +29,23 @@ func TestIndependentInteractions(t *testing.T) {
 			who := ax.Identity{Subject: "alice", SessionRef: "sess", AuthTime: time.Now().Add(-time.Hour).UTC()}
 			var current atomic.Value
 			current.Store(who)
-			deps := ax.Dependencies{Store: memory.New(), ClientRegistry: testClients(t, secret), Browser: ax.Browser{
-				Login:  ax.CurrentFunc(func(*http.Request) (ax.Identity, error) { return current.Load().(ax.Identity), nil }),
-				Status: ax.StatusFunc(func(context.Context, string, string) (bool, error) { return true, nil }),
-				Policy: ax.PolicyFunc(func(context.Context, ax.Access) (bool, error) { return true, nil }),
-				UI:     testUI(func(http.ResponseWriter, *http.Request, ax.FormPrompt) { t.Error("unexpected form") }),
-			}}
-			srv.Config.Handler = build(t, engine, issuer, secret, deps)
+			deps := setup{
+				Config: ax.Config{
+					Store:   memory.New(),
+					Clients: testClients(t, secret),
+					Status:  ax.StatusFunc(func(context.Context, ax.SessionRef, ax.SubjectID) (bool, error) { return true, nil }),
+					Policy:  ax.PolicyFunc(func(context.Context, ax.Access) (bool, error) { return true, nil }),
+				},
+				HTTP: f.Config{Browser: ax.Browser{
+					Login: ax.CurrentFunc(func(*http.Request) (ax.Identity, error) { return current.Load().(ax.Identity), nil }),
+					UI:    testUI(func(http.ResponseWriter, *http.Request, ax.FormPrompt) { t.Error("unexpected form") }),
+				}},
+			}
+			bound := buildWithAuthority(t, engine, issuer, deps)
+			srv.Config.Handler = bound.handler
 			srv.StartTLS()
 			defer srv.Close()
-			service, err := ax.NewInteractions(issuer, "api", deps)
-			check(t, err)
+			service := bound.authority.Interactions()
 			cl := srv.Client()
 			cl.Jar, _ = cookiejar.New(nil)
 			cl.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -106,14 +113,14 @@ func TestIndependentInteractions(t *testing.T) {
 				t.Fatalf("reauth: %v", err)
 			}
 			stale := who
-			stale.ReauthenticatedFor = string(id)
+			stale.ReauthenticatedFor = id
 			if _, err := service.Login(ctx, id, stale); !ax.IsDenied(err) {
 				t.Fatal("stale authentication accepted for prompt=login")
 			}
 			who.AuthTime = time.Now().UTC().Truncate(time.Second)
 			current.Store(who)
 			fresh := who
-			fresh.ReauthenticatedFor = string(id)
+			fresh.ReauthenticatedFor = id
 			login, err := service.Login(ctx, id, fresh)
 			check(t, err)
 			dest = resume(login)

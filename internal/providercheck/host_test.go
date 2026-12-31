@@ -1,20 +1,20 @@
 package providercheck_test
 
 import (
-	ax "github.com/apus-run/authxly"
-
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
-	n "github.com/apus-run/authnly/core"
-	"github.com/apus-run/authnly/storage/memory"
-
-	"crypto/rand"
-	z "github.com/apus-run/authzly/core"
-	"github.com/apus-run/authzly/core/policy"
 	"net/http"
 	"sync"
 	"time"
+
+	n "github.com/apus-run/authnly/core"
+	"github.com/apus-run/authnly/storage/memory"
+	z "github.com/apus-run/authzly/core"
+	"github.com/apus-run/authzly/core/policy"
+
+	ax "github.com/apus-run/authxly"
 )
 
 type host struct {
@@ -56,7 +56,7 @@ func makeHost() *host {
 		if json.Unmarshal(id.Metadata, &meta) != nil || meta.Ref == "" || meta.At.IsZero() {
 			return ax.Identity{}, ax.ErrDenied
 		}
-		return ax.Identity{Subject: id.LoginID, SessionRef: meta.Ref, AuthTime: meta.At}, nil
+		return ax.Identity{Subject: ax.SubjectID(id.LoginID), SessionRef: ax.SessionRef(meta.Ref), AuthTime: meta.At}, nil
 	})
 	h.policy = ax.PolicyFunc(func(ctx context.Context, a ax.Access) (bool, error) {
 		if (a.ClientID != "web" && a.ClientID != "sign") || a.Audience != "api" {
@@ -67,7 +67,7 @@ func makeHost() *host {
 			if s == "" {
 				return false, nil
 			}
-			req = append(req, z.NewRequest("tenant", z.Subject{Kind: "user", ID: a.Subject}, z.Resource{Kind: "scope", ID: a.ClientID + "-" + s}, "delegate"))
+			req = append(req, z.NewRequest("tenant", z.Subject{Kind: "user", ID: string(a.Subject)}, z.Resource{Kind: "scope", ID: string(a.ClientID) + "-" + s}, "delegate"))
 		}
 		ds, err := e.BatchCheck(ctx, req)
 		if err != nil {
@@ -94,8 +94,8 @@ func (h *host) issue() n.TokenValue {
 	h.tokens.Store(ref, v)
 	return v
 }
-func (h *host) Active(ctx context.Context, ref, sub string) (bool, error) {
-	raw, ok := h.tokens.Load(ref)
+func (h *host) Active(ctx context.Context, ref ax.SessionRef, sub ax.SubjectID) (bool, error) {
+	raw, ok := h.tokens.Load(string(ref))
 	if !ok {
 		return false, nil
 	}
@@ -110,7 +110,7 @@ func (h *host) Active(ctx context.Context, ref, sub string) (bool, error) {
 	if e = json.Unmarshal(s.Metadata, &md); e != nil {
 		return false, e
 	}
-	return md.Ref == ref && s.Kind == n.TokenKindAccess && s.LoginID == sub, nil
+	return md.Ref == string(ref) && s.Kind == n.TokenKindAccess && s.LoginID == string(sub), nil
 }
 
 func must(e error) {

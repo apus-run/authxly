@@ -12,6 +12,7 @@ import (
 
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/internal/ledger"
+	"github.com/apus-run/authxly/internal/protocol"
 	"github.com/apus-run/authxly/internal/tokenhttp"
 	"github.com/apus-run/authxly/storage/memory"
 )
@@ -23,18 +24,18 @@ func TestPublicClientRevokeOwnTokenOnly(t *testing.T) {
 	now := time.Now()
 
 	seed := func(id, code, tok, clientID string) {
-		if _, err := book.SaveClient(ctx, ax.Client{ID: clientID, Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode}, RedirectURIs: []string{"https://app.example.com/cb"}, Scopes: []string{"case.read"}, Audiences: []string{"orders-api"}}); err != nil {
+		if _, err := book.SaveClient(ctx, ax.Client{ID: ax.ClientID(clientID), Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode}, RedirectURIs: []string{"https://app.example.com/cb"}, Scopes: []string{"case.read"}, Audiences: []string{"orders-api"}}); err != nil {
 			t.Fatal(err)
 		}
 		payload, _ := json.Marshal(ax.Access{
 			Subject:  "u1",
-			ClientID: clientID,
+			ClientID: ax.ClientID(clientID),
 			Audience: "orders-api",
 			Scopes:   []string{"case.read"},
 		})
 		if err := book.BeginAccess(ctx, id, "sess1", "proof-"+id, "scope=case.read", now, ax.Access{
 			Subject:  "u1",
-			ClientID: clientID,
+			ClientID: ax.ClientID(clientID),
 			Audience: "orders-api",
 			Scopes:   []string{"case.read"},
 		}, "https://app.example.com/cb"); err != nil {
@@ -51,10 +52,10 @@ func TestPublicClientRevokeOwnTokenOnly(t *testing.T) {
 	seed("p-conf", "c-conf", "at-conf", "web-app")
 
 	svc := tokenhttp.Service{
-		Host: ax.Dependencies{
+		Host: protocol.Host{
 			Store: store,
-			Browser: ax.Browser{
-				Status: ax.StatusFunc(func(context.Context, string, string) (bool, error) { return true, nil }),
+			Browser: protocol.Browser{
+				Status: ax.StatusFunc(func(context.Context, ax.SessionRef, ax.SubjectID) (bool, error) { return true, nil }),
 				Policy: ax.PolicyFunc(func(context.Context, ax.Access) (bool, error) { return true, nil }),
 			},
 			Tokens: ax.Tokens{

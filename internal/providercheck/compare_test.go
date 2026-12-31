@@ -55,7 +55,18 @@ func testClients(t *testing.T, secret string) ax.ClientRegistry {
 		if id == "sign" {
 			pw = "b-" + secret
 		}
-		entries = append(entries, ax.StaticClient{Secret: pw, Client: ax.Client{ID: id, Revision: "v1", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode}, Audiences: []string{"api"}, Scopes: []string{"openid", "profile"}, RedirectURIs: []string{callback}}})
+		entries = append(entries, ax.StaticClient{
+			Secret: pw,
+			Client: ax.Client{
+				ID:           ax.ClientID(id),
+				Revision:     "v1",
+				Enabled:      true,
+				GrantTypes:   []ax.GrantType{ax.GrantTypeAuthorizationCode},
+				Audiences:    []string{"api"},
+				Scopes:       []string{"openid", "profile"},
+				RedirectURIs: []string{callback},
+			},
+		})
 	}
 	reg, err := ax.NewStaticClients(entries...)
 	check(t, err)
@@ -67,25 +78,56 @@ func registerSecret(t *testing.T, admin *ax.Admin, id, secret string) {
 	check(t, err)
 	check(t, admin.SaveClientSecrets(t.Context(), ax.ClientID(id), []ax.ClientSecret{{ID: "current", Hash: hash}}))
 }
-func build(t *testing.T, name, issuer, secret string, deps ax.Dependencies, ds ...ax.EndpointMiddleware) http.Handler {
-	if deps.ClientRegistry == nil {
-		deps.ClientRegistry = testClients(t, secret)
+func build(t *testing.T, name, issuer, secret string, deps setup, ds ...ax.EndpointMiddleware) http.Handler {
+	if deps.Clients == nil {
+		deps.Clients = testClients(t, secret)
 	}
+	return buildWithAuthority(t, name, issuer, deps, ds...).handler
+}
+
+type setup struct {
+	ax.Config
+	HTTP f.Config
+}
+type assembled struct {
+	handler   http.Handler
+	authority *ax.Authority
+}
+
+func (s setup) authority(t *testing.T, issuer string) *ax.Authority {
+	t.Helper()
+	s.Issuer = issuer
+	if s.Audience == "" {
+		s.Audience = "api"
+	}
+	a, err := ax.New(s.Config)
+	check(t, err)
+	return a
+}
+
+func buildWithAuthority(t *testing.T, name, issuer string, deps setup, ds ...ax.EndpointMiddleware) assembled {
+	t.Helper()
 	if name == "zitadel" {
-		return buildZitadel(t, issuer, s.NewStorage(s.NewUserStore(issuer)), deps, ds...)
+		a := deps.authority(t, issuer)
+		return assembled{mountZitadel(t, issuer, s.NewStorage(s.NewUserStore(issuer)), a, deps.HTTP.Browser, ds...), a}
 	}
-	cfg := f.Config{Issuer: issuer, Audience: "api", Secret: oauth2.GenerateVerifier()}
-	if deps.KeySet == nil {
+	if deps.Keys == nil {
 		key, err := rsa.GenerateKey(rand.Reader, 2048)
 		check(t, err)
-		cfg.Key = x509.MarshalPKCS1PrivateKey(key)
+		deps.Keys, err = ax.NewRSAKeySet(x509.MarshalPKCS1PrivateKey(key))
+		check(t, err)
 	}
-	h, e := f.New(cfg, deps, ds...)
-	check(t, e)
-	return h
+	deps.HTTP.Secret = oauth2.GenerateVerifier()
+	a := deps.authority(t, issuer)
+	h, err := f.New(a, deps.HTTP, ds...)
+	check(t, err)
+	return assembled{h, a}
 }
-func buildZitadel(t *testing.T, issuer string, base op.Storage, deps ax.Dependencies, ds ...ax.EndpointMiddleware) http.Handler {
-	store, e := z.NewStorage(base, deps, "api")
+func buildZitadel(t *testing.T, issuer string, base op.Storage, deps setup, ds ...ax.EndpointMiddleware) http.Handler {
+	return mountZitadel(t, issuer, base, deps.authority(t, issuer), deps.HTTP.Browser, ds...)
+}
+func mountZitadel(t *testing.T, issuer string, base op.Storage, a *ax.Authority, b ax.Browser, ds ...ax.EndpointMiddleware) http.Handler {
+	store, e := z.NewStorage(base, a, b)
 	check(t, e)
 	cfg := &op.Config{CodeMethodS256: true, CryptoKeyId: "test"}
 	rand.Read(cfg.CryptoKey[:])
@@ -143,7 +185,8 @@ func TestShared(t *testing.T) {
 			defer db.Close()
 			p, e := galadb.NewDB(gormpg.New(gormpg.Config{Conn: db}))
 			check(t, e)
-			st := dbstore.New(p)
+			st, e := dbstore.New(p)
+			check(t, e)
 			check(t, st.Migrate(t.Context()))
 			shared(t, st)
 			peer, e := sql.Open("postgres", "sslmode=disable")
@@ -151,7 +194,8 @@ func TestShared(t *testing.T) {
 			defer peer.Close()
 			pp, e := galadb.NewDB(gormpg.New(gormpg.Config{Conn: peer}))
 			check(t, e)
-			other := dbstore.New(pp)
+			other, e := dbstore.New(pp)
+			check(t, e)
 			for _, name := range []string{"fosite", "zitadel"} {
 				host := makeHost()
 				exercise(t, name, "services", host, host.issue(), st, nil)
@@ -190,14 +234,9 @@ func shared(t *testing.T, db kv.Source) {
 	}
 }
 func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue, db kv.Source, probes *[]func() error) {
-	deps := ax.Dependencies{
-		Store: kv.Namespace(db, name),
-		Browser: ax.Browser{
-			Login:  host.login,
-			Status: host,
-			Policy: host.policy,
-			UI:     testUI(nil),
-		},
+	deps := setup{
+		Config: ax.Config{Store: kv.Namespace(db, name), Status: host, Policy: host.policy},
+		HTTP:   f.Config{Browser: ax.Browser{Login: host.login, UI: testUI(nil)}},
 	}
 	if mode == "services" || mode == "manage" {
 		deps.Tokens.ResourceAuth = resource
@@ -210,7 +249,7 @@ func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue,
 	srv := httptest.NewUnstartedServer(nil)
 	issuer := "https://" + srv.Listener.Addr().String()
 	admin := newAdmin(t, directoryStore, issuer)
-	refs := make(chan string, 8)
+	refs := make(chan ax.GrantID, 8)
 	var view ax.Client
 	var lost *ackStore
 	if strings.HasPrefix(mode, "lost-ack") {
@@ -222,11 +261,18 @@ func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue,
 		deps.Store = storetest.RetryOnce(deps.Store, func() error { retries.Add(1); return nil })
 	}
 	if mode == "retry" || mode == "manage" || mode == "revision" || mode == "lost-ack-consent" {
-		deps.Browser.GrantIssued = func(_ context.Context, k string, _ ax.Access) { refs <- k }
+		deps.HTTP.Browser.GrantIssued = func(_ context.Context, k ax.GrantID, _ ax.Access) { refs <- k }
 	}
 	if mode == "manage" || mode == "revision" {
 		var err error
-		view, err = admin.SaveClient(t.Context(), ax.Client{GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode}, ID: "web", Enabled: true, RedirectURIs: []string{callback}, Scopes: []string{"openid", "profile"}, Audiences: []string{"api"}})
+		view, err = admin.SaveClient(t.Context(), ax.Client{
+			GrantTypes:   []ax.GrantType{ax.GrantTypeAuthorizationCode},
+			ID:           "web",
+			Enabled:      true,
+			RedirectURIs: []string{callback},
+			Scopes:       []string{"openid", "profile"},
+			Audiences:    []string{"api"},
+		})
 		check(t, err)
 	}
 	var armed atomic.Bool
@@ -241,7 +287,7 @@ func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue,
 
 	if mode == "manage" || mode == "revision" {
 		registerSecret(t, admin, "web", secret)
-		deps.ClientRegistry = admin.Clients()
+		deps.Clients = admin.Clients()
 	}
 	var calls atomic.Int64
 	var tr trace
@@ -296,7 +342,7 @@ func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue,
 		check(t, e)
 		deny := func(endpoint string, v ax.FormPrompt) {
 			for i := 0; i < 2; i++ {
-				req, e := http.NewRequest("POST", endpoint, strings.NewReader(url.Values{"id": {v.ID}, "csrf": {v.CSRF}, "decision": {"deny"}}.Encode()))
+				req, e := http.NewRequest("POST", endpoint, strings.NewReader(url.Values{"id": {string(v.ID)}, "csrf": {v.CSRF}, "decision": {"deny"}}.Encode()))
 				check(t, e)
 				req.Header.Set("Origin", issuer)
 				req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -328,7 +374,7 @@ func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue,
 		var consent ax.FormPrompt
 		check(t, json.NewDecoder(r.Body).Decode(&consent))
 		r.Body.Close()
-		if consent.ID == "" || consent.CSRF == "" || consent.Subject != "alice" || consent.ClientID != clientID || consent.ID != requestID {
+		if consent.ID == "" || consent.CSRF == "" || consent.Subject != "alice" || string(consent.ClientID) != clientID || string(consent.ID) != requestID {
 			t.Fatal("bad consent")
 		}
 		if mode == "deny" {
@@ -336,7 +382,7 @@ func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue,
 			return
 		}
 		approve := func(csrf string) *http.Response {
-			post, err := http.NewRequest("POST", endpoint, strings.NewReader(url.Values{"id": {consent.ID}, "csrf": {csrf}, "scope": consent.Scopes}.Encode()))
+			post, err := http.NewRequest("POST", endpoint, strings.NewReader(url.Values{"id": {string(consent.ID)}, "csrf": {csrf}, "scope": consent.Scopes}.Encode()))
 			check(t, err)
 			post.Header.Set("Origin", issuer)
 			post.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -421,7 +467,7 @@ func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue,
 				t.Fatal("code remained usable after lost acknowledgement")
 			}
 			issued := 0
-			_, err = admin.DeliverOrdered(ctx, 10, func(_ context.Context, e ax.Event) error {
+			_, err = admin.Outbox().DeliverOrdered(ctx, 10, func(_ context.Context, e ax.Event) error {
 				if e.Kind == ax.EventCodeExchanged {
 					issued++
 				}
@@ -500,7 +546,7 @@ func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue,
 				t.Fatalf("retries=%d grant notifications=%d", retries.Load(), len(refs))
 			}
 			var events []string
-			_, err := admin.DeliverOrdered(ctx, 10, func(_ context.Context, event ax.Event) error {
+			_, err := admin.Outbox().DeliverOrdered(ctx, 10, func(_ context.Context, event ax.Event) error {
 				events = append(events, event.Kind)
 				return nil
 			})
@@ -529,7 +575,7 @@ func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue,
 				}
 			}
 			assertActive(tok, true)
-			var ref string
+			var ref ax.GrantID
 			select {
 			case ref = <-refs:
 			default:
@@ -548,7 +594,7 @@ func exercise(t *testing.T, name, mode string, host *host, session n.TokenValue,
 					assertActive(tok, false)
 				}
 				for range 2 {
-					check(t, admin.RevokeGrant(ctx, ax.GrantID(ref)))
+					check(t, admin.RevokeGrant(ctx, ref))
 				}
 			case 1:
 				for _, on := range []bool{false, true} {
@@ -649,4 +695,17 @@ func newAdmin(t *testing.T, store ax.Store, issuers ...string) *ax.Admin {
 	a, err := ax.NewAdmin(issuer, store)
 	check(t, err)
 	return a
+}
+
+func staticClients(t *testing.T, entries []ax.StaticClient) ax.ClientRegistry {
+	t.Helper()
+	clients, err := ax.NewStaticClients(entries...)
+	check(t, err)
+	return clients
+}
+func signingKeys(t *testing.T, der []byte) ax.KeySet {
+	t.Helper()
+	keys, err := ax.NewRSAKeySet(der)
+	check(t, err)
+	return keys
 }

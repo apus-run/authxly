@@ -16,11 +16,13 @@ import (
 	"sync"
 	"time"
 
-	ax "github.com/apus-run/authxly"
-	"github.com/apus-run/authxly/storage/kv"
 	"github.com/apus-run/gala/components/db"
 	mysql "github.com/go-sql-driver/mysql"
 	"gorm.io/gorm"
+
+	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/check"
+	"github.com/apus-run/authxly/storage/kv"
 )
 
 const defaultTable = "authxly_kv"
@@ -47,9 +49,9 @@ var _ ax.Store = (*Store)(nil)
 // New creates an authxly.Store backed by a gala/components/db.Provider.
 // The caller retains ownership of the provider lifecycle and must call Migrate
 // explicitly before serving traffic.
-func New(provider db.Provider, opts ...Option) *Store {
-	if provider == nil {
-		panic("storage/db: nil gala db provider")
+func New(provider db.Provider, opts ...Option) (*Store, error) {
+	if check.Nil(provider) {
+		return nil, fmt.Errorf("storage/db: nil gala db provider: %w", ax.ErrInvalid)
 	}
 	s := &Store{
 		provider: provider,
@@ -61,10 +63,14 @@ func New(provider db.Provider, opts ...Option) *Store {
 		}
 	}
 	if !validIdentifier(s.table) {
-		panic("storage/db: invalid table name")
+		return nil, fmt.Errorf("storage/db: invalid table name: %w", ax.ErrInvalid)
 	}
-	s.Store = kv.New(driver{s})
-	return s
+	var err error
+	s.Store, err = kv.New(driver{s})
+	if err != nil {
+		return nil, err
+	}
+	return s, nil
 }
 
 func validIdentifier(name string) bool {

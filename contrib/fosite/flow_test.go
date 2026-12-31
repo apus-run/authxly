@@ -24,6 +24,7 @@ import (
 
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/internal/ledger"
+	"github.com/apus-run/authxly/internal/protocol"
 	dbstore "github.com/apus-run/authxly/storage/db"
 	"github.com/apus-run/authxly/storage/memory"
 )
@@ -33,7 +34,7 @@ const callback = "https://rp.example.org/callback"
 const second = "https://sign.example.org/callback"
 
 type input struct {
-	Cfg                       Config
+	Cfg                       flowConfig
 	Form, Auth, Fail, Barrier string
 }
 type result struct {
@@ -86,15 +87,22 @@ func exchange(in input) result {
 	r.Header.Set("Authorization", in.Auth)
 	w := httptest.NewRecorder()
 	st := probe{pgStore(db), in}
-	d := Dependencies{
+	d := protocol.Host{
 		Store: st,
-		Browser: ax.Browser{
-			Status: ax.StatusFunc(func(context.Context, string, string) (bool, error) { return true, nil }),
+		Browser: protocol.Browser{
+			Status: ax.StatusFunc(func(context.Context, ax.SessionRef, ax.SubjectID) (bool, error) { return true, nil }),
 			Policy: ax.PolicyFunc(func(context.Context, ax.Access) (bool, error) { return true, nil }),
 		},
 	}
-	must(c.prepareClients(&d))
-	_, token := c.tokenHandler(ledger.Ledger{Store: st, Issuer: c.Issuer, Registry: d.ClientRegistry}, d)
+	directory, err := ax.NewStaticClients(c.Clients...)
+	must(err)
+	d.ClientRegistry = directory
+	if len(c.Key) > 0 {
+		d.KeySet, err = ax.NewRSAKeySet(c.Key)
+		must(err)
+	}
+	runtime := providerConfig{Issuer: c.Issuer, Audience: c.Audience, Secret: c.Secret, host: protocol.Host{ClientRegistry: directory}}
+	_, token := runtime.tokenHandler(ledger.Ledger{Store: st, Issuer: c.Issuer, Registry: d.ClientRegistry}, d)
 	token(w, r)
 	return result{w.Code, os.Getpid(), w.Body.Bytes()}
 }
@@ -131,7 +139,35 @@ func runFlow(t *testing.T, db *sql.DB, backend ax.Store) {
 	mux := http.NewServeMux()
 	srv := httptest.NewTLSServer(ax.Wrap(mux))
 	defer srv.Close()
-	c := Config{Audience: "api", Issuer: srv.URL, Secret: random(), Key: x509.MarshalPKCS1PrivateKey(key), Clients: []Client{{Secret: random(), Client: ax.Client{Revision: "v1", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode}, Audiences: []string{"api"}, ID: "web", RedirectURIs: []string{callback}, Scopes: []string{"openid", "profile", "read"}}}, {Secret: random(), Client: ax.Client{Revision: "v1", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode}, Audiences: []string{"api"}, ID: "sign", RedirectURIs: []string{second}, Scopes: []string{"openid", "profile"}}}}}
+	c := flowConfig{
+		Audience: "api",
+		Issuer:   srv.URL,
+		Secret:   random(),
+		Key:      x509.MarshalPKCS1PrivateKey(key),
+		Clients: []ax.StaticClient{{
+			Secret: random(),
+			Client: ax.Client{
+				Revision:     "v1",
+				Enabled:      true,
+				GrantTypes:   []ax.GrantType{ax.GrantTypeAuthorizationCode},
+				Audiences:    []string{"api"},
+				ID:           "web",
+				RedirectURIs: []string{callback},
+				Scopes:       []string{"openid", "profile", "read"},
+			},
+		}, {
+			Secret: random(),
+			Client: ax.Client{
+				Revision:     "v1",
+				Enabled:      true,
+				GrantTypes:   []ax.GrantType{ax.GrantTypeAuthorizationCode},
+				Audiences:    []string{"api"},
+				ID:           "sign",
+				RedirectURIs: []string{second},
+				Scopes:       []string{"openid", "profile"},
+			},
+		}},
+	}
 	loginProof := random()
 	mux.HandleFunc("POST /test-login", func(w http.ResponseWriter, r *http.Request) {
 		if r.FormValue("proof") != loginProof {
@@ -142,12 +178,12 @@ func runFlow(t *testing.T, db *sql.DB, backend ax.Store) {
 		http.SetCookie(w, &http.Cookie{Name: "op", Value: string(token), Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
 		w.WriteHeader(204)
 	})
-	deps := Dependencies{
+	deps := protocol.Host{
 		Store: backend,
 		Claims: ax.ReadProfile(func(ctx context.Context, sub, _ string, _ []string) (ax.Profile, error) {
 			return ax.Profile{Name: "Display " + sub}, ctx.Err()
 		}),
-		Browser: ax.Browser{
+		Browser: protocol.Browser{
 			UI:     flowUI,
 			Login:  h.login,
 			Status: h,
@@ -155,11 +191,11 @@ func runFlow(t *testing.T, db *sql.DB, backend ax.Store) {
 		},
 	}
 	invalid := c
-	invalid.Clients = []Client{c.Clients[0], c.Clients[0]}
-	if _, e := New(invalid, deps); e == nil {
+	invalid.Clients = []ax.StaticClient{c.Clients[0], c.Clients[0]}
+	if _, e := newFlow(invalid, deps); e == nil {
 		t.Fatal("duplicate Client")
 	}
-	op, e := New(c, deps)
+	op, e := newFlow(c, deps)
 	must(e)
 	c.Clients[0].Scopes[0] = "changed-after-construction"
 	mux.Handle("/", op)
@@ -411,3 +447,36 @@ func assertReuse(t *testing.T, db *sql.DB, code string) {
 	}
 }
 func TestMemoryFlow(t *testing.T) { runFlow(t, nil, memory.New()) }
+
+// flowConfig is serialized into a fresh process for the database restart tests.
+type flowConfig struct {
+	Issuer, Audience, Secret string
+	Key                      []byte
+	VerificationKeys         [][]byte
+	Clients                  []ax.StaticClient
+}
+
+func newFlow(c flowConfig, h protocol.Host) (http.Handler, error) {
+	clients, err := ax.NewStaticClients(c.Clients...)
+	if err != nil {
+		return nil, err
+	}
+	keys, err := ax.NewRSAKeySet(c.Key, c.VerificationKeys...)
+	if err != nil {
+		return nil, err
+	}
+	a, err := ax.New(ax.Config{
+		Issuer:   c.Issuer,
+		Audience: c.Audience,
+		Clients:  clients,
+		Store:    h.Store,
+		Status:   h.Browser.Status,
+		Policy:   h.Browser.Policy,
+		Claims:   h.Claims,
+		Keys:     keys,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return New(a, Config{Secret: c.Secret, Browser: ax.Browser{Login: h.Browser.Login, UI: h.Browser.UI}})
+}

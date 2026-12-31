@@ -8,13 +8,15 @@ import (
 
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/internal/check"
+	"github.com/apus-run/authxly/model"
+	port "github.com/apus-run/authxly/store"
 )
 
 // Filter is the backend's ordered queue selection. A nonempty ID means
 // exact lookup. ReadyAt filters scheduled jobs and outstanding leases.
 // Lock requests a claim inside Update. Only unordered claims may skip locks.
 type Filter struct {
-	ax.QueueQuery
+	port.QueueQuery
 	ID               string
 	ReadyAt          time.Time
 	Lock, SkipLocked bool
@@ -22,8 +24,8 @@ type Filter struct {
 
 // Reader returns detached records and ordered native queue entries.
 type Reader interface {
-	ax.StateReader
-	Select(context.Context, Filter) ([]ax.Job, error)
+	port.StateReader
+	Select(context.Context, Filter) ([]port.Job, error)
 	Count(context.Context, string) (uint64, error)
 }
 
@@ -38,7 +40,7 @@ type Tx interface {
 	Delete(context.Context, string) error
 	Expire(context.Context, string, time.Time) error
 	Due(context.Context, time.Time, int) ([]string, error)
-	Push(context.Context, ax.Job) error
+	Push(context.Context, port.Job) error
 	Lease(ctx context.Context, queue, id, token string, until time.Time) error
 	Remove(ctx context.Context, queue, id string) error
 }
@@ -53,11 +55,11 @@ type Backend interface {
 
 type Store struct{ backend Backend }
 
-func New(b Backend) *Store {
+func New(b Backend) (*Store, error) {
 	if check.Nil(b) {
-		panic("authxly: missing backend")
+		return nil, ax.ErrInvalid
 	}
-	return &Store{backend: b}
+	return &Store{backend: b}, nil
 }
 
 func (s *Store) View(ctx context.Context, fn func(ax.Reader) error) error {
@@ -90,7 +92,7 @@ type mutation struct {
 	// Keep one owner and one credential per attempt. A retry constructs a
 	// fresh mutation and a view never consults these copies.
 	grant *ax.Grant
-	token *ax.Token
+	token *model.Token
 }
 
 func (t *mutation) check(ctx context.Context) error {
@@ -103,8 +105,8 @@ func (t *mutation) check(ctx context.Context) error {
 	return ctx.Err()
 }
 
-func (r records) State() ax.StateReader { return auxiliaryReader{r.raw} }
-func (t *mutation) StateTx() ax.StateTx { return auxiliary{t} }
+func (r records) State() port.StateReader { return auxiliaryReader{r.raw} }
+func (t *mutation) StateTx() port.StateTx { return auxiliary{t} }
 
 // Only the adapter can modify domain records and their secondary indexes.
 // The state port remains available for independent application receipts.

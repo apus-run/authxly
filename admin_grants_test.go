@@ -64,7 +64,7 @@ func TestAdminGrants(t *testing.T) {
 	if again, err := a.RevokeGrants(ctx, ax.GrantQuery{Subject: "alice"}, "again"); err != nil || again.Revoked != 0 {
 		t.Fatal(again, err)
 	}
-	if got, err := a.Outbox(ctx); err != nil || got.Pending != 6 {
+	if got, err := a.Outbox().Status(ctx); err != nil || got.Pending != 6 {
 		t.Fatal(got, err)
 	}
 	if got, err := a.Grants(ctx, ax.GrantQuery{Subject: "bob"}); err != nil || len(got.Grants) != 1 || !got.Grants[0].RevokedAt.IsZero() {

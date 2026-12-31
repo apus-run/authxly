@@ -19,6 +19,7 @@ import (
 	"golang.org/x/oauth2"
 
 	ax "github.com/apus-run/authxly"
+	f "github.com/apus-run/authxly/contrib/fosite"
 	"github.com/apus-run/authxly/storage/kv"
 	"github.com/apus-run/authxly/storage/memory"
 )
@@ -42,7 +43,8 @@ func runSSOM14(t *testing.T, engine string) {
 	admin := newAdmin(t, store)
 
 	// Register Client for web and sign before issuing grants so LogoutRedirectURIs are active.
-	_, err := admin.SaveClient(t.Context(), ax.Client{GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode},
+	_, err := admin.SaveClient(t.Context(), ax.Client{
+		GrantTypes:         []ax.GrantType{ax.GrantTypeAuthorizationCode},
 		ID:                 "web",
 		Enabled:            true,
 		RedirectURIs:       []string{callback},
@@ -51,7 +53,8 @@ func runSSOM14(t *testing.T, engine string) {
 		Audiences:          []string{"api"},
 	})
 	check(t, err)
-	_, err = admin.SaveClient(t.Context(), ax.Client{GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode},
+	_, err = admin.SaveClient(t.Context(), ax.Client{
+		GrantTypes:         []ax.GrantType{ax.GrantTypeAuthorizationCode},
 		ID:                 "sign",
 		Enabled:            true,
 		RedirectURIs:       []string{callback},
@@ -89,30 +92,28 @@ func runSSOM14(t *testing.T, engine string) {
 		if err != nil {
 			return ax.Identity{}, err
 		}
-		if v, ok := reauthByRef.Load(id.SessionRef); ok {
+		if v, ok := reauthByRef.Load(string(id.SessionRef)); ok {
 			fresh := v.(ax.Identity)
 			id.ReauthenticatedFor, id.AuthTime = fresh.ReauthenticatedFor, fresh.AuthTime
 		}
 		return id, nil
 	})
 
-	endSession := func(ctx context.Context, ref string) error {
+	endSession := func(ctx context.Context, ref ax.SessionRef) error {
 		if endFailNext.CompareAndSwap(true, false) {
 			return errors.New("host session timeout")
 		}
-		endedRefs.Store(ref, true)
-		if raw, ok := tokenBySession.Load(ref); ok {
+		endedRefs.Store(string(ref), true)
+		if raw, ok := tokenBySession.Load(string(ref)); ok {
 			return h.manager.Logout(ctx, raw.(n.TokenValue))
 		}
 		return nil
 	}
 
-	deps := ax.Dependencies{
-		Store: store,
-		Browser: ax.Browser{
-			Login:  loginWrapper,
-			Status: h,
-			Policy: h.policy,
+	deps := setup{
+		Config: ax.Config{Store: store, Status: h, Policy: h.policy},
+		HTTP: f.Config{Browser: ax.Browser{
+			Login: loginWrapper,
 			UI: testUI(func(w http.ResponseWriter, _ *http.Request, p ax.FormPrompt) {
 				if p.Kind == ax.PromptConsent {
 					consentCalls.Add(1)
@@ -126,7 +127,7 @@ func runSSOM14(t *testing.T, engine string) {
 			Logout: func(w http.ResponseWriter, _ *http.Request, v ax.LogoutConfirmation) {
 				_ = json.NewEncoder(w).Encode(v)
 			},
-		},
+		}},
 	}
 
 	srv := httptest.NewUnstartedServer(nil)
@@ -135,7 +136,7 @@ func runSSOM14(t *testing.T, engine string) {
 
 	registerSecret(t, admin, "web", secret)
 	registerSecret(t, admin, "sign", "b-"+secret)
-	deps.ClientRegistry = admin.Clients()
+	deps.Clients = admin.Clients()
 	srv.Config.Handler = build(t, engine, issuer, secret, deps)
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
@@ -236,7 +237,7 @@ func runSSOM14(t *testing.T, engine string) {
 	approveAndExchange := func(cl *http.Client, cfg oauth2.Config, state, nonce, verifier, loginPath string, consent ax.FormPrompt) (*oauth2.Token, string) {
 		t.Helper()
 		endpoint := issuer + loginPath
-		req, err := http.NewRequest(http.MethodPost, endpoint, strings.NewReader(url.Values{"id": {consent.ID}, "csrf": {consent.CSRF}, "scope": consent.Scopes}.Encode()))
+		req, err := http.NewRequest(http.MethodPost, endpoint, strings.NewReader(url.Values{"id": {string(consent.ID)}, "csrf": {consent.CSRF}, "scope": consent.Scopes}.Encode()))
 		check(t, err)
 		req.Header.Set("Origin", issuer)
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -321,7 +322,7 @@ func runSSOM14(t *testing.T, engine string) {
 	setOPCookie(otherBrowser, sess1)
 	{
 		endpoint := issuer + lpA
-		req, err := http.NewRequest(http.MethodPost, endpoint, strings.NewReader(url.Values{"id": {consentA.ID}, "csrf": {consentA.CSRF}, "scope": consentA.Scopes}.Encode()))
+		req, err := http.NewRequest(http.MethodPost, endpoint, strings.NewReader(url.Values{"id": {string(consentA.ID)}, "csrf": {consentA.CSRF}, "scope": consentA.Scopes}.Encode()))
 		check(t, err)
 		req.Header.Set("Origin", issuer)
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")

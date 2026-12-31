@@ -1,4 +1,4 @@
-package ledger
+package model
 
 // Endpoint identifies an operation independently of its URL and HTTP method.
 type Endpoint string

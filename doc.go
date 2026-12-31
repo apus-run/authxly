@@ -10,22 +10,23 @@
 // native OP storage. Keep their complete HTTP handlers for browser routes.
 // Pass [EndpointMiddleware] at construction for named endpoints.
 // [Wrap] applies standard middleware to the entire HTTP handler.
-// [Dependencies] groups [Browser], [Tokens] and [Extensions].
+// [New] binds [Config] once. Share the resulting [Authority] across
+// protocol routes, trusted interactions and administrative operations.
 //
-// [NewInteractions] is for trusted login and consent code. Standard
+// [Authority.Interactions] is for trusted login and consent code. Standard
 // server-rendered pages can use [FormUI] and [FormPrompt] directly.
 //
 // # State, reliability, and recovery
 //
 // Use a dedicated store per tenant, issuer, and engine. KV-backed stores
 // can use storage/kv.Namespace. [Store.View] reads a snapshot of [Grant],
-// [Token] and [Interaction]. [Store.Update] commits transitions and events
+// model.Token and model.Interaction. [Store.Update] commits transitions and events
 // together. [Store.DeleteExpired] bounds cleanup across record types.
 // On [ErrCommitUnknown], never return
 // a credential or replay issuance. [UpdateOnce] deduplicates local consumer
 // work by immutable operation ID. Use [Checkpoint] and [Ready] to guard
-// against stale snapshot rollbacks, [Admin.Backfill] for legacy index
-// migration, and [Admin.Reclaim] for sharded exact-digest archival.
+// against stale snapshot rollbacks, [Maintenance.RebuildParticipants] for legacy index
+// migration, and [Maintenance.ArchiveReceipt] for sharded exact-digest archival.
 // [NewAdmin] binds management to an issuer and store. Use [Admin.Worker]
 // for scheduled maintenance or call [Worker.RunOnce] from the host.
 package authxly

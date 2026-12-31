@@ -45,7 +45,7 @@ func ExampleAdmin_Worker() {
 		panic(err)
 	}
 	worker, err := admin.Worker(ax.WorkerConfig{
-		EndSession: func(_ context.Context, ref string) error {
+		EndSession: func(_ context.Context, ref ax.SessionRef) error {
 			// Replace this with an idempotent call to the host session store.
 			fmt.Println("end", ref)
 			return nil

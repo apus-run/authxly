@@ -41,7 +41,7 @@ func TestRetentionInventory(t *testing.T) {
 	yes(result.Issued, err)
 	check(l.RevokeGrant(ctx, "stay"))
 	check(l.RevokeSession(ctx, "leave"))
-	_, err = l.RetryLogouts(ctx, 10, func(context.Context, string) error { return nil })
+	_, err = l.RetryLogouts(ctx, 10, func(context.Context, ax.SessionRef) error { return nil })
 	check(err)
 	_, err = l.DeliverLogoutJobs(ctx, 10, func(context.Context, ax.LogoutJob) error { return nil })
 	check(err)

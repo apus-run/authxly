@@ -13,12 +13,14 @@ import (
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
+	galardb "github.com/apus-run/gala/components/rdb"
+	"github.com/redis/go-redis/v9"
+
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/internal/storebench"
 	"github.com/apus-run/authxly/storage/kv"
+	port "github.com/apus-run/authxly/store"
 	"github.com/apus-run/authxly/storetest"
-	galardb "github.com/apus-run/gala/components/rdb"
-	"github.com/redis/go-redis/v9"
 )
 
 func openMiniRedisStore(t testing.TB, opts ...Option) (*Store, *miniredis.Miniredis) {
@@ -29,7 +31,11 @@ func openMiniRedisStore(t testing.TB, opts ...Option) (*Store, *miniredis.Minire
 		t.Fatalf("open rdb provider: %v", err)
 	}
 	t.Cleanup(func() { _ = p.Close() })
-	return New(p, opts...), mr
+	s, err := New(p, opts...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, mr
 }
 
 func TestRedisContract(t *testing.T) {
@@ -47,18 +53,18 @@ func TestRealRedisContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer p.Close()
-	s := New(p, WithPrefix(rand.Text()))
+	s, err := New(p, WithPrefix(rand.Text()))
+	if err != nil {
+		t.Fatal(err)
+	}
 	storetest.Run(t, func() ax.Store { return kv.Namespace(s, rand.Text()) })
 }
 
 func TestRejectInvalidConfig(t *testing.T) {
 	t.Run("nil provider", func(t *testing.T) {
-		defer func() {
-			if recover() == nil {
-				t.Fatal("expected panic on nil provider")
-			}
-		}()
-		New(nil)
+		if s, err := New(nil); s != nil || !errors.Is(err, ax.ErrInvalid) {
+			t.Fatalf("invalid configuration: %v %v", s, err)
+		}
 	})
 
 	mr := miniredis.RunT(t)
@@ -70,12 +76,9 @@ func TestRejectInvalidConfig(t *testing.T) {
 
 	for _, bad := range []string{"", "{bad}", "a b"} {
 		t.Run("prefix_"+bad, func(t *testing.T) {
-			defer func() {
-				if recover() == nil {
-					t.Fatalf("expected panic for invalid prefix %q", bad)
-				}
-			}()
-			New(p, WithPrefix(bad))
+			if s, err := New(p, WithPrefix(bad)); s != nil || !errors.Is(err, ax.ErrInvalid) {
+				t.Fatalf("invalid configuration: %v %v", s, err)
+			}
 		})
 	}
 }
@@ -116,7 +119,10 @@ func TestLostCommitReply(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = p.Close() })
-	s := New(p)
+	s, err := New(p)
+	if err != nil {
+		t.Fatal(err)
+	}
 	calls := 0
 	err = s.Update(t.Context(), func(tx ax.Tx) error {
 		calls++
@@ -146,7 +152,10 @@ func TestRedisClusterContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer p.Close()
-	s := New(p, WithPrefix(rand.Text()))
+	s, err := New(p, WithPrefix(rand.Text()))
+	if err != nil {
+		t.Fatal(err)
+	}
 	storetest.Run(t, func() ax.Store { return kv.Namespace(s, rand.Text()) })
 }
 
@@ -165,7 +174,7 @@ func TestDeferredBacklog(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := s.Update(ctx, func(tx ax.Tx) error {
-		jobs, err := tx.Claim(ctx, ax.Claim{Queue: "q", Now: now, Lease: time.Minute, Limit: 1})
+		jobs, err := tx.Claim(ctx, port.Claim{Queue: "q", Now: now, Lease: time.Minute, Limit: 1})
 		if err != nil {
 			return err
 		}

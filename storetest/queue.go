@@ -8,6 +8,7 @@ import (
 	"time"
 
 	ax "github.com/apus-run/authxly"
+	port "github.com/apus-run/authxly/store"
 )
 
 func queue(t *testing.T, s ax.Store) {
@@ -42,11 +43,11 @@ func queue(t *testing.T, s ax.Store) {
 		t.Fatal(err)
 	}
 	run(seed)
-	claim := func(ordered bool, limit int) []ax.Job {
-		var jobs []ax.Job
+	claim := func(ordered bool, limit int) []port.Job {
+		var jobs []port.Job
 		run(func(tx ax.Tx) error {
 			var err error
-			jobs, err = tx.Claim(c, ax.Claim{Queue: "q", Now: now, Limit: limit, Lease: time.Minute, Ordered: ordered})
+			jobs, err = tx.Claim(c, port.Claim{Queue: "q", Now: now, Limit: limit, Lease: time.Minute, Ordered: ordered})
 			return err
 		})
 		return jobs
@@ -64,7 +65,7 @@ func queue(t *testing.T, s ax.Store) {
 		t.Fatal(rest)
 	}
 	if err := s.View(c, func(r ax.Reader) error {
-		page, err := r.Jobs(c, ax.QueueQuery{Queue: "q", After: first[0].Position, Limit: 1})
+		page, err := r.Jobs(c, port.QueueQuery{Queue: "q", After: first[0].Position, Limit: 1})
 		if err == nil && (len(page) != 1 || page[0].Lease != "" || page[0].ID != rest[0].ID) {
 			return errors.New("queue cursor or lease disclosure")
 		}
@@ -129,10 +130,10 @@ func concurrentClaims(t *testing.T, s ax.Store) {
 	for range 4 {
 		wg.Go(func() {
 			for {
-				var jobs []ax.Job
+				var jobs []port.Job
 				if err := s.Update(c, func(tx ax.Tx) error {
 					var err error
-					jobs, err = tx.Claim(c, ax.Claim{Queue: "batch", Now: time.Now(), Limit: 2, Lease: time.Minute})
+					jobs, err = tx.Claim(c, port.Claim{Queue: "batch", Now: time.Now(), Limit: 2, Lease: time.Minute})
 					return err
 				}); err != nil {
 					t.Error(err)
@@ -160,8 +161,8 @@ func concurrentClaims(t *testing.T, s ax.Store) {
 func queueOverlay(t *testing.T, s ax.Store) {
 	c := t.Context()
 	now := time.Unix(1800000000, 0)
-	claim := ax.Claim{Queue: "overlay", Limit: 1, Now: now, Lease: time.Minute}
-	var head ax.Job
+	claim := port.Claim{Queue: "overlay", Limit: 1, Now: now, Lease: time.Minute}
+	var head port.Job
 	if err := s.Update(c, func(tx ax.Tx) error {
 		if err := tx.StateTx().Expire(c, "missing", now); err != nil {
 			return err
@@ -214,7 +215,7 @@ func queueOverlay(t *testing.T, s ax.Store) {
 		if err := tx.Ack(c, jobs[0], now); err != nil {
 			return err
 		}
-		left, err := tx.Jobs(c, ax.QueueQuery{Queue: claim.Queue, Limit: 2})
+		left, err := tx.Jobs(c, port.QueueQuery{Queue: claim.Queue, Limit: 2})
 		if err != nil {
 			return err
 		}
@@ -227,7 +228,7 @@ func queueOverlay(t *testing.T, s ax.Store) {
 		t.Fatal(err)
 	}
 	if err := s.View(c, func(r ax.Reader) error {
-		page, err := r.Jobs(c, ax.QueueQuery{Queue: claim.Queue, Limit: 1})
+		page, err := r.Jobs(c, port.QueueQuery{Queue: claim.Queue, Limit: 1})
 		if err == nil && (len(page) != 1 || page[0].Position != cursor) {
 			return errors.New("position changed after commit")
 		}

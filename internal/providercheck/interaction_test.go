@@ -15,6 +15,7 @@ import (
 	"golang.org/x/oauth2"
 
 	ax "github.com/apus-run/authxly"
+	f "github.com/apus-run/authxly/contrib/fosite"
 	"github.com/apus-run/authxly/storage/memory"
 )
 
@@ -64,35 +65,48 @@ func TestPartialConsent(t *testing.T) {
 			const issuer = "https://id.example"
 			secret := oauth2.GenerateVerifier()
 			scopes := []string{"openid", "profile", "email"}
-			reg, err := ax.NewStaticClients(ax.StaticClient{Secret: secret, Client: ax.Client{ID: "web", Revision: "v1", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode}, Audiences: []string{"api"}, Scopes: scopes, RedirectURIs: []string{callback}}})
+			reg, err := ax.NewStaticClients(ax.StaticClient{
+				Secret: secret,
+				Client: ax.Client{
+					ID:           "web",
+					Revision:     "v1",
+					Enabled:      true,
+					GrantTypes:   []ax.GrantType{ax.GrantTypeAuthorizationCode},
+					Audiences:    []string{"api"},
+					Scopes:       scopes,
+					RedirectURIs: []string{callback},
+				},
+			})
 			check(t, err)
 			var issued []string
 			denied := "email"
 			origin := issuer
 			store := memory.New()
 			at := time.Now().UTC().Add(-time.Minute)
-			deps := ax.Dependencies{
-				Store:          store,
-				ClientRegistry: reg,
-				Claims: ax.ReadProfile(func(context.Context, string, string, []string) (ax.Profile, error) {
-					t.Fatal("released unapproved claims")
-					return ax.Profile{}, nil
-				}),
-				Browser: ax.Browser{
+			deps := setup{
+				Config: ax.Config{
+					Store:   store,
+					Clients: reg,
+					Claims: ax.ReadProfile(func(context.Context, string, string, []string) (ax.Profile, error) {
+						t.Fatal("released unapproved claims")
+						return ax.Profile{}, nil
+					}),
 					Consents: newAdmin(t, store).Consents(),
+					Status:   ax.StatusFunc(func(context.Context, ax.SessionRef, ax.SubjectID) (bool, error) { return true, nil }),
+					Policy: ax.DecisionFunc(func(_ context.Context, a ax.Access) (ax.Decision, error) {
+						return ax.Decision{Scopes: slices.DeleteFunc(a.Scopes, func(s string) bool { return s == denied })}, nil
+					}),
+					Tokens: ax.Tokens{ResourceAuth: resource},
+				},
+				HTTP: f.Config{Browser: ax.Browser{
 					UI: ax.FormUI("/choose", func(w http.ResponseWriter, _ *http.Request, p ax.FormPrompt) {
 						_ = json.NewEncoder(w).Encode(p)
 					}),
 					Login: ax.CurrentFunc(func(*http.Request) (ax.Identity, error) {
 						return ax.Identity{Subject: "alice", SessionRef: "session", AuthTime: at, ACR: "level2", AMR: []string{"pwd", "otp"}}, nil
 					}),
-					Status: ax.StatusFunc(func(context.Context, string, string) (bool, error) { return true, nil }),
-					Policy: ax.DecisionFunc(func(_ context.Context, a ax.Access) (ax.Decision, error) {
-						return ax.Decision{Scopes: slices.DeleteFunc(a.Scopes, func(s string) bool { return s == denied })}, nil
-					}),
-					GrantIssued: func(_ context.Context, _ string, a ax.Access) { issued = a.Scopes },
-				},
-				Tokens: ax.Tokens{ResourceAuth: resource},
+					GrantIssued: func(_ context.Context, _ ax.GrantID, a ax.Access) { issued = a.Scopes },
+				}},
 			}
 			h := build(t, engine, issuer, secret, deps)
 			var cookies []*http.Cookie
@@ -149,7 +163,7 @@ func TestPartialConsent(t *testing.T) {
 				t.Fatalf("prompt scopes %v", p.Scopes)
 			}
 			post := func(selected ...string) *httptest.ResponseRecorder {
-				return call(issuer+"/choose", url.Values{"id": {p.ID}, "csrf": {p.CSRF}, "scope": selected, "remember": {"yes"}, "decision": {"approve"}}, "")
+				return call(issuer+"/choose", url.Values{"id": {string(p.ID)}, "csrf": {p.CSRF}, "scope": selected, "remember": {"yes"}, "decision": {"approve"}}, "")
 			}
 			for _, invalid := range [][]string{nil, {"profile"}, {"openid", "openid"}, {"openid", "email"}} {
 				if w := post(invalid...); w.Code != 403 || w.Header().Get("Location") != "" || issued != nil {
@@ -266,7 +280,7 @@ func follow(t *testing.T, cl *http.Client, res *http.Response) *http.Response {
 
 func resume(t *testing.T, cl *http.Client, issuer string, p ax.FormPrompt, path string) *http.Response {
 	t.Helper()
-	req, err := http.NewRequest("POST", issuer+path, strings.NewReader(url.Values{"action": {"resume"}, "id": {p.ID}, "csrf": {p.CSRF}}.Encode()))
+	req, err := http.NewRequest("POST", issuer+path, strings.NewReader(url.Values{"action": {"resume"}, "id": {string(p.ID)}, "csrf": {p.CSRF}}.Encode()))
 	check(t, err)
 	req.Header.Set("Origin", issuer)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")

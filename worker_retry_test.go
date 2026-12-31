@@ -37,8 +37,8 @@ func TestWorkerLogoutRetry(t *testing.T) {
 			}
 			w, err := a.Worker(ax.WorkerConfig{
 				Retry:        ax.RetryPolicy{MaxAttempts: 1, InitialDelay: 2 * time.Second, MaxDelay: 3 * time.Second},
-				EndSession:   func(_ context.Context, ref string) error { return call("end-", ref) },
-				NotifyLogout: func(_ context.Context, j ax.LogoutJob) error { return call("notify-", j.SessionRef) },
+				EndSession:   func(_ context.Context, ref ax.SessionRef) error { return call("end-", string(ref)) },
+				NotifyLogout: func(_ context.Context, j ax.LogoutJob) error { return call("notify-", string(j.SessionRef)) },
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -57,7 +57,7 @@ func TestWorkerLogoutRetry(t *testing.T) {
 		run(2)
 		time.Sleep(time.Nanosecond)
 		run(3)
-		if stats, err := a.Outbox(ctx); err != nil || stats.Dead != 0 {
+		if stats, err := a.Outbox().Status(ctx); err != nil || stats.Dead != 0 {
 			t.Fatal(stats, err)
 		}
 		if pending, err := a.LogoutPending(ctx, "slow"); err != nil || pending {

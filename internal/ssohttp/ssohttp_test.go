@@ -15,6 +15,7 @@ import (
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/internal/interaction"
 	"github.com/apus-run/authxly/internal/ledger"
+	"github.com/apus-run/authxly/internal/protocol"
 	"github.com/apus-run/authxly/storage/memory"
 )
 
@@ -114,22 +115,22 @@ func TestLogoutServiceEndToEnd(t *testing.T) {
 
 	var failEnd atomic.Bool
 	var endedRef atomic.Value
-	deps := ax.Dependencies{
+	deps := protocol.Host{
 		ClientRegistry: book,
 		Store:          store,
-		Browser: ax.Browser{
+		Browser: protocol.Browser{
 			Login: ax.CurrentFunc(func(r *http.Request) (ax.Identity, error) {
 				c, err := r.Cookie("op")
 				if err != nil || c.Value == "" {
 					return ax.Identity{}, ax.ErrDenied
 				}
-				return ax.Identity{Subject: "alice", SessionRef: c.Value, AuthTime: time.Now().Add(-time.Minute)}, nil
+				return ax.Identity{Subject: "alice", SessionRef: ax.SessionRef(c.Value), AuthTime: time.Now().Add(-time.Minute)}, nil
 			}),
-			EndSession: func(_ context.Context, ref string) error {
+			EndSession: func(_ context.Context, ref ax.SessionRef) error {
 				if failEnd.Load() {
 					return context.DeadlineExceeded
 				}
-				endedRef.Store(ref)
+				endedRef.Store(string(ref))
 				return nil
 			},
 			Logout: func(w http.ResponseWriter, _ *http.Request, v ax.LogoutConfirmation) {

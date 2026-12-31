@@ -47,7 +47,7 @@ func TestWorkerCatchesUpWithoutPollingDelay(t *testing.T) {
 		if got := <-done; got != stop || n != 1000 || time.Since(start) != 0 {
 			t.Fatal(got, n, time.Since(start))
 		}
-		if q, err := admin.Outbox(t.Context()); err != nil || q.Pending != 0 {
+		if q, err := admin.Outbox().Status(t.Context()); err != nil || q.Pending != 0 {
 			t.Fatal(q, err)
 		}
 	})
@@ -86,7 +86,7 @@ func TestWorkerIndependentQueues(t *testing.T) {
 		go func() { done <- w.Run(ctx) }()
 		time.Sleep(8 * time.Second)
 		synctest.Wait()
-		stats, err := admin.Outbox(ctx)
+		stats, err := admin.Outbox().Status(ctx)
 		cancel()
 		cause := <-done
 		// OCC contention can add jitter to each otherwise exact interval.

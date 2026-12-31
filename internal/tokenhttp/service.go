@@ -14,10 +14,11 @@ import (
 
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/internal/ledger"
+	"github.com/apus-run/authxly/internal/protocol"
 )
 
 type Service struct {
-	Host         ax.Dependencies
+	Host         protocol.Host
 	Issuer       func(*http.Request) string
 	Client       func(context.Context, string, string) error
 	PublicClient func(context.Context, string) error
@@ -196,7 +197,7 @@ func (s Service) Handler(revoke bool) http.HandlerFunc {
 			kind = "refresh_token"
 		}
 		a := token.Access()
-		if token.ID == "" || a.Audience != audience || sub != "" && sub != a.Subject || time.Now().Unix() >= token.Expires.Unix() {
+		if token.ID == "" || a.Audience != audience || sub != "" && sub != string(a.Subject) || time.Now().Unix() >= token.Expires.Unix() {
 			inactive()
 			return
 		}

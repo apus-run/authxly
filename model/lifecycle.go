@@ -1,4 +1,4 @@
-package ledger
+package model
 
 import (
 	"slices"
@@ -11,7 +11,7 @@ func (g Grant) Active(now time.Time) bool {
 	return !g.ActivatedAt.IsZero() && !now.Before(g.ActivatedAt) && g.RevokedAt.IsZero() && now.Before(g.ExpiresAt)
 }
 
-func (g Grant) validParent() bool {
+func (g Grant) ValidParent() bool {
 	p := g.Parent
 	return g.GrantType == GrantTypeTokenExchange && p.GrantID != "" && p.GrantID != g.ID && p.TokenHash != "" &&
 		p.Depth > 0 && p.Depth <= maxExchangeDepth && (p.ActorSubject == "") == (p.ActorClientID == "")
@@ -21,7 +21,7 @@ func (g Grant) validParent() bool {
 // A code waits for redemption. Direct issues start active.
 func (g Grant) ValidateCreation() error {
 	if g.GrantType == GrantTypeTokenExchange {
-		if !g.validParent() {
+		if !g.ValidParent() {
 			return ErrInvalid
 		}
 	} else if g.Parent != (ParentRef{}) {

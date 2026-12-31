@@ -158,7 +158,7 @@ func TestLedgerLogoutIsolationAndRetry(t *testing.T) {
 
 	// Simulate EndSession timeout -> barrier & pending remain; user logs in again as S3 (A18).
 	issue("s3", "p3", "c3", "t3")
-	if err := l.RetryLogout(ctx, "s1", func(context.Context, string) error {
+	if err := l.RetryLogout(ctx, "s1", func(context.Context, ax.SessionRef) error {
 		return context.DeadlineExceeded
 	}); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("retry timeout err = %v, want DeadlineExceeded", err)
@@ -169,8 +169,8 @@ func TestLedgerLogoutIsolationAndRetry(t *testing.T) {
 
 	// Retry succeeds for exact S1 only; S2 and S3 remain active.
 	var ended []string
-	if err := l.RetryLogout(ctx, "s1", func(_ context.Context, ref string) error {
-		ended = append(ended, ref)
+	if err := l.RetryLogout(ctx, "s1", func(_ context.Context, ref ax.SessionRef) error {
+		ended = append(ended, string(ref))
 		return nil
 	}); err != nil {
 		t.Fatalf("retry end session: %v", err)

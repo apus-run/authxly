@@ -61,14 +61,14 @@ func (b *testSessionBox) Current(r *http.Request) (ax.Identity, error) {
 	if !ok {
 		return ax.Identity{}, ax.ErrDenied
 	}
-	return ax.Identity{Subject: s.Subject, SessionRef: s.Ref, AuthTime: s.AuthTime}, nil
+	return ax.Identity{Subject: ax.SubjectID(s.Subject), SessionRef: ax.SessionRef(s.Ref), AuthTime: s.AuthTime}, nil
 }
 
-func (b *testSessionBox) Active(_ context.Context, ref, sub string) (bool, error) {
+func (b *testSessionBox) Active(_ context.Context, ref ax.SessionRef, sub ax.SubjectID) (bool, error) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	for _, s := range b.sessions {
-		if s.Ref == ref && s.Subject == sub {
+		if s.Ref == string(ref) && s.Subject == string(sub) {
 			return true, nil
 		}
 	}
@@ -95,34 +95,39 @@ func TestP2M3UpstreamOIDCFederation(t *testing.T) {
 	upKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	check(t, err)
 	emailVerified := true
-	upOP, err := f.New(f.Config{
-		Issuer:   upIssuer,
-		Audience: "up-api",
-		Key:      x509.MarshalPKCS1PrivateKey(upKey),
-		Secret:   oauth2.GenerateVerifier(),
-		Clients: []f.Client{{Secret: upClientSecret, Client: ax.Client{Revision: "v1", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode}, Audiences: []string{"up-api"},
+	upOPDeps := setup{
+		Config: ax.Config{
+			Store: kv.Namespace(sharedStore, "upstream-op"),
+			Claims: ax.ReadProfile(func(_ context.Context, sub, _ string, _ []string) (ax.Profile, error) {
+				// Both upstream-alice and upstream-bob share the exact same verified email!
+				return ax.Profile{
+					Name:          "User " + sub,
+					Email:         "alice@example.org",
+					EmailVerified: &emailVerified,
+				}, nil
+			}),
+			Status: upSessions,
+			Policy: ax.PolicyFunc(func(_ context.Context, _ ax.Access) (bool, error) { return true, nil }),
+		},
+		HTTP: f.Config{Browser: ax.Browser{Login: upSessions, UI: testUI(nil)}},
+	}
+	upOPDeps.Clients = staticClients(t, []ax.StaticClient{{
+		Secret: upClientSecret,
+		Client: ax.Client{
+			Revision:     "v1",
+			Enabled:      true,
+			GrantTypes:   []ax.GrantType{ax.GrantTypeAuthorizationCode},
+			Audiences:    []string{"up-api"},
 			ID:           "downstream-op",
 			RedirectURIs: []string{downUpstreamCallback},
 
 			Scopes: []string{"openid", "profile", "email"},
-		}}},
-	}, ax.Dependencies{
-		Store: kv.Namespace(sharedStore, "upstream-op"),
-		Claims: ax.ReadProfile(func(_ context.Context, sub, _ string, _ []string) (ax.Profile, error) {
-			// Both upstream-alice and upstream-bob share the exact same verified email!
-			return ax.Profile{
-				Name:          "User " + sub,
-				Email:         "alice@example.org",
-				EmailVerified: &emailVerified,
-			}, nil
-		}),
-		Browser: ax.Browser{
-			Login:  upSessions,
-			Status: upSessions,
-			Policy: ax.PolicyFunc(func(_ context.Context, _ ax.Access) (bool, error) { return true, nil }),
-			UI:     testUI(nil),
 		},
-	})
+	}})
+	upOPDeps.Audience = "up-api"
+	upOPDeps.Keys = signingKeys(t, x509.MarshalPKCS1PrivateKey(upKey))
+	upOPDeps.HTTP.Secret = oauth2.GenerateVerifier()
+	upOP, err := f.New(upOPDeps.authority(t, upIssuer), upOPDeps.HTTP)
 	check(t, err)
 	upSrv.Config.Handler = upOP
 	upSrv.StartTLS()
@@ -153,26 +158,17 @@ func TestP2M3UpstreamOIDCFederation(t *testing.T) {
 	downKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	check(t, err)
 	downWebSecret := oauth2.GenerateVerifier()
-	downOP, err := f.New(f.Config{
-		Issuer:   downIssuer,
-		Audience: "down-api",
-		Key:      x509.MarshalPKCS1PrivateKey(downKey),
-		Secret:   oauth2.GenerateVerifier(),
-		Clients: []f.Client{{Secret: downWebSecret, Client: ax.Client{Revision: "v1", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode}, Audiences: []string{"down-api"},
-			ID:           "web",
-			RedirectURIs: []string{callback},
-
-			Scopes: []string{"openid", "profile"},
-		}}},
-	}, ax.Dependencies{
-		Store: kv.Namespace(sharedStore, "downstream-op/protocol"),
-		Claims: ax.ReadProfile(func(_ context.Context, sub, _ string, _ []string) (ax.Profile, error) {
-			return ax.Profile{Name: "Local " + sub}, nil
-		}),
-		Browser: ax.Browser{
-			Login:  downSessions,
+	downOPDeps := setup{
+		Config: ax.Config{
+			Store: kv.Namespace(sharedStore, "downstream-op/protocol"),
+			Claims: ax.ReadProfile(func(_ context.Context, sub, _ string, _ []string) (ax.Profile, error) {
+				return ax.Profile{Name: "Local " + sub}, nil
+			}),
 			Status: downSessions,
 			Policy: ax.PolicyFunc(func(_ context.Context, a ax.Access) (bool, error) { return a.Subject == "local-alice", nil }),
+		},
+		HTTP: f.Config{Browser: ax.Browser{
+			Login: downSessions,
 			UI: testUI(func(w http.ResponseWriter, r *http.Request, p ax.FormPrompt) {
 				if p.Kind != ax.PromptConsent {
 					if _, err := r.Cookie("down_op"); err != nil {
@@ -182,8 +178,25 @@ func TestP2M3UpstreamOIDCFederation(t *testing.T) {
 				}
 				_ = json.NewEncoder(w).Encode(p)
 			}),
+		}},
+	}
+	downOPDeps.Clients = staticClients(t, []ax.StaticClient{{
+		Secret: downWebSecret,
+		Client: ax.Client{
+			Revision:     "v1",
+			Enabled:      true,
+			GrantTypes:   []ax.GrantType{ax.GrantTypeAuthorizationCode},
+			Audiences:    []string{"down-api"},
+			ID:           "web",
+			RedirectURIs: []string{callback},
+
+			Scopes: []string{"openid", "profile"},
 		},
-	})
+	}})
+	downOPDeps.Audience = "down-api"
+	downOPDeps.Keys = signingKeys(t, x509.MarshalPKCS1PrivateKey(downKey))
+	downOPDeps.HTTP.Secret = oauth2.GenerateVerifier()
+	downOP, err := f.New(downOPDeps.authority(t, downIssuer), downOPDeps.HTTP)
 	check(t, err)
 
 	downMux := http.NewServeMux()
@@ -276,7 +289,7 @@ func TestP2M3UpstreamOIDCFederation(t *testing.T) {
 
 		// 3. User approves upstream consent -> 303 to downstream /upstream/callback.
 		upApp, err := http.NewRequest(http.MethodPost, upIssuer+"/choose", strings.NewReader(url.Values{
-			"id": {upConsent.ID}, "csrf": {upConsent.CSRF}, "scope": upConsent.Scopes,
+			"id": {string(upConsent.ID)}, "csrf": {upConsent.CSRF}, "scope": upConsent.Scopes,
 		}.Encode()))
 		check(t, err)
 		upApp.Header.Set("Origin", upIssuer)
@@ -318,7 +331,7 @@ func TestP2M3UpstreamOIDCFederation(t *testing.T) {
 
 		// 6. User approves downstream consent -> 303 to RP callback with code.
 		downApp, err := http.NewRequest(http.MethodPost, downIssuer+"/choose", strings.NewReader(url.Values{
-			"id": {downConsent.ID}, "csrf": {downConsent.CSRF}, "scope": downConsent.Scopes,
+			"id": {string(downConsent.ID)}, "csrf": {downConsent.CSRF}, "scope": downConsent.Scopes,
 		}.Encode()))
 		check(t, err)
 		downApp.Header.Set("Origin", downIssuer)
@@ -370,7 +383,7 @@ func TestP2M3UpstreamOIDCFederation(t *testing.T) {
 		r2.Body.Close()
 
 		upApp, err := http.NewRequest(http.MethodPost, upIssuer+"/choose", strings.NewReader(url.Values{
-			"id": {upConsent.ID}, "csrf": {upConsent.CSRF}, "scope": upConsent.Scopes,
+			"id": {string(upConsent.ID)}, "csrf": {upConsent.CSRF}, "scope": upConsent.Scopes,
 		}.Encode()))
 		check(t, err)
 		upApp.Header.Set("Origin", upIssuer)

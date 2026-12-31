@@ -19,6 +19,7 @@ import (
 	"golang.org/x/oauth2"
 
 	ax "github.com/apus-run/authxly"
+	f "github.com/apus-run/authxly/contrib/fosite"
 	"github.com/apus-run/authxly/storage/memory"
 )
 
@@ -113,23 +114,17 @@ func TestDependencyOutages(t *testing.T) {
 
 func outageProvider(t *testing.T, engine, issuer, secret string, fail func(string) bool) http.Handler {
 	t.Helper()
-	deps := ax.Dependencies{
-		Store:          memory.New(),
-		ClientRegistry: outageClients{testClients(t, secret), fail},
-		Claims: ax.ReadProfile(func(context.Context, string, string, []string) (ax.Profile, error) {
-			if fail("profile") {
-				return ax.Profile{}, unavailable
-			}
-			return ax.Profile{Name: "Alice"}, nil
-		}),
-		Browser: ax.Browser{
-			Login: ax.CurrentFunc(func(*http.Request) (ax.Identity, error) {
-				if fail("login") {
-					return ax.Identity{}, unavailable
+	deps := setup{
+		Config: ax.Config{
+			Store:   memory.New(),
+			Clients: outageClients{testClients(t, secret), fail},
+			Claims: ax.ReadProfile(func(context.Context, string, string, []string) (ax.Profile, error) {
+				if fail("profile") {
+					return ax.Profile{}, unavailable
 				}
-				return ax.Identity{Subject: "alice", SessionRef: "sid", AuthTime: time.Now().UTC()}, nil
+				return ax.Profile{Name: "Alice"}, nil
 			}),
-			Status: ax.StatusFunc(func(context.Context, string, string) (bool, error) {
+			Status: ax.StatusFunc(func(context.Context, ax.SessionRef, ax.SubjectID) (bool, error) {
 				if fail("status") {
 					return false, unavailable
 				}
@@ -141,20 +136,28 @@ func outageProvider(t *testing.T, engine, issuer, secret string, fail func(strin
 				}
 				return true, nil
 			}),
+			Tokens: ax.Tokens{
+				ResourceAuth: func(ctx context.Context, id, pass string) (string, error) {
+					if fail("resource") {
+						return "", unavailable
+					}
+					return resource(ctx, id, pass)
+				},
+			},
+		},
+		HTTP: f.Config{Browser: ax.Browser{
+			Login: ax.CurrentFunc(func(*http.Request) (ax.Identity, error) {
+				if fail("login") {
+					return ax.Identity{}, unavailable
+				}
+				return ax.Identity{Subject: "alice", SessionRef: "sid", AuthTime: time.Now().UTC()}, nil
+			}),
 			UI: testUI(nil),
 			Logout: func(w http.ResponseWriter, _ *http.Request, c ax.LogoutConfirmation) {
 				_ = json.NewEncoder(w).Encode(c)
 			},
-			EndSession: func(context.Context, string) error { t.Fatal("unexpected logout"); return nil },
-		},
-		Tokens: ax.Tokens{
-			ResourceAuth: func(ctx context.Context, id, pass string) (string, error) {
-				if fail("resource") {
-					return "", unavailable
-				}
-				return resource(ctx, id, pass)
-			},
-		},
+			EndSession: func(context.Context, ax.SessionRef) error { t.Fatal("unexpected logout"); return nil },
+		}},
 	}
 	if engine == "zitadel" {
 		deps.Store = faultStore{deps.Store, func(key string) bool {
@@ -164,12 +167,12 @@ func outageProvider(t *testing.T, engine, issuer, secret string, fail func(strin
 		base := s.NewStorageWithClients(s.NewUserStore(issuer), map[string]*s.Client{"web": s.WebClient("web", secret, callback)})
 		return buildZitadel(t, issuer, failingOP{base, fail}, deps)
 	}
-	deps.Browser.Consents = newAdmin(t, deps.Store).Consents()
+	deps.Consents = newAdmin(t, deps.Store).Consents()
 	priv, err := rsa.GenerateKey(rand.Reader, 2048)
 	check(t, err)
 	ks, err := ax.NewRotatingKeySet(ax.SigningKey{ID: "key", Algorithm: ax.AlgRS256, Signer: priv})
 	check(t, err)
-	deps.KeySet = failingKeys{ks, fail}
+	deps.Keys = failingKeys{ks, fail}
 	return build(t, engine, issuer, secret, deps)
 }
 
@@ -311,7 +314,7 @@ func testOutages(t *testing.T, engine string) {
 		w = call("", get(target.String()))
 		var consent ax.FormPrompt
 		check(t, json.Unmarshal(w.Body.Bytes(), &consent))
-		approval := url.Values{"id": {consent.ID}, "csrf": {consent.CSRF}, "scope": consent.Scopes}
+		approval := url.Values{"id": {string(consent.ID)}, "csrf": {consent.CSRF}, "scope": consent.Scopes}
 		if engine == "fosite" {
 			approval.Set("remember", "true")
 		}

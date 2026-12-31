@@ -3,13 +3,12 @@
 package fosite
 
 import (
-	ax "github.com/apus-run/authxly"
-
 	"context"
-
 	"net/http"
 	"sync"
 	"time"
+
+	ax "github.com/apus-run/authxly"
 )
 
 const mode = "custom host without Gala/Authnly/Authzly"
@@ -48,12 +47,12 @@ func makeHost() *host {
 }
 func (h *host) issue() string {
 	token := random()
-	id := ax.Identity{Subject: "alice", SessionRef: random(), AuthTime: time.Now().UTC().Truncate(time.Second)}
+	id := ax.Identity{Subject: "alice", SessionRef: ax.SessionRef(random()), AuthTime: time.Now().UTC().Truncate(time.Second)}
 	h.byCookie.Store(token, id)
 	h.byRef.Store(id.SessionRef, token)
 	return token
 }
-func (h *host) Active(ctx context.Context, ref, sub string) (bool, error) {
+func (h *host) Active(ctx context.Context, ref ax.SessionRef, sub ax.SubjectID) (bool, error) {
 	token, ok := h.byRef.Load(ref)
 	if !ok {
 		return false, nil
@@ -62,7 +61,7 @@ func (h *host) Active(ctx context.Context, ref, sub string) (bool, error) {
 	return ok && v.(ax.Identity).Subject == sub, ctx.Err()
 }
 func (h *host) logout(ctx context.Context, ref string) error {
-	token, ok := h.byRef.LoadAndDelete(ref)
+	token, ok := h.byRef.LoadAndDelete(ax.SessionRef(ref))
 	if !ok {
 		return ax.ErrDenied
 	}

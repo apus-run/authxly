@@ -12,6 +12,7 @@ import (
 
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/internal/ledger"
+	"github.com/apus-run/authxly/internal/protocol"
 	"github.com/apus-run/authxly/internal/tokenhttp"
 	"github.com/apus-run/authxly/storage/memory"
 )
@@ -49,10 +50,10 @@ func TestRefreshTokenIntrospectAndRevoke(t *testing.T) {
 	sessionAlive := true
 	policyAllows := true
 	svc := tokenhttp.Service{
-		Host: ax.Dependencies{
+		Host: protocol.Host{
 			Store: store,
-			Browser: ax.Browser{
-				Status: ax.StatusFunc(func(context.Context, string, string) (bool, error) { return sessionAlive, nil }),
+			Browser: protocol.Browser{
+				Status: ax.StatusFunc(func(context.Context, ax.SessionRef, ax.SubjectID) (bool, error) { return sessionAlive, nil }),
 				Policy: ax.PolicyFunc(func(context.Context, ax.Access) (bool, error) { return policyAllows, nil }),
 			},
 			Tokens: ax.Tokens{

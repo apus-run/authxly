@@ -47,8 +47,8 @@ func TestClientBackChannelLogoutURIValidation(t *testing.T) {
 		Scopes:               []string{"openid"},
 		Audiences:            []string{"api"},
 	})
-	if !errors.Is(err, ax.ErrDenied) {
-		t.Fatalf("expected ErrDenied for non-HTTPS BackChannelLogoutURI, got %v", err)
+	if !errors.Is(err, ax.ErrInvalid) {
+		t.Fatalf("expected ErrInvalid for non-HTTPS BackChannelLogoutURI, got %v", err)
 	}
 
 	saved, err := l.SaveClient(ctx, ax.Client{GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode},
@@ -62,7 +62,7 @@ func TestClientBackChannelLogoutURIValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SaveClient valid HTTPS BackChannelLogoutURI failed: %v", err)
 	}
-	got, ok, err := l.LookupClient(ctx, saved.ID)
+	got, ok, err := l.LookupClient(ctx, string(saved.ID))
 	if err != nil || !ok || got.BackChannelLogoutURI != "https://rp.example/backchannel-logout" {
 		t.Fatalf("LookupClient mismatch: ok=%v err=%v got=%+v", ok, err, got)
 	}
@@ -80,7 +80,7 @@ func TestBackChannelLogoutMultiRPNonBlockingAndIdempotentRetry(t *testing.T) {
 	// Register two RPs.
 	for _, id := range []string{"rp-a", "rp-b"} {
 		if _, err := l.SaveClient(ctx, ax.Client{GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode},
-			ID:                   id,
+			ID:                   ax.ClientID(id),
 			Enabled:              true,
 			BackChannelLogoutURI: "https://" + id + ".example/bcl",
 			RedirectURIs:         []string{"https://" + id + ".example/cb"},
@@ -121,7 +121,7 @@ func TestBackChannelLogoutMultiRPNonBlockingAndIdempotentRetry(t *testing.T) {
 	var firstAEventID string
 	var deliveredClients []string
 	report1, err := l.DeliverLogoutJobs(ctx, 10, func(_ context.Context, job ax.LogoutJob) error {
-		wantSID := ax.SessionID("https://id.example", job.ClientID, "sess-1")
+		wantSID := ax.SessionID("https://id.example", string(job.ClientID), "sess-1")
 		if job.SID != wantSID || job.Subject != "alice" || job.SessionRef != "sess-1" || job.EventID == "" {
 			t.Errorf("unexpected job payload: %+v (wantSID=%q)", job, wantSID)
 		}
@@ -129,7 +129,7 @@ func TestBackChannelLogoutMultiRPNonBlockingAndIdempotentRetry(t *testing.T) {
 			firstAEventID = job.EventID
 			return errors.New("rp-a 503 temporary outage")
 		}
-		deliveredClients = append(deliveredClients, job.ClientID)
+		deliveredClients = append(deliveredClients, string(job.ClientID))
 		return nil
 	})
 	if err != nil {

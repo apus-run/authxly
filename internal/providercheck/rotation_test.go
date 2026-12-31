@@ -1,10 +1,12 @@
 package providercheck_test
 
 import (
-	z "github.com/apus-run/authxly/contrib/zitadel"
+	"testing"
+
 	s "github.com/zitadel/oidc/v3/example/server/storage"
 	"github.com/zitadel/oidc/v3/pkg/op"
-	"testing"
+
+	z "github.com/apus-run/authxly/contrib/zitadel"
 )
 
 func TestZitadelOverlap(t *testing.T) {

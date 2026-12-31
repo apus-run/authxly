@@ -5,15 +5,20 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/zitadel/oidc/v3/pkg/op"
+
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/contrib/zitadel"
-	"github.com/zitadel/oidc/v3/pkg/op"
 )
 
-func provider(t *testing.T, deps ax.Dependencies) (http.Handler, string) {
+func provider(t *testing.T, config ax.Config, browser ax.Browser) (http.Handler, string) {
 	t.Helper()
 	// Logout without a token hint or redirect needs no native client or keys.
-	store, err := zitadel.NewStorage(struct{ op.Storage }{}, deps, "api")
+	a, err := ax.New(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := zitadel.NewStorage(struct{ op.Storage }{}, a, browser)
 	if err != nil {
 		t.Fatal(err)
 	}

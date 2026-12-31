@@ -38,7 +38,7 @@ if [ "$MOD_LIST" != "github.com/apus-run/authxly" ]; then
   echo "$MOD_LIST" >&2
   exit 1
 fi
-deps="$(cd "$ROOT_DIR" && "$GO_BIN" list -deps ./internal/ledger ./internal/interaction)"
+deps="$(cd "$ROOT_DIR" && "$GO_BIN" list -deps ./model ./store ./internal/ledger ./internal/interaction)"
 if grep -qx 'net/http' <<<"$deps"; then
   echo "FAIL: protocol core depends on net/http" >&2
   exit 1

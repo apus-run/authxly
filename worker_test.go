@@ -36,7 +36,7 @@ func TestAdminWorker(t *testing.T) {
 	}
 	ended := 0
 	var events []ax.Event
-	w, err := admin.Worker(ax.WorkerConfig{BatchSize: 1, EndSession: func(_ context.Context, ref string) error {
+	w, err := admin.Worker(ax.WorkerConfig{BatchSize: 1, EndSession: func(_ context.Context, ref ax.SessionRef) error {
 		if ref != "session" {
 			t.Fatal(ref)
 		}

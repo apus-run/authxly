@@ -12,6 +12,7 @@ import (
 
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/internal/ledger"
+	"github.com/apus-run/authxly/model"
 	"github.com/apus-run/authxly/storage/memory"
 )
 
@@ -24,7 +25,7 @@ func TestLogoutFairness(t *testing.T) {
 		}
 	}
 	attempts := 0
-	end := func(_ context.Context, id string) error {
+	end := func(_ context.Context, id ax.SessionRef) error {
 		attempts++
 		if attempts == 1 && id == "offline" {
 			return context.DeadlineExceeded
@@ -99,7 +100,7 @@ func TestMaintenance(t *testing.T) {
 	if e := l.Reclaim(c, "f", "x", time.Now()); e == nil {
 		t.Fatal("pending")
 	}
-	n, e := l.RetryLogouts(c, 5, func(context.Context, string) error { return nil })
+	n, e := l.RetryLogouts(c, 5, func(context.Context, ax.SessionRef) error { return nil })
 	must(e)
 	if n != 1 {
 		t.Fatal(n)
@@ -119,7 +120,7 @@ func TestMaintenance(t *testing.T) {
 	}
 	// Archived revocation barrier must stay enforced and not revive f/x.
 	must(l.RevokeSession(c, "x"))
-	must(l.RetryLogout(c, "x", func(context.Context, string) error { t.Fatal("revived"); return nil }))
+	must(l.RetryLogout(c, "x", func(context.Context, ax.SessionRef) error { t.Fatal("revived"); return nil }))
 	if _, e := ax.Get(c, s, "f/x"); !errors.Is(e, ax.ErrNotFound) {
 		t.Fatal(e)
 	}
@@ -290,7 +291,7 @@ func TestClockBoundariesAndConfirmationCleanup(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		v.Consent.Confirmation = &ax.Confirmation{SessionRef: "s1"}
+		v.Consent.Confirmation = &model.Confirmation{SessionRef: "s1"}
 		return tx.PutInteraction(ctx, v)
 	}); err != nil {
 		t.Fatal(err)
@@ -484,7 +485,7 @@ func TestAdminLogoutHandoff(t *testing.T) {
 		t.Error("administrative logout missing from handoff inventory")
 	}
 	calls := 0
-	end := func(context.Context, string) error {
+	end := func(context.Context, ax.SessionRef) error {
 		calls++
 		if calls == 1 {
 			return context.DeadlineExceeded
@@ -535,7 +536,7 @@ func TestLegacyLogoutMarker(t *testing.T) {
 	}
 	calls := 0
 	for range 2 {
-		if err := l.RetryLogout(ctx, "legacy", func(context.Context, string) error { calls++; return nil }); err != nil {
+		if err := l.RetryLogout(ctx, "legacy", func(context.Context, ax.SessionRef) error { calls++; return nil }); err != nil {
 			t.Fatal(err)
 		}
 	}

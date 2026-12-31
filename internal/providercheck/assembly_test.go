@@ -26,27 +26,21 @@ func TestAssembly(t *testing.T) {
 	var status *structStatus
 	base := s.NewStorageWithClients(s.NewUserStore(issuer), map[string]*s.Client{})
 	for _, field := range []string{"Store", "Login", "Status", "Policy"} {
-		d := ax.Dependencies{
-			Store: memory.New(),
-			Browser: ax.Browser{
-				Login:  host.login,
-				Policy: host.policy,
-				Status: host,
-				UI:     testUI(nil),
-			},
+		d := setup{
+			Config: ax.Config{Store: memory.New(), Policy: host.policy, Status: host},
+			HTTP:   f.Config{Browser: ax.Browser{Login: host.login, UI: testUI(nil)}},
 		}
 		switch field {
 		case "Store":
 			d.Store = st
 		case "Login":
-			d.Browser.Login = login
+			d.HTTP.Browser.Login = login
 		case "Status":
-			d.Browser.Status = status
+			d.Status = status
 		case "Policy":
-			d.Browser.Policy = policy
+			d.Policy = policy
 		}
-		_, e1 := f.New(f.Config{Issuer: issuer, Audience: "api", Secret: marker}, d)
-		_, e2 := z.NewStorage(base, d, "api")
+		e1, e2 := assemblyErrors(base, issuer, marker, d)
 		for _, e := range []error{e1, e2} {
 			if e == nil || !strings.Contains(e.Error(), field) || strings.Contains(e.Error(), marker) {
 				t.Fatalf("invalid diagnostic for %s", field)
@@ -66,14 +60,19 @@ func TestNamedEndpoints(t *testing.T) {
 	host := makeHost()
 	for _, engine := range []string{"fosite", "zitadel"} {
 		t.Run(engine, func(t *testing.T) {
-			deps := ax.Dependencies{
-				Store:          memory.New(),
-				ClientRegistry: testClients(t, strings.Repeat("s", 32)),
-				Browser:        ax.Browser{Login: host.login, Status: host, Policy: host.policy, UI: testUI(nil), EndSession: func(context.Context, string) error { return nil }},
-				Tokens:         ax.Tokens{ResourceAuth: resource},
+			deps := setup{
+				Config: ax.Config{
+					Store:   memory.New(),
+					Clients: testClients(t, strings.Repeat("s", 32)),
+					Status:  host,
+					Policy:  host.policy,
+					Tokens:  ax.Tokens{ResourceAuth: resource},
+				},
+				HTTP: f.Config{Browser: ax.Browser{Login: host.login, UI: testUI(nil), EndSession: func(context.Context, ax.SessionRef) error { return nil }}},
 			}
 			if engine == "fosite" {
-				deps.Extensions = ax.Extensions{Device: &ax.DeviceConfig{VerificationURI: issuer + "/verify"}, PAR: &ax.PARConfig{}}
+				deps.HTTP.Device = &ax.DeviceConfig{VerificationURI: issuer + "/verify"}
+				deps.HTTP.PAR = &ax.PARConfig{}
 			}
 			mounted := map[ax.Endpoint]int{}
 			layer := func(name ax.Endpoint, _ http.Handler) http.Handler {
@@ -85,9 +84,16 @@ func TestNamedEndpoints(t *testing.T) {
 			}
 			h := build(t, engine, issuer, "", deps, layer)
 			routes := map[ax.Endpoint]string{
-				ax.EndpointDiscovery: "/.well-known/openid-configuration", ax.EndpointAuthorize: "/authorize",
-				ax.EndpointToken: "/token", ax.EndpointJWKS: "/jwks", ax.EndpointUserInfo: "/userinfo",
-				ax.EndpointInteraction: "/choose", ax.EndpointResume: "/interaction/resume", ax.EndpointLogout: "/logout", ax.EndpointIntrospect: "/introspect", ax.EndpointRevoke: "/revoke",
+				ax.EndpointDiscovery:   "/.well-known/openid-configuration",
+				ax.EndpointAuthorize:   "/authorize",
+				ax.EndpointToken:       "/token",
+				ax.EndpointJWKS:        "/jwks",
+				ax.EndpointUserInfo:    "/userinfo",
+				ax.EndpointInteraction: "/choose",
+				ax.EndpointResume:      "/interaction/resume",
+				ax.EndpointLogout:      "/logout",
+				ax.EndpointIntrospect:  "/introspect",
+				ax.EndpointRevoke:      "/revoke",
 			}
 			if engine == "fosite" {
 				routes[ax.EndpointDevice] = "/device/authorize"
@@ -126,39 +132,51 @@ func TestNamedEndpoints(t *testing.T) {
 func TestAssemblyRejectsUnsupportedFeatures(t *testing.T) {
 	const issuer = "https://op.example"
 	host := makeHost()
-	deps := ax.Dependencies{
-		Store: memory.New(), ClientRegistry: testClients(t, strings.Repeat("s", 32)),
-		Browser: ax.Browser{Login: host.login, Status: host, Policy: host.policy, UI: testUI(nil)},
+	deps := setup{
+		Config: ax.Config{Store: memory.New(), Clients: testClients(t, strings.Repeat("s", 32)), Status: host, Policy: host.policy},
+		HTTP:   f.Config{Browser: ax.Browser{Login: host.login, UI: testUI(nil)}},
 	}
 	base := s.NewStorage(s.NewUserStore(issuer))
-	for _, bad := range []func(*ax.Dependencies){
-		func(d *ax.Dependencies) { d.Browser.ConsentTTL = -1 },
-		func(d *ax.Dependencies) { d.Browser.ConsentTTL = 1 },
-		func(d *ax.Dependencies) {
-			d.Browser.Logout = func(http.ResponseWriter, *http.Request, ax.LogoutConfirmation) {}
+	for _, bad := range []func(*setup){
+		func(d *setup) { d.ConsentTTL = -1 },
+		func(d *setup) { d.ConsentTTL = 1 },
+		func(d *setup) {
+			d.HTTP.Browser.Logout = func(http.ResponseWriter, *http.Request, ax.LogoutConfirmation) {}
 		},
-		func(d *ax.Dependencies) { d.Claims = ax.ReadProfile(nil) },
+		func(d *setup) { d.Claims = ax.ReadProfile(nil) },
 	} {
 		d := deps
 		bad(&d)
-		if _, err := z.NewStorage(base, d, "api"); err == nil {
+		if _, err := assemblyErrors(base, issuer, strings.Repeat("s", 32), d); err == nil {
 			t.Fatal("accepted incomplete browser configuration")
 		}
-		if _, err := f.New(f.Config{Issuer: issuer, Audience: "api", Secret: strings.Repeat("s", 32)}, d); err == nil || !strings.Contains(err.Error(), "authxly:") {
+		if err, _ := assemblyErrors(base, issuer, strings.Repeat("s", 32), d); err == nil || !strings.Contains(err.Error(), "authxly:") {
 			t.Fatalf("expected validation before signing key setup, got %v", err)
 		}
 	}
-	for _, bad := range []func(*ax.Dependencies){
-		func(d *ax.Dependencies) { d.Tokens.Refresh = &ax.RefreshConfig{} },
-		func(d *ax.Dependencies) {
+	for _, bad := range []func(*setup){
+		func(d *setup) { d.Tokens.Refresh = &ax.RefreshConfig{} },
+		func(d *setup) {
 			d.Tokens.AllowService = func(context.Context, ax.ServiceIdentity) (bool, error) { return true, nil }
 		},
-		func(d *ax.Dependencies) { d.Extensions.PAR = &ax.PARConfig{} },
 	} {
 		d := deps
 		bad(&d)
-		if _, err := z.NewStorage(base, d, "api"); err == nil {
+		if _, err := assemblyErrors(base, issuer, strings.Repeat("s", 32), d); err == nil {
 			t.Fatal("accepted unsupported service configuration")
 		}
 	}
+}
+
+func assemblyErrors(base op.Storage, issuer, secret string, d setup) (error, error) {
+	d.Issuer = issuer
+	d.Audience = "api"
+	d.HTTP.Secret = secret
+	a, err := ax.New(d.Config)
+	if err != nil {
+		return err, err
+	}
+	_, e1 := f.New(a, d.HTTP)
+	_, e2 := z.NewStorage(base, a, d.HTTP.Browser)
+	return e1, e2
 }

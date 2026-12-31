@@ -10,9 +10,9 @@ import (
 
 const approvedScope = "read"
 
-func configure(h *ax.Dependencies) {
+func configure(h *ax.Browser) {
 	// Use the default local client directory.
-	h.Browser.UI = ax.FormUI("/approve", func(w http.ResponseWriter, _ *http.Request, p ax.FormPrompt) {
+	h.UI = ax.FormUI("/approve", func(w http.ResponseWriter, _ *http.Request, p ax.FormPrompt) {
 		_ = json.NewEncoder(w).Encode(p)
 	})
 }

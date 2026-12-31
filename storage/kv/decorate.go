@@ -12,13 +12,14 @@ import (
 
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/internal/check"
+	port "github.com/apus-run/authxly/store"
 )
 
 // Namespace applies identical length-delimited prefixes inside and outside Tx.
 // Use a stable issuer/tenant identifier. It is not a database ACL.
 func Namespace(store Source, id string) *Store {
 	b := store.kvBackend()
-	return New(scoped{b, strconv.Itoa(len(id)) + ":" + id + ":"})
+	return &Store{backend: scoped{b, strconv.Itoa(len(id)) + ":" + id + ":"}}
 }
 
 type scoped struct {
@@ -49,7 +50,7 @@ func Protect(store Source, key []byte) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	return New(protectedStore{store: store.kvBackend(), aead: aead}), nil
+	return New(protectedStore{store: store.kvBackend(), aead: aead})
 }
 
 const protectedMagic = "v1:"
@@ -98,7 +99,7 @@ func (p protectedStore) Update(c context.Context, ns string, fn func(Tx) error) 
 	})
 }
 
-func (r protectedReader) Select(c context.Context, f Filter) ([]ax.Job, error) {
+func (r protectedReader) Select(c context.Context, f Filter) ([]port.Job, error) {
 	jobs, err := r.Reader.Select(c, f)
 	if err != nil {
 		return nil, err
@@ -114,7 +115,7 @@ func (r protectedReader) Select(c context.Context, f Filter) ([]ax.Job, error) {
 
 func recordAAD(ns, k string) string { return "record/" + strconv.Itoa(len(ns)) + ":" + ns + k }
 
-func queueAAD(ns string, j ax.Job) string {
+func queueAAD(ns string, j port.Job) string {
 	return "job/" + strconv.Itoa(len(ns)) + ":" + ns + strconv.Itoa(len(j.Queue)) + ":" + j.Queue + "/" + j.ID
 }
 
@@ -147,7 +148,7 @@ func (t protectedTx) Set(c context.Context, k string, v []byte) error {
 
 func (t protectedTx) Delete(c context.Context, k string) error { return t.tx.Delete(c, k) }
 
-func (t protectedTx) Push(c context.Context, j ax.Job) error {
+func (t protectedTx) Push(c context.Context, j port.Job) error {
 	sealed, err := t.parent.seal(queueAAD(t.ns, j), j.Item)
 	if err != nil {
 		return err

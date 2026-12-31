@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/protocol"
 )
 
 func TestReservedClaims19FieldGuard(t *testing.T) {
@@ -58,7 +59,7 @@ func TestDependenciesResolveClaimsAndChain(t *testing.T) {
 	ctx := t.Context()
 
 	// Nil ClaimsSource returns (nil, nil).
-	var empty ax.Dependencies
+	var empty protocol.Host
 	if c, err := empty.ResolveClaims(ctx, ax.ClaimsRequest{Subject: "u1"}); err != nil || c != nil {
 		t.Fatalf("nil ClaimsSource = (%v, %v), want (nil, nil)", c, err)
 	}
@@ -85,7 +86,7 @@ func TestDependenciesResolveClaimsAndChain(t *testing.T) {
 		return out, nil
 	})
 
-	deps := ax.Dependencies{Claims: ax.ChainClaims(nil, layer1, layer2)}
+	deps := protocol.Host{Claims: ax.ChainClaims(nil, layer1, layer2)}
 
 	scopes := []string{"openid", "profile"}
 	idClaims, err := deps.ResolveClaims(ctx, ax.ClaimsRequest{
@@ -122,7 +123,7 @@ func TestDependenciesResolveClaimsAndChain(t *testing.T) {
 	// Operational error fails closed and short-circuits later layers (A11).
 	boom := errors.New("profile service down")
 	calledAfter := false
-	failing := ax.Dependencies{
+	failing := protocol.Host{
 		Claims: ax.ChainClaims(
 			ax.ClaimsSourceFunc(func(context.Context, ax.ClaimsRequest) (map[string]any, error) {
 				return nil, boom
@@ -156,7 +157,7 @@ func TestScopeGatedClaims(t *testing.T) {
 		scopes[0] = "changed"
 		return ax.Profile{Name: "Alice", Email: "alice@example.org", EmailVerified: &verified}, nil
 	})
-	h := ax.Dependencies{Claims: profile}
+	h := protocol.Host{Claims: profile}
 	for _, scopes := range [][]string{{"openid"}, {"openid", "profile"}, {"openid", "email"}, {"openid", "profile", "email"}} {
 		claims, err := h.ResolveClaims(t.Context(), ax.ClaimsRequest{Subject: "alice", ClientID: "web", GrantedScopes: scopes, Target: ax.ClaimsTargetUserInfo})
 		if err != nil || scopes[0] != "openid" || (claims["name"] == "Alice") != slices.Contains(scopes, "profile") || (claims["email"] == "alice@example.org") != slices.Contains(scopes, "email") || (claims["email_verified"] == true) != slices.Contains(scopes, "email") {

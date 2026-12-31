@@ -9,6 +9,11 @@ import (
 	"encoding/json"
 	"errors"
 	"time"
+
+	"github.com/apus-run/authxly/internal/check"
+
+	"github.com/apus-run/authxly/model"
+	"github.com/apus-run/authxly/store"
 )
 
 const (
@@ -20,15 +25,15 @@ const (
 type workItem struct {
 	// Embed the existing notification fields at the top level so queued
 	// LogoutJob records are readable across upgrades and rollbacks.
-	*LogoutJob
-	Event    Event     `json:",omitzero"`
-	Ref      string    `json:",omitempty"`
-	Attempts int       `json:",omitempty"`
-	RetryAt  time.Time `json:",omitzero"`
-	FailedAt time.Time `json:",omitzero"`
+	*model.LogoutJob
+	Event    model.Event `json:",omitzero"`
+	Ref      string      `json:",omitempty"`
+	Attempts int         `json:",omitempty"`
+	RetryAt  time.Time   `json:",omitzero"`
+	FailedAt time.Time   `json:",omitzero"`
 }
 
-func pushWork(c context.Context, t Tx, prefix string, w workItem) error {
+func pushWork(c context.Context, t store.Tx, prefix string, w workItem) error {
 	raw, err := json.Marshal(w)
 	if err != nil {
 		return err
@@ -36,7 +41,7 @@ func pushWork(c context.Context, t Tx, prefix string, w workItem) error {
 	return t.Enqueue(c, prefix, w.RetryAt, raw)
 }
 
-func (l Ledger) decodeJob(j Job) (workItem, error) {
+func (l Ledger) decodeJob(j store.Job) (workItem, error) {
 	var w workItem
 	if err := json.Unmarshal(j.Item, &w); err != nil {
 		return w, err
@@ -44,33 +49,33 @@ func (l Ledger) decodeJob(j Job) (workItem, error) {
 	switch j.Queue {
 	case workEvents, workDead:
 		if w.Event.ID == "" || w.Event.Kind == "" {
-			return w, ErrInvalid
+			return w, model.ErrInvalid
 		}
 		if w.Event.Issuer == "" && j.Queue == workEvents {
 			w.Event.Issuer = l.Issuer
 		}
 		if l.Issuer != "" && w.Event.Issuer != l.Issuer {
-			return w, ErrConflict
+			return w, model.ErrConflict
 		}
 	case workNotifications:
 		if w.LogoutJob == nil || w.EventID == "" {
-			return w, ErrInvalid
+			return w, model.ErrInvalid
 		}
 	case workLogouts:
 		if w.Ref == "" {
-			return w, ErrInvalid
+			return w, model.ErrInvalid
 		}
 	default:
-		return w, ErrInvalid
+		return w, model.ErrInvalid
 	}
 	return w, nil
 }
 
 // AppendEvent implements Tx.AppendEvent for stores using the built-in outbox.
 // It writes through the supplied transaction so workers see committed events only.
-func AppendEvent(c context.Context, t Tx, e Event) error {
+func AppendEvent(c context.Context, t store.Tx, e model.Event) error {
 	if e.ID == "" || e.Kind == "" || e.OccurredAt.IsZero() {
-		return ErrInvalid
+		return model.ErrInvalid
 	}
 	var enabled bool
 	if found, err := load(c, t, recordingKey, &enabled); err != nil || found && !enabled {
@@ -85,8 +90,8 @@ func AppendEvent(c context.Context, t Tx, e Event) error {
 	return nil
 }
 
-func (l Ledger) emit(c context.Context, t Tx, kind, ref string, at time.Time) error {
-	evt := Event{
+func (l Ledger) emit(c context.Context, t store.Tx, kind, ref string, at time.Time) error {
+	evt := model.Event{
 		ID:         rand.Text(),
 		Issuer:     l.Issuer,
 		Kind:       kind,
@@ -98,12 +103,9 @@ func (l Ledger) emit(c context.Context, t Tx, kind, ref string, at time.Time) er
 
 // DeliverEvents drains up to limit persisted outbox events in FIFO order using
 // l.Issuer for legacy events without an issuer. Never relabel another issuer's event.
-func (l Ledger) DeliverEvents(c context.Context, limit int, deliver Deliver) (int, error) {
-	if limit < 1 || limit > 1000 {
-		return 0, errors.New("deliver limit must be 1..1000")
-	}
+func (l Ledger) DeliverEvents(c context.Context, limit int, deliver model.Deliver) (int, error) {
 	if deliver == nil {
-		return 0, ErrDenied
+		return 0, model.ErrInvalid
 	}
 	return l.drainWork(c, workEvents, limit, &batch{}, func(ctx context.Context, w workItem) error { return deliver(ctx, w.Event) })
 }
@@ -113,8 +115,8 @@ func (l Ledger) DeliverEvents(c context.Context, limit int, deliver Deliver) (in
 func (l Ledger) OutboxOldest(c context.Context) (time.Time, bool, error) {
 	var ts time.Time
 	var found bool
-	err := l.Store.View(c, func(r Reader) error {
-		jobs, err := r.Jobs(c, QueueQuery{Queue: workEvents, Limit: 1})
+	err := l.Store.View(c, func(r store.Reader) error {
+		jobs, err := r.Jobs(c, store.QueueQuery{Queue: workEvents, Limit: 1})
 		if err != nil || len(jobs) == 0 {
 			return err
 		}
@@ -138,21 +140,21 @@ func (l Ledger) OutboxOldest(c context.Context) (time.Time, bool, error) {
 // "refresh_token", "refresh_family".
 func (l Ledger) Committed(c context.Context, kind, ref string) (bool, error) {
 	if ref == "" {
-		return false, ErrDenied
+		return false, model.ErrDenied
 	}
 	var found bool
-	err := l.Store.View(c, func(r Reader) error {
+	err := l.Store.View(c, func(r store.Reader) error {
 		var err error
 		switch kind {
 		case "grant":
-			_, err = r.Grant(c, GrantID(ref))
+			_, err = r.Grant(c, model.GrantID(ref))
 		case "refresh_family":
-			_, err = r.GrantByFamily(c, FamilyID(ref))
+			_, err = r.GrantByFamily(c, model.FamilyID(ref))
 		case "token", "service_token", "refresh_token", "code":
-			var v Token
-			v, err = r.Token(c, Digest(ref))
+			var v model.Token
+			v, err = r.Token(c, model.Digest(ref))
 			if err == nil {
-				want := map[string]TokenKind{"token": KindAccess, "service_token": KindService, "refresh_token": KindRefresh, "code": KindCode}
+				want := map[string]model.TokenKind{"token": model.KindAccess, "service_token": model.KindService, "refresh_token": model.KindRefresh, "code": model.KindCode}
 				found = v.Kind == want[kind]
 				return nil
 			}
@@ -161,9 +163,9 @@ func (l Ledger) Committed(c context.Context, kind, ref string) (bool, error) {
 		case "logout_pending":
 			_, err = r.State().Get(c, "logout_pending/"+ref)
 		default:
-			return ErrDenied
+			return model.ErrDenied
 		}
-		if errors.Is(err, ErrNotFound) {
+		if errors.Is(err, model.ErrNotFound) {
 			return nil
 		}
 		found = err == nil
@@ -174,14 +176,14 @@ func (l Ledger) Committed(c context.Context, kind, ref string) (bool, error) {
 
 // RetryLogouts discovers and retries pending session ends after a restart.
 // Failed items are moved to the tail so one failing session does not block others.
-func (l Ledger) RetryLogouts(c context.Context, limit int, end EndSession) (int, error) {
+func (l Ledger) RetryLogouts(c context.Context, limit int, end model.EndSession) (int, error) {
 	if end == nil {
-		return 0, ErrDenied
+		return 0, model.ErrInvalid
 	}
 	return l.endBatch(c, limit, &batch{}, end)
 }
 
-func (l Ledger) endBatch(c context.Context, limit int, b *batch, end EndSession) (int, error) {
+func (l Ledger) endBatch(c context.Context, limit int, b *batch, end model.EndSession) (int, error) {
 	return l.drainWork(c, workLogouts, limit, b, func(ctx context.Context, w workItem) error {
 		return l.RetryLogout(ctx, w.Ref, end)
 	})
@@ -191,10 +193,10 @@ func (l Ledger) endBatch(c context.Context, limit int, b *batch, end EndSession)
 // lease budget of other items in its batch. The initial size bounds work.
 func (l Ledger) drainWork(c context.Context, prefix string, limit int, b *batch, run func(context.Context, workItem) error) (int, error) {
 	if limit < 1 || limit > 1000 {
-		return 0, ErrDenied
+		return 0, model.ErrInvalid
 	}
 	var budget int
-	if err := l.Store.View(c, func(r Reader) error {
+	if err := l.Store.View(c, func(r store.Reader) error {
 		n, e := r.QueueSize(c, prefix)
 		budget = int(min(n, uint64(limit)))
 		return e
@@ -206,11 +208,11 @@ func (l Ledger) drainWork(c context.Context, prefix string, limit int, b *batch,
 			return b.delivered, err
 		}
 		var w workItem
-		var jobs []Job
-		err := l.Store.Update(c, func(t Tx) error {
+		var jobs []store.Job
+		err := l.Store.Update(c, func(t store.Tx) error {
 			jobs = nil
 			var err error
-			jobs, err = t.Claim(c, Claim{Queue: prefix, Now: l.now(), Lease: 30 * time.Second, Limit: 1, Ordered: prefix == workEvents && b.policy == nil})
+			jobs, err = t.Claim(c, store.Claim{Queue: prefix, Now: l.now(), Lease: 30 * time.Second, Limit: 1, Ordered: prefix == workEvents && b.policy == nil})
 			if err != nil || len(jobs) == 0 {
 				return err
 			}
@@ -226,7 +228,7 @@ func (l Ledger) drainWork(c context.Context, prefix string, limit int, b *batch,
 		ctx, cancel := context.WithTimeout(c, 25*time.Second)
 		failure := run(ctx, w)
 		cancel()
-		skipped := prefix == workNotifications && errors.Is(failure, ErrNoLogoutTarget)
+		skipped := prefix == workNotifications && errors.Is(failure, model.ErrNoLogoutTarget)
 		if skipped {
 			failure = nil
 		}
@@ -256,10 +258,10 @@ func (l Ledger) drainWork(c context.Context, prefix string, limit int, b *batch,
 
 // ackWork confirms ownership, updates retry state and appends any
 // notification event atomically. Only outbox delivery has a dead-letter limit.
-func (l Ledger) ackWork(ctx context.Context, job Job, original workItem, policy *RetryPolicy, failure error, skipped bool) (bool, error) {
+func (l Ledger) ackWork(ctx context.Context, job store.Job, original workItem, policy *model.RetryPolicy, failure error, skipped bool) (bool, error) {
 	prefix := job.Queue
 	dead := false
-	err := l.Store.Update(ctx, func(t Tx) error {
+	err := l.Store.Update(ctx, func(t store.Tx) error {
 		dead = false
 		item := original
 		if failure != nil && prefix == workEvents && policy == nil {
@@ -270,11 +272,11 @@ func (l Ledger) ackWork(ctx context.Context, job Job, original workItem, policy 
 		}
 		if prefix == workNotifications && !skipped {
 			if item.LogoutJob == nil {
-				return ErrInvalid
+				return model.ErrInvalid
 			}
-			kind := EventBackChannelLogoutSent
+			kind := model.EventBackChannelLogoutSent
 			if failure != nil {
-				kind = EventBackChannelLogoutFailed
+				kind = model.EventBackChannelLogoutFailed
 			}
 			if err := l.emit(ctx, t, kind, item.EventID, l.now()); err != nil {
 				return err
@@ -290,7 +292,7 @@ func (l Ledger) ackWork(ctx context.Context, job Job, original workItem, policy 
 					dst = workDead
 					item.RetryAt = time.Time{}
 				} else {
-					item.RetryAt = item.FailedAt.Add(policy.delay(item.Attempts))
+					item.RetryAt = item.FailedAt.Add(retryDelay(*policy, item.Attempts))
 				}
 			}
 			if err := pushWork(ctx, t, dst, item); err != nil {
@@ -304,20 +306,20 @@ func (l Ledger) ackWork(ctx context.Context, job Job, original workItem, policy 
 
 // Checkpoint advances a quiesced namespace. Pin next independently of backups.
 // Never auto-initialize on startup. Use a fresh random identifier per cut.
-func Checkpoint(c context.Context, s Store, previous, next string) error {
-	if s == nil || next == "" || next == previous {
-		return ErrDenied
+func Checkpoint(c context.Context, s store.Store, previous, next string) error {
+	if check.Nil(s) || next == "" || next == previous {
+		return model.ErrInvalid
 	}
-	return s.Update(c, func(t Tx) error {
+	return s.Update(c, func(t store.Tx) error {
 		v, e := t.State().Get(c, "checkpoint")
-		if errors.Is(e, ErrNotFound) {
+		if errors.Is(e, model.ErrNotFound) {
 			if previous != "" {
-				return ErrConflict
+				return model.ErrConflict
 			}
 		} else if e != nil {
 			return e
 		} else if previous == "" || string(v) != previous {
-			return ErrConflict
+			return model.ErrConflict
 		}
 		if e = create(c, t, "checkpoint/"+fingerprint(next), true); e != nil {
 			return e
@@ -327,16 +329,16 @@ func Checkpoint(c context.Context, s Store, previous, next string) error {
 }
 
 // Ready checks an externally supplied checkpoint. A mismatch never repairs itself.
-func Ready(c context.Context, s Store, expected string) error {
-	if s == nil || expected == "" {
-		return ErrDenied
+func Ready(c context.Context, s store.Store, expected string) error {
+	if check.Nil(s) || expected == "" {
+		return model.ErrInvalid
 	}
 	v, e := Get(c, s, "checkpoint")
 	if e != nil {
 		return e
 	}
 	if string(v) != expected {
-		return ErrConflict
+		return model.ErrConflict
 	}
 	return nil
 }
@@ -344,14 +346,14 @@ func Ready(c context.Context, s Store, expected string) error {
 // ReadyCheck performs a read-only readiness check against store and any additional
 // host checks (such as signing key availability) without creating grants.
 // For deployment checkpoint gating, use Ready(ctx, store, expected).
-func ReadyCheck(c context.Context, store Store, checks ...func(context.Context) error) error {
+func ReadyCheck(c context.Context, store store.Store, checks ...func(context.Context) error) error {
 	if err := c.Err(); err != nil {
 		return err
 	}
-	if store == nil {
-		return errors.New("authxly: store unavailable")
+	if check.Nil(store) {
+		return model.ErrInvalid
 	}
-	if _, err := Get(c, store, "__ready__"); err != nil && !errors.Is(err, ErrNotFound) {
+	if _, err := Get(c, store, "__ready__"); err != nil && !errors.Is(err, model.ErrNotFound) {
 		return err
 	}
 	for _, fn := range checks {
@@ -369,9 +371,9 @@ func ReadyCheck(c context.Context, store Store, checks ...func(context.Context) 
 // Inventory must exclude already indexed data and use internal record IDs.
 func (l Ledger) Backfill(c context.Context, kind, id string) error {
 	if id == "" {
-		return ErrDenied
+		return model.ErrDenied
 	}
-	return UpdateOnce(c, l.Store, "migration/v1/"+kind+"/"+id, func(t Tx) error {
+	return UpdateOnce(c, l.Store, "migration/v1/"+kind+"/"+id, func(t store.Tx) error {
 		switch kind {
 		case "sp":
 			var sp sessionParticipants
@@ -380,7 +382,7 @@ func (l Ledger) Backfill(c context.Context, kind, id string) error {
 				return err
 			}
 			if !found {
-				return ErrNotFound
+				return model.ErrNotFound
 			}
 			if !sp.Expires.IsZero() {
 				return nil
@@ -400,7 +402,7 @@ func (l Ledger) Backfill(c context.Context, kind, id string) error {
 				return e
 			}
 			if !ok || !blockedVal {
-				return ErrDenied
+				return model.ErrDenied
 			}
 			var legacyLogout bool
 			okLegacy, e := load(c, t, "logout/"+id, &legacyLogout)
@@ -408,11 +410,11 @@ func (l Ledger) Backfill(c context.Context, kind, id string) error {
 				return e
 			}
 			_, errPend := t.State().Get(c, "logout_pending/"+id)
-			if errPend != nil && !errors.Is(errPend, ErrNotFound) {
+			if errPend != nil && !errors.Is(errPend, model.ErrNotFound) {
 				return errPend
 			}
 			if !(okLegacy && legacyLogout) && errPend != nil {
-				return ErrDenied
+				return model.ErrDenied
 			}
 			return pushWork(c, t, workLogouts, workItem{Ref: id})
 		case "p", "g", "t", "l", "lc", "i", "st", "rt", "rf", "c":
@@ -425,38 +427,38 @@ func (l Ledger) Backfill(c context.Context, kind, id string) error {
 				return e
 			}
 			if !ok {
-				return ErrNotFound
+				return model.ErrNotFound
 			}
 			at := v.Expires
 			if kind == "p" || kind == "l" || kind == "lc" {
 				if v.At.IsZero() {
-					return ErrDenied
+					return model.ErrDenied
 				}
-				at = v.At.Add(InteractionTTL)
+				at = v.At.Add(model.InteractionTTL)
 			}
 			if at.IsZero() {
-				return ErrDenied
+				return model.ErrDenied
 			}
 			if kind == "g" && v.Used {
 				at = at.Add(10 * time.Minute)
 			}
 			return enqueue(c, t, kind, id, at)
 		}
-		return ErrDenied
+		return model.ErrDenied
 	})
 }
 
 // archived checks or appends exact 32-byte SHA-256 digests in sharded buckets
 // ("archive/<kind>/<2-byte-hex>"). No probabilistic matches.
-func archived(c context.Context, r Reader, kind, id string, write Tx) (bool, error) {
+func archived(c context.Context, r store.Reader, kind, id string, write store.Tx) (bool, error) {
 	hash := sha256.Sum256([]byte(id))
 	key := "archive/" + kind + "/" + hex.EncodeToString(hash[:2])
 	b, e := r.State().Get(c, key)
-	if e != nil && !errors.Is(e, ErrNotFound) {
+	if e != nil && !errors.Is(e, model.ErrNotFound) {
 		return false, e
 	}
 	if len(b)%32 != 0 {
-		return false, ErrDenied
+		return false, model.ErrDenied
 	}
 	for i := 0; i < len(b); i += 32 {
 		if bytes.Equal(b[i:i+32], hash[:]) {
@@ -474,31 +476,31 @@ func archived(c context.Context, r Reader, kind, id string, write Tx) (bool, err
 // Upgrade every reader before starting compaction.
 func (l Ledger) Reclaim(c context.Context, kind, id string, after time.Time) error {
 	if id == "" || after.IsZero() || l.now().Before(after) || (kind != "receipt" && kind != "f") {
-		return ErrDenied
+		return model.ErrDenied
 	}
-	return l.Store.Update(c, func(t Tx) error {
+	return l.Store.Update(c, func(t store.Tx) error {
 		key := "f/" + id
 		if kind == "receipt" {
 			key = "receipt/" + fingerprint(id)
 		} else {
 			for _, pendKey := range []string{"logout/" + id, "logout_pending/" + id} {
-				if _, e := t.State().Get(c, pendKey); !errors.Is(e, ErrNotFound) {
+				if _, e := t.State().Get(c, pendKey); !errors.Is(e, model.ErrNotFound) {
 					if e != nil {
 						return e
 					}
-					return ErrDenied
+					return model.ErrDenied
 				}
 			}
 		}
 		b, e := t.State().Get(c, key)
-		if errors.Is(e, ErrNotFound) {
+		if errors.Is(e, model.ErrNotFound) {
 			return nil
 		}
 		if e != nil {
 			return e
 		}
 		if kind == "receipt" && !bytes.Equal(b, []byte{1}) || kind == "f" && string(b) != "true" {
-			return ErrDenied
+			return model.ErrDenied
 		}
 		if _, e = archived(c, t, kind, id, t); e != nil {
 			return e

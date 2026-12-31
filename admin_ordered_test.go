@@ -5,12 +5,13 @@ import (
 	"testing"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/protocol"
 	"github.com/apus-run/authxly/storage/memory"
 )
 
 func TestLocalDirectoryAndOrderedDelivery(t *testing.T) {
 	ctx := t.Context()
-	deps := ax.Dependencies{Store: memory.New()}
+	deps := protocol.Host{Store: memory.New()}
 	admin, err := ax.NewAdmin("https://id.example", deps.Store)
 	if err != nil {
 		t.Fatal(err)
@@ -19,13 +20,13 @@ func TestLocalDirectoryAndOrderedDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, ok, err := deps.ResolveClient(ctx, c.ID); err != nil || !ok || got.Revision != c.Revision {
+	if got, ok, err := deps.ResolveClient(ctx, string(c.ID)); err != nil || !ok || got.Revision != c.Revision {
 		t.Fatalf("local registration not resolved: %v %v", ok, err)
 	}
 	if err := admin.RevokeClientGrants(ctx, "web"); err != nil {
 		t.Fatal(err)
 	}
-	n, err := admin.DeliverOrdered(ctx, 1, func(_ context.Context, e ax.Event) error {
+	n, err := admin.Outbox().DeliverOrdered(ctx, 1, func(_ context.Context, e ax.Event) error {
 		if e.Kind != ax.EventClientGrantsRevoked {
 			t.Fatal(e.Kind)
 		}

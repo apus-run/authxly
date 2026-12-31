@@ -12,4 +12,4 @@ jobs:
           go-version-file: go.work
           cache-dependency-path: '**/go.sum'
       - run: ./verify.sh --workspace
-      - run: python3 scripts/public_api.py | diff -u PUBLIC-API.txt -
+      - run: go run scripts/public_api.go | diff -u PUBLIC-API.txt -

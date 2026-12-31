@@ -7,7 +7,7 @@ import (
 
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/internal/endpoints"
-	"github.com/apus-run/authxly/internal/ledger"
+	"github.com/apus-run/authxly/internal/protocol"
 	"github.com/apus-run/authxly/internal/tokenhttp"
 )
 
@@ -16,7 +16,7 @@ func jsonout(w http.ResponseWriter, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-func (c Config) mountOAuth(mux *endpoints.Router, db ledger.Ledger, h Dependencies) map[string]any {
+func (c providerConfig) mountOAuth(mux *endpoints.Router, db protocol.Engine, h protocol.Host) map[string]any {
 	grantTypes, token := c.tokenHandler(db, h)
 	mux.HandleFunc(ax.EndpointToken, "POST "+tokenPath, token)
 	methods := []string{"client_secret_basic"}
@@ -42,8 +42,10 @@ func (c Config) mountOAuth(mux *endpoints.Router, db ledger.Ledger, h Dependenci
 }
 
 // Client authentication runs before the ledger opens its write transaction.
-func (c Config) resourceHandler(h Dependencies, revoke bool) http.HandlerFunc {
-	svc := tokenhttp.Service{Host: h, Issuer: func(*http.Request) string { return c.Issuer },
+func (c providerConfig) resourceHandler(h protocol.Host, revoke bool) http.HandlerFunc {
+	svc := tokenhttp.Service{
+		Host:   h,
+		Issuer: func(*http.Request) string { return c.Issuer },
 		Client: func(ctx context.Context, id, secret string) error {
 			v, ok, err := c.resolveClient(ctx, id)
 			if err != nil {
@@ -65,7 +67,8 @@ func (c Config) resourceHandler(h Dependencies, revoke bool) http.HandlerFunc {
 			return nil
 		},
 		Resolve:     func(raw string) (string, string) { return digest(raw), "" },
-		ServiceOnly: c.serviceOnly}
+		ServiceOnly: c.serviceOnly,
+	}
 	if c.serviceOnly {
 		svc.PublicClient = nil
 	}

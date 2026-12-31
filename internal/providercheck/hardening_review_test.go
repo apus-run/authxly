@@ -105,11 +105,10 @@ func newHardeningEnv(t *testing.T, withConsents bool) *hardeningEnv {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	check(t, err)
 
-	deps := ax.Dependencies{
-		Store: kv.Namespace(e.store, e.issuer),
-		Browser: ax.Browser{
-			Login: e.sessions,
-			Status: ax.StatusFunc(func(ctx context.Context, ref, sub string) (bool, error) {
+	deps := setup{
+		Config: ax.Config{
+			Store: kv.Namespace(e.store, e.issuer),
+			Status: ax.StatusFunc(func(ctx context.Context, ref ax.SessionRef, sub ax.SubjectID) (bool, error) {
 				if e.statusFail.Load() {
 					return false, errors.New(leakSentinel)
 				}
@@ -121,52 +120,64 @@ func newHardeningEnv(t *testing.T, withConsents bool) *hardeningEnv {
 				}
 				return true, nil
 			}),
-			GrantIssued: func(_ context.Context, _ string, _ ax.Access) {
+			Tokens: ax.Tokens{
+				ResourceAuth: func(_ context.Context, id, sec string) (string, error) {
+					if id == "res-api" && sec == e.resSecret {
+						return "api", nil
+					}
+					return "", ax.ErrDenied
+				},
+				Refresh: &ax.RefreshConfig{
+					OnlineTTL:  time.Hour,
+					OfflineTTL: 24 * time.Hour,
+				},
+			},
+		},
+		HTTP: f.Config{Browser: ax.Browser{
+			Login: e.sessions,
+			GrantIssued: func(_ context.Context, _ ax.GrantID, _ ax.Access) {
 				e.grantsIssued.Add(1)
 				if e.grantPanics.Load() {
 					panic("observer boom")
 				}
 			},
 			UI: testUI(nil),
-		},
-		Tokens: ax.Tokens{
-			ResourceAuth: func(_ context.Context, id, sec string) (string, error) {
-				if id == "res-api" && sec == e.resSecret {
-					return "api", nil
-				}
-				return "", ax.ErrDenied
-			},
-			Refresh: &ax.RefreshConfig{
-				OnlineTTL:  time.Hour,
-				OfflineTTL: 24 * time.Hour,
-			},
-		},
+		}},
 	}
 	if withConsents {
 		ledger := newAdmin(t, deps.Store, e.issuer)
-		deps.Browser.Consents = ledger.Consents()
+		deps.Consents = ledger.Consents()
 	}
 
-	op, err := f.New(f.Config{
-		Issuer:   e.issuer,
-		Audience: "api",
-		Key:      x509.MarshalPKCS1PrivateKey(key),
-		Secret:   oauth2.GenerateVerifier(),
-		Clients: []f.Client{
-			{Secret: e.secret, Client: ax.Client{Revision: "v1", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode, ax.GrantTypeRefreshToken}, Audiences: []string{"api"},
+	deps.Clients = staticClients(t, []ax.StaticClient{
+		{
+			Secret: e.secret,
+			Client: ax.Client{
+				Revision:     "v1",
+				Enabled:      true,
+				GrantTypes:   []ax.GrantType{ax.GrantTypeAuthorizationCode, ax.GrantTypeRefreshToken},
+				Audiences:    []string{"api"},
 				ID:           "web",
 				RedirectURIs: []string{callback},
 
 				Scopes: []string{"openid", "profile", "offline_access"},
-			}},
-			{Client: ax.Client{Revision: "v1", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode, ax.GrantTypeRefreshToken}, Audiences: []string{"api"},
-				ID:           "cli",
-				RedirectURIs: []string{nativeLoopbackBase},
-				Public:       true,
-				Scopes:       []string{"openid", "profile"},
-			}},
+			},
 		},
-	}, deps)
+		{Client: ax.Client{
+			Revision:     "v1",
+			Enabled:      true,
+			GrantTypes:   []ax.GrantType{ax.GrantTypeAuthorizationCode, ax.GrantTypeRefreshToken},
+			Audiences:    []string{"api"},
+			ID:           "cli",
+			RedirectURIs: []string{nativeLoopbackBase},
+			Public:       true,
+			Scopes:       []string{"openid", "profile"},
+		}},
+	})
+	deps.Audience = "api"
+	deps.Keys = signingKeys(t, x509.MarshalPKCS1PrivateKey(key))
+	deps.HTTP.Secret = oauth2.GenerateVerifier()
+	op, err := f.New(deps.authority(t, e.issuer), deps.HTTP)
 	check(t, err)
 	srv.Config.Handler = op
 	srv.StartTLS()
@@ -307,7 +318,7 @@ func TestReviewApprovalTiedToDisplayedSession(t *testing.T) {
 
 	// Submitting alice's consent form under bob's session must be rejected with 403 and create no grant.
 	req, err := http.NewRequest(http.MethodPost, e.issuer+"/choose", strings.NewReader(url.Values{
-		"id": {consent.ID}, "csrf": {consent.CSRF}, "scope": consent.Scopes,
+		"id": {string(consent.ID)}, "csrf": {consent.CSRF}, "scope": consent.Scopes,
 	}.Encode()))
 	check(t, err)
 	req.Header.Set("Origin", e.issuer)
@@ -337,7 +348,7 @@ func TestReviewRevocationIgnoresWrongHintAndOutagesDoNotLeakOrBurnRefresh(t *tes
 		res.Body.Close()
 
 		req, err := http.NewRequest(http.MethodPost, e.issuer+"/choose", strings.NewReader(url.Values{
-			"id": {consent.ID}, "csrf": {consent.CSRF}, "scope": consent.Scopes, "offline_access": {"approve"},
+			"id": {string(consent.ID)}, "csrf": {consent.CSRF}, "scope": consent.Scopes, "offline_access": {"approve"},
 		}.Encode()))
 		check(t, err)
 		req.Header.Set("Origin", e.issuer)
@@ -423,7 +434,7 @@ func TestReviewGrantIssuedPanicIsolated(t *testing.T) {
 	res.Body.Close()
 
 	req, err := http.NewRequest(http.MethodPost, e.issuer+"/choose", strings.NewReader(url.Values{
-		"id": {consent.ID}, "csrf": {consent.CSRF}, "scope": consent.Scopes,
+		"id": {string(consent.ID)}, "csrf": {consent.CSRF}, "scope": consent.Scopes,
 	}.Encode()))
 	check(t, err)
 	req.Header.Set("Origin", e.issuer)
@@ -458,7 +469,7 @@ func TestReviewNativePublicClientNeverSilentConsents(t *testing.T) {
 		t.Fatal("expected interactive consent on first native client request")
 	}
 	req, err := http.NewRequest(http.MethodPost, e.issuer+"/choose", strings.NewReader(url.Values{
-		"id": {consent1.ID}, "csrf": {consent1.CSRF}, "scope": consent1.Scopes, "remember": {"true"},
+		"id": {string(consent1.ID)}, "csrf": {consent1.CSRF}, "scope": consent1.Scopes, "remember": {"true"},
 	}.Encode()))
 	check(t, err)
 	req.Header.Set("Origin", e.issuer)
@@ -492,7 +503,7 @@ func TestOfflineConsentSelection(t *testing.T) {
 	check(t, json.NewDecoder(res.Body).Decode(&p))
 	res.Body.Close()
 	approve := func(scopes []string, offline bool) *http.Response {
-		form := url.Values{"id": {p.ID}, "csrf": {p.CSRF}, "scope": scopes}
+		form := url.Values{"id": {string(p.ID)}, "csrf": {p.CSRF}, "scope": scopes}
 		if offline {
 			form.Set("offline_access", "approve")
 		}

@@ -6,9 +6,11 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/apus-run/gala/components/rdb"
+
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/storage/kv"
-	"github.com/apus-run/gala/components/rdb"
+	port "github.com/apus-run/authxly/store"
 )
 
 // The order index contains opaque job IDs only. Append order is allocated
@@ -106,7 +108,7 @@ type operation struct {
 
 type delta struct {
 	ops    []operation
-	jobs   map[string]*ax.Job
+	jobs   map[string]*port.Job
 	added  []string
 	change int
 }
@@ -115,12 +117,12 @@ func (t *tx) delta(q string) *delta {
 	if d := t.queues[q]; d != nil {
 		return d
 	}
-	d := &delta{jobs: make(map[string]*ax.Job)}
+	d := &delta{jobs: make(map[string]*port.Job)}
 	t.queues[q] = d
 	return d
 }
 
-func (r *reader) list(c context.Context, f kv.Filter, d *delta) ([]ax.Job, uint64, error) {
+func (r *reader) list(c context.Context, f kv.Filter, d *delta) ([]port.Job, uint64, error) {
 	key := r.queueKey(f.Queue)
 	limit := f.Limit
 	if limit > 0 && d != nil {
@@ -143,8 +145,8 @@ func (r *reader) list(c context.Context, f kv.Filter, d *delta) ([]ax.Job, uint6
 		return nil, 0, err
 	}
 	count := data[1].(int64)
-	var out []ax.Job
-	appendJob := func(j *ax.Job) {
+	var out []port.Job
+	appendJob := func(j *port.Job) {
 		if j == nil || len(out) >= f.Limit || j.Position <= f.After || f.ID != "" && f.ID != j.ID {
 			return
 		}
@@ -161,7 +163,7 @@ func (r *reader) list(c context.Context, f kv.Filter, d *delta) ([]ax.Job, uint6
 		if err != nil {
 			return nil, 0, err
 		}
-		job := &ax.Job{Queue: f.Queue, ID: values[0].(string), Position: position, Item: []byte(values[2].(string)), NotBefore: instant(values[3].(string)), Lease: values[4].(string), Until: instant(values[5].(string))}
+		job := &port.Job{Queue: f.Queue, ID: values[0].(string), Position: position, Item: []byte(values[2].(string)), NotBefore: instant(values[3].(string)), Lease: values[4].(string), Until: instant(values[5].(string))}
 		if d != nil {
 			if staged, ok := d.jobs[job.ID]; ok {
 				job = staged
@@ -185,26 +187,26 @@ func (r *reader) list(c context.Context, f kv.Filter, d *delta) ([]ax.Job, uint6
 }
 
 func (r *reader) Count(c context.Context, q string) (uint64, error) {
-	_, n, err := r.list(c, kv.Filter{QueueQuery: ax.QueueQuery{Queue: q}}, nil)
+	_, n, err := r.list(c, kv.Filter{QueueQuery: port.QueueQuery{Queue: q}}, nil)
 	return n, err
 }
 
 func (t *tx) Count(c context.Context, q string) (uint64, error) {
-	_, n, err := t.list(c, kv.Filter{QueueQuery: ax.QueueQuery{Queue: q}}, t.queues[q])
+	_, n, err := t.list(c, kv.Filter{QueueQuery: port.QueueQuery{Queue: q}}, t.queues[q])
 	return n, err
 }
 
-func (r *reader) Select(c context.Context, f kv.Filter) ([]ax.Job, error) {
+func (r *reader) Select(c context.Context, f kv.Filter) ([]port.Job, error) {
 	rows, _, err := r.list(c, f, nil)
 	return rows, err
 }
 
-func (t *tx) Select(c context.Context, f kv.Filter) ([]ax.Job, error) {
+func (t *tx) Select(c context.Context, f kv.Filter) ([]port.Job, error) {
 	rows, _, err := t.list(c, f, t.delta(f.Queue))
 	return rows, err
 }
 
-func (t *tx) Push(c context.Context, j ax.Job) error {
+func (t *tx) Push(c context.Context, j port.Job) error {
 	if err := t.check(c); err != nil {
 		return err
 	}

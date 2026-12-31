@@ -8,6 +8,7 @@ import (
 
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/internal/ledger"
+	"github.com/apus-run/authxly/internal/protocol"
 	"github.com/apus-run/authxly/storage/memory"
 )
 
@@ -90,7 +91,7 @@ func TestPublicClientLedgerAndServiceRejection(t *testing.T) {
 		RedirectURIs: []string{loopbackReg},
 		Scopes:       []string{"openid", "case.read"},
 		Audiences:    []string{"api"},
-	}); !errors.Is(err, ax.ErrDenied) {
+	}); !errors.Is(err, ax.ErrInvalid) {
 		t.Fatalf("confidential SaveClient must reject loopback URI, got %v", err)
 	}
 
@@ -130,13 +131,13 @@ func TestAllowMachineValidationAndIsolation(t *testing.T) {
 	ctx := context.Background()
 
 	// Disabled when AllowService is nil.
-	var disabled ax.Dependencies
+	var disabled protocol.Host
 	if err := disabled.AllowMachine(ctx, ax.ServiceIdentity{ClientID: "svc-a", Audience: "api", Scopes: []string{"case.read"}}); !errors.Is(err, ax.ErrDenied) {
 		t.Fatalf("nil AllowService err = %v, want ErrDenied", err)
 	}
 
 	called := false
-	deps := ax.Dependencies{
+	deps := protocol.Host{
 		Tokens: ax.Tokens{
 			AllowService: func(_ context.Context, id ax.ServiceIdentity) (bool, error) {
 				called = true
@@ -194,7 +195,7 @@ func TestServiceTokenLifecycleAndClientRevocation(t *testing.T) {
 		{ID: "backchannel", BackChannelLogoutURI: "https://rp.example/end", Scopes: client.Scopes, Audiences: client.Audiences},
 	} {
 		invalid.GrantTypes = []ax.GrantType{ax.GrantTypeClientCredentials}
-		if _, err := l.SaveClient(ctx, invalid); !errors.Is(err, ax.ErrDenied) {
+		if _, err := l.SaveClient(ctx, invalid); !errors.Is(err, ax.ErrInvalid) {
 			t.Errorf("%s without redirect: %v", invalid.ID, err)
 		}
 	}
@@ -289,8 +290,8 @@ func TestClientSecretHashAndOverlapRotation(t *testing.T) {
 	secB := "secret-bravo-0123456789abcdef0123456789"
 	short := "too-short-secret"
 
-	if _, err := ax.HashClientSecret(short); !errors.Is(err, ax.ErrDenied) {
-		t.Fatalf("short secret hash: got %v, want ErrDenied", err)
+	if _, err := ax.HashClientSecret(short); !errors.Is(err, ax.ErrInvalid) {
+		t.Fatalf("short secret hash: got %v, want ErrInvalid", err)
 	}
 	hashA1, err := ax.HashClientSecret(secA)
 	if err != nil {
@@ -368,8 +369,8 @@ func TestDecoupledClientCredentialsAndDependencies(t *testing.T) {
 	h2, _ := ax.HashClientSecret(sec2)
 
 	// Invalid inputs rejected.
-	if err := l.SaveClientSecrets(ctx, "dyn-web", []ax.ClientSecret{{ID: "s1", Hash: "not-a-hash"}}); !errors.Is(err, ax.ErrDenied) {
-		t.Fatalf("invalid hash: got %v, want ErrDenied", err)
+	if err := l.SaveClientSecrets(ctx, "dyn-web", []ax.ClientSecret{{ID: "s1", Hash: "not-a-hash"}}); !errors.Is(err, ax.ErrInvalid) {
+		t.Fatalf("invalid hash: got %v, want ErrInvalid", err)
 	}
 	if err := l.SaveClientSecrets(ctx, "dyn-web", []ax.ClientSecret{{ID: "s1", Hash: h1}, {ID: "s1", Hash: h2}}); !errors.Is(err, ax.ErrDuplicate) {
 		t.Fatalf("duplicate secret ID: got %v, want ErrDuplicate", err)
@@ -381,7 +382,7 @@ func TestDecoupledClientCredentialsAndDependencies(t *testing.T) {
 	}
 
 	// Wire Dependencies directly with Ledger method values.
-	deps := ax.Dependencies{ClientRegistry: l}
+	deps := protocol.Host{ClientRegistry: l}
 	gotView, found, err := deps.ResolveClient(ctx, "dyn-web")
 	if err != nil || !found || gotView.ID != "dyn-web" {
 		t.Fatalf("ResolveClient = (%+v, %v, %v)", gotView, found, err)
@@ -463,7 +464,7 @@ func TestDecoupledClientCredentialsAndDependencies(t *testing.T) {
 
 	// Operational error propagates fail-closed.
 	backendDown := errors.New("vault unreachable")
-	errDeps := ax.Dependencies{ClientRegistry: failedRegistry{backendDown}}
+	errDeps := protocol.Host{ClientRegistry: failedRegistry{backendDown}}
 	if _, _, err := errDeps.ResolveClient(ctx, "dyn-web"); !errors.Is(err, backendDown) {
 		t.Fatalf("ResolveClient operational error: got %v", err)
 	}

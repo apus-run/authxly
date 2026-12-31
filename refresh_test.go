@@ -11,14 +11,15 @@ import (
 
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/internal/ledger"
+	"github.com/apus-run/authxly/internal/protocol"
 	"github.com/apus-run/authxly/storage/memory"
 )
 
 func seedGrant(t *testing.T, ctx context.Context, l ledger.Ledger, id, code, ref, sub, clientID string, now time.Time) []byte {
 	t.Helper()
 	registerTestClient(t, l, clientID, ax.GrantTypeAuthorizationCode, ax.GrantTypeRefreshToken)
-	payload, _ := json.Marshal(ax.Access{Subject: sub, ClientID: clientID, Audience: "api", Scopes: []string{"case.read", "offline_access"}})
-	if err := l.BeginAccess(ctx, id, ref, "proof-"+id, "scope=case.read", now, ax.Access{Subject: sub, ClientID: clientID, Audience: "api", Scopes: []string{"case.read", "offline_access"}}, "https://app.example.com/cb"); err != nil {
+	payload, _ := json.Marshal(ax.Access{Subject: ax.SubjectID(sub), ClientID: ax.ClientID(clientID), Audience: "api", Scopes: []string{"case.read", "offline_access"}})
+	if err := l.BeginAccess(ctx, id, ref, "proof-"+id, "scope=case.read", now, ax.Access{Subject: ax.SubjectID(sub), ClientID: ax.ClientID(clientID), Audience: "api", Scopes: []string{"case.read", "offline_access"}}, "https://app.example.com/cb"); err != nil {
 		t.Fatalf("BeginAccess: %v", err)
 	}
 	ok, err := l.Approve(ctx, code, ref, payload, id)
@@ -181,9 +182,9 @@ func TestRefreshOnlineVsOfflineCentralLogout(t *testing.T) {
 	}
 
 	// Dependencies.BoundRefresh skips dead session for offlineSurvivesLogout, while still enforcing Policy.
-	deps := ax.Dependencies{
-		Browser: ax.Browser{
-			Status: ax.StatusFunc(func(context.Context, string, string) (bool, error) { return false, nil }),
+	deps := protocol.Host{
+		Browser: protocol.Browser{
+			Status: ax.StatusFunc(func(context.Context, ax.SessionRef, ax.SubjectID) (bool, error) { return false, nil }),
 			Policy: ax.PolicyFunc(func(context.Context, ax.Access) (bool, error) { return true, nil }),
 		},
 		Tokens: ax.Tokens{Refresh: &ax.RefreshConfig{OfflineSurvivesLogout: true}},

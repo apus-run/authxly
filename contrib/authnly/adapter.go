@@ -10,6 +10,7 @@ import (
 	"time"
 
 	n "github.com/apus-run/authnly/core"
+
 	ax "github.com/apus-run/authxly"
 )
 
@@ -143,20 +144,20 @@ func (a *Adapter) Current(r *http.Request) (ax.Identity, error) {
 		return ax.Identity{}, ax.ErrDenied
 	}
 	return ax.Identity{
-		Subject:            id.LoginID,
-		SessionRef:         meta.Ref,
-		ReauthenticatedFor: meta.ReauthFor,
+		Subject:            ax.SubjectID(id.LoginID),
+		SessionRef:         ax.SessionRef(meta.Ref),
+		ReauthenticatedFor: ax.InteractionID(meta.ReauthFor),
 		AuthTime:           meta.At,
 		ACR:                meta.ACR, AMR: meta.AMR,
 	}, nil
 }
 
 // Active verifies that sessionRef is still an active access session for subject.
-func (a *Adapter) Active(ctx context.Context, sessionRef, subject string) (bool, error) {
+func (a *Adapter) Active(ctx context.Context, sessionRef ax.SessionRef, subject ax.SubjectID) (bool, error) {
 	if a == nil || a.Manager == nil || a.Refs == nil || sessionRef == "" || subject == "" {
 		return false, nil
 	}
-	tok, found, err := a.Refs.Lookup(ctx, sessionRef)
+	tok, found, err := a.Refs.Lookup(ctx, string(sessionRef))
 	if err != nil {
 		return false, err
 	}
@@ -174,16 +175,16 @@ func (a *Adapter) Active(ctx context.Context, sessionRef, subject string) (bool,
 	if err := json.Unmarshal(info.Metadata, &meta); err != nil {
 		return false, nil
 	}
-	return meta.Ref == sessionRef && info.Kind == n.TokenKindAccess && info.LoginID == subject, nil
+	return meta.Ref == string(sessionRef) && info.Kind == n.TokenKindAccess && info.LoginID == string(subject), nil
 }
 
 // EndSession terminates the exact Authnly session referenced by sessionRef.
 // It is idempotent: missing or already-terminated sessions succeed without error.
-func (a *Adapter) EndSession(ctx context.Context, sessionRef string) error {
+func (a *Adapter) EndSession(ctx context.Context, sessionRef ax.SessionRef) error {
 	if a == nil || a.Manager == nil || a.Refs == nil || sessionRef == "" {
 		return ax.ErrDenied
 	}
-	tok, found, err := a.Refs.Lookup(ctx, sessionRef)
+	tok, found, err := a.Refs.Lookup(ctx, string(sessionRef))
 	if err != nil {
 		return err
 	}
@@ -193,5 +194,5 @@ func (a *Adapter) EndSession(ctx context.Context, sessionRef string) error {
 	if err := a.Manager.Logout(ctx, tok); err != nil && !errors.Is(err, n.ErrTokenNotFound) {
 		return err
 	}
-	return a.Refs.Delete(ctx, sessionRef)
+	return a.Refs.Delete(ctx, string(sessionRef))
 }

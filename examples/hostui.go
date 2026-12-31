@@ -1,7 +1,6 @@
 package consumer
 
 import (
-	"context"
 	"html/template"
 	"net/http"
 
@@ -93,31 +92,17 @@ func RenderLogout(w http.ResponseWriter, _ *http.Request, v ax.LogoutConfirmatio
 }
 
 // MountFull demonstrates full host assembly with ReadProfile, SSO login/reauth, and RP-Initiated logout UI.
-func MountFull(
-	mux *http.ServeMux,
-	provider galadb.Provider,
-	c opimpl.Config,
-	login ax.Current,
-	status ax.SessionStatus,
-	policy ax.Policy,
-	endSession func(context.Context, string) error,
-	readProfile ax.ClaimsSource,
-) error {
-	op, err := opimpl.New(c, ax.Dependencies{
-		Store:  kv.Namespace(dbstore.New(provider), c.Issuer),
-		Claims: readProfile,
-		Browser: ax.Browser{
-			Login:      login,
-			Status:     status,
-			Policy:     policy,
-			UI:         InteractionUI,
-			EndSession: endSession,
-			Logout:     RenderLogout,
-		},
-	})
+func MountFull(mux *http.ServeMux, provider galadb.Provider, config ax.Config, c opimpl.Config) error {
+	db, err := dbstore.New(provider)
 	if err != nil {
 		return err
 	}
-	mux.Handle("/", op)
-	return nil
+	config.Store = kv.Namespace(db, config.Issuer)
+	a, err := ax.New(config)
+	if err != nil {
+		return err
+	}
+	c.Browser.UI = InteractionUI
+	c.Browser.Logout = RenderLogout
+	return Mount(mux, a, c)
 }

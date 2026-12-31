@@ -1,31 +1,25 @@
 package ssohttp
 
 import (
-	"errors"
+	"fmt"
 
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/internal/check"
+	"github.com/apus-run/authxly/internal/protocol"
 )
 
 // Validate checks dependencies common to interactive providers before mounting routes.
-func Validate(h ax.Dependencies) error {
+func Validate(h protocol.Host) error {
 	b := h.Browser
 	if err := check.Host(h.Store, b.Login, b.Status, b.Policy); err != nil {
-		return err
+		return fmt.Errorf("%v: %w", err, ax.ErrInvalid)
 	}
 	switch {
 	case b.UI == nil:
-		return errors.New("authxly: missing Browser.UI")
+		return fmt.Errorf("authxly: missing Browser.UI: %w", ax.ErrInvalid)
 	case b.Logout != nil && b.EndSession == nil:
-		return errors.New("authxly: Browser.Logout requires EndSession")
-	case b.ConsentTTL < 0 || b.ConsentTTL > 0 && b.Consents == nil:
-		return errors.New("authxly: nonnegative ConsentTTL requires Consents")
-	case b.Consents != nil && check.Nil(b.Consents):
-		return errors.New("authxly: nil Consents")
-	case h.Claims != nil && check.Nil(h.Claims):
-		return errors.New("authxly: nil Claims")
-	case h.KeySet != nil && check.Nil(h.KeySet):
-		return errors.New("authxly: nil KeySet")
+		return fmt.Errorf("authxly: Browser.Logout requires EndSession: %w", ax.ErrInvalid)
+
 	}
 	return nil
 }

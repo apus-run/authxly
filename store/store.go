@@ -1,19 +1,21 @@
-package ledger
+package store
 
 import (
 	"context"
 	"time"
+
+	"github.com/apus-run/authxly/model"
 )
 
 // Reader is a consistent snapshot. Missing records return ErrNotFound.
 // Results are detached from the store. Do not retain a reader after its callback.
 type Reader interface {
 	QueueReader
-	Grant(context.Context, GrantID) (Grant, error)
-	GrantByFamily(context.Context, FamilyID) (Grant, error)
-	Token(context.Context, Digest) (Token, error)
-	Interaction(context.Context, InteractionID) (Interaction, error)
-	Grants(context.Context, GrantQuery) (GrantPage, error)
+	Grant(context.Context, model.GrantID) (model.Grant, error)
+	GrantByFamily(context.Context, model.FamilyID) (model.Grant, error)
+	Token(context.Context, model.Digest) (model.Token, error)
+	Interaction(context.Context, model.InteractionID) (model.Interaction, error)
+	Grants(context.Context, model.GrantQuery) (model.GrantPage, error)
 	// State holds auxiliary records such as the local directory and receipts.
 	State() StateReader
 }
@@ -23,16 +25,16 @@ type Reader interface {
 type Tx interface {
 	QueueTx
 	Reader
-	CreateGrant(context.Context, Grant) error
-	ActivateGrant(context.Context, Activation) error
-	RevokeGrant(context.Context, GrantRevocation) error
-	CreateToken(context.Context, Token) error
-	ConsumeToken(context.Context, Digest, time.Time) error
-	RevokeToken(context.Context, Digest, time.Time) error
-	PutInteraction(context.Context, Interaction) error
-	DeleteInteraction(context.Context, InteractionID) error
+	CreateGrant(context.Context, model.Grant) error
+	ActivateGrant(context.Context, model.Activation) error
+	RevokeGrant(context.Context, model.GrantRevocation) error
+	CreateToken(context.Context, model.Token) error
+	ConsumeToken(context.Context, model.Digest, time.Time) error
+	RevokeToken(context.Context, model.Digest, time.Time) error
+	PutInteraction(context.Context, model.Interaction) error
+	DeleteInteraction(context.Context, model.InteractionID) error
 	// AppendEvent must be readable by Worker. Implement it using authxly.AppendEvent.
-	AppendEvent(context.Context, Event) error
+	AppendEvent(context.Context, model.Event) error
 	StateTx() StateTx
 }
 

@@ -22,29 +22,25 @@ func TestLogoutFailure(t *testing.T) {
 	var loginErr error
 	var confirmation ax.LogoutConfirmation
 	ends := 0
-	deps := ax.Dependencies{
-		Store: memory.New(),
-		Browser: ax.Browser{
-			Login: ax.CurrentFunc(func(*http.Request) (ax.Identity, error) {
-				if loginErr != nil {
-					return ax.Identity{}, loginErr
-				}
-				return ax.Identity{Subject: "alice", SessionRef: "session", AuthTime: time.Now()}, nil
-			}),
-			Status: ax.StatusFunc(func(context.Context, string, string) (bool, error) { return true, nil }),
-			Policy: ax.PolicyFunc(func(context.Context, ax.Access) (bool, error) { return true, nil }),
-			UI:     func(ax.FormInteractions) (string, http.Handler) { return "/interaction", http.NotFoundHandler() },
-			Logout: func(_ http.ResponseWriter, _ *http.Request, c ax.LogoutConfirmation) { confirmation = c },
-			EndSession: func(_ context.Context, ref string) error {
-				if ref != "session" {
-					t.Fatal("wrong session")
-				}
-				ends++
-				if ends == 1 {
-					return failure
-				}
-				return nil
-			},
+	browser := ax.Browser{
+		Login: ax.CurrentFunc(func(*http.Request) (ax.Identity, error) {
+			if loginErr != nil {
+				return ax.Identity{}, loginErr
+			}
+			return ax.Identity{Subject: "alice", SessionRef: "session", AuthTime: time.Now()}, nil
+		}),
+
+		UI:     func(ax.FormInteractions) (string, http.Handler) { return "/interaction", http.NotFoundHandler() },
+		Logout: func(_ http.ResponseWriter, _ *http.Request, c ax.LogoutConfirmation) { confirmation = c },
+		EndSession: func(_ context.Context, ref ax.SessionRef) error {
+			if ref != "session" {
+				t.Fatal("wrong session")
+			}
+			ends++
+			if ends == 1 {
+				return failure
+			}
+			return nil
 		},
 	}
 	clients, err := ax.NewStaticClients(ax.StaticClient{
@@ -57,8 +53,11 @@ func TestLogoutFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	deps.ClientRegistry = clients
-	handler, endpoint := provider(t, deps)
+	config := ax.Config{Issuer: issuer, Audience: "api", Store: memory.New(), Clients: clients,
+		Status: ax.StatusFunc(func(context.Context, ax.SessionRef, ax.SubjectID) (bool, error) { return true, nil }),
+		Policy: ax.PolicyFunc(func(context.Context, ax.Access) (bool, error) { return true, nil }),
+	}
+	handler, endpoint := provider(t, config, browser)
 	request := func(method string, form url.Values, cookies []*http.Cookie, want int) []*http.Cookie {
 		t.Helper()
 		r := httptest.NewRequest(method, endpoint, strings.NewReader(form.Encode()))
@@ -110,12 +109,12 @@ func TestLogoutFailure(t *testing.T) {
 	if ends != 1 {
 		t.Fatal("replayed confirmation called EndSession")
 	}
-	admin, err := ax.NewAdmin(issuer, deps.Store)
+	admin, err := ax.NewAdmin(issuer, config.Store)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {
-		if err := admin.RetryLogout(t.Context(), "session", deps.Browser.EndSession); err != nil {
+		if err := admin.RetryLogout(t.Context(), "session", browser.EndSession); err != nil {
 			t.Fatal(err)
 		}
 	}

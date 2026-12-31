@@ -7,25 +7,15 @@ import (
 	"time"
 
 	"github.com/apus-run/authxly/internal/check"
+	"github.com/apus-run/authxly/model"
+	"github.com/apus-run/authxly/store"
 )
-
-// Observation uses bounded labels only. It never contains request paths,
-// client or subject IDs, storage keys, event payloads, or error strings.
-type Observation struct {
-	Operation string
-	Endpoint  Endpoint
-	Outcome   string
-	Status    int
-	Count     int
-	Attempts  int // Update callbacks, including the initial attempt.
-	Duration  time.Duration
-}
 
 // Observer is called synchronously outside transactions. Implementations must
 // be fast and safe for concurrent use. Panics do not change protocol results.
-type Observer func(context.Context, Observation)
+type Observer func(context.Context, model.Observation)
 
-func (o Observer) Record(ctx context.Context, v Observation) {
+func (o Observer) Record(ctx context.Context, v model.Observation) {
 	if o == nil {
 		return
 	}
@@ -37,17 +27,17 @@ func outcome(err error) string {
 	switch {
 	case err == nil:
 		return "ok"
-	case errors.Is(err, ErrCommitUnknown):
+	case errors.Is(err, model.ErrCommitUnknown):
 		return "commit_unknown"
 	case errors.Is(err, context.Canceled):
 		return "canceled"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "timeout"
-	case errors.Is(err, ErrConflict):
+	case errors.Is(err, model.ErrConflict):
 		return "conflict"
-	case errors.Is(err, ErrNotFound):
+	case errors.Is(err, model.ErrNotFound):
 		return "not_found"
-	case IsDenied(err):
+	case model.IsDenied(err):
 		return "denied"
 	default:
 		return "error"
@@ -63,19 +53,19 @@ func logObserver(log *slog.Logger, level slog.Level) Observer {
 	if log == nil {
 		return nil
 	}
-	return func(ctx context.Context, v Observation) {
+	return func(ctx context.Context, v model.Observation) {
 		log.LogAttrs(ctx, level, "authxly", slog.String("operation", v.Operation), slog.String("endpoint", string(v.Endpoint)), slog.String("outcome", v.Outcome), slog.Int("status", v.Status), slog.Int("count", v.Count), slog.Int("attempts", v.Attempts), slog.Duration("duration", v.Duration))
 	}
 }
 
 type observedStore struct {
-	Store
+	store.Store
 	observe Observer
 }
 
 // Only the built-in observation layer preserves the identity of a store.
 // Never unwrap arbitrary decorators, including namespaces and encryption.
-func unobserved(s Store) Store {
+func unobserved(s store.Store) store.Store {
 	for {
 		o, ok := s.(*observedStore)
 		if !ok {
@@ -87,7 +77,7 @@ func unobserved(s Store) Store {
 
 // Store observes the final outcome outside the retry loop. Adding or removing
 // this wrapper does not change local directory selection.
-func (o Observer) Store(s Store) Store {
+func (o Observer) Store(s store.Store) store.Store {
 	if check.Nil(s) {
 		return nil
 	}
@@ -97,15 +87,15 @@ func (o Observer) Store(s Store) Store {
 	return &observedStore{s, o}
 }
 
-func (s *observedStore) View(ctx context.Context, fn func(Reader) error) error {
+func (s *observedStore) View(ctx context.Context, fn func(store.Reader) error) error {
 	start := time.Now()
 	err := s.Store.View(ctx, fn)
-	s.observe.Record(ctx, Observation{Operation: "store.view", Outcome: outcome(err), Count: 1, Duration: time.Since(start)})
+	s.observe.Record(ctx, model.Observation{Operation: "store.view", Outcome: outcome(err), Count: 1, Duration: time.Since(start)})
 	return err
 }
 
 type observedTx struct {
-	Tx
+	store.Tx
 	enqueued, claimed, acked, released int
 }
 
@@ -113,9 +103,9 @@ type observedTx struct {
 // The outbox helper marks an actual enqueue only after checking recording.
 type eventEnqueued struct{}
 
-func (t *observedTx) AppendEvent(ctx context.Context, e Event) error {
+func (t *observedTx) AppendEvent(ctx context.Context, e model.Event) error {
 	if ctx == nil {
-		return ErrInvalid
+		return model.ErrInvalid
 	}
 	recorded, ok := ctx.Value(eventEnqueued{}).(*bool)
 	if !ok {
@@ -137,7 +127,7 @@ func (t *observedTx) Enqueue(ctx context.Context, q string, at time.Time, item [
 	return err
 }
 
-func (t *observedTx) Claim(ctx context.Context, c Claim) ([]Job, error) {
+func (t *observedTx) Claim(ctx context.Context, c store.Claim) ([]store.Job, error) {
 	jobs, err := t.Tx.Claim(ctx, c)
 	if err == nil {
 		t.claimed += len(jobs)
@@ -145,7 +135,7 @@ func (t *observedTx) Claim(ctx context.Context, c Claim) ([]Job, error) {
 	return jobs, err
 }
 
-func (t *observedTx) Ack(ctx context.Context, j Job, at time.Time) error {
+func (t *observedTx) Ack(ctx context.Context, j store.Job, at time.Time) error {
 	err := t.Tx.Ack(ctx, j, at)
 	if err == nil {
 		t.acked++
@@ -153,7 +143,7 @@ func (t *observedTx) Ack(ctx context.Context, j Job, at time.Time) error {
 	return err
 }
 
-func (t *observedTx) Release(ctx context.Context, j Job, at time.Time) error {
+func (t *observedTx) Release(ctx context.Context, j store.Job, at time.Time) error {
 	err := t.Tx.Release(ctx, j, at)
 	if err == nil {
 		t.released++
@@ -161,19 +151,19 @@ func (t *observedTx) Release(ctx context.Context, j Job, at time.Time) error {
 	return err
 }
 
-func (s *observedStore) Update(ctx context.Context, fn func(Tx) error) error {
+func (s *observedStore) Update(ctx context.Context, fn func(store.Tx) error) error {
 	if fn == nil {
-		return ErrInvalid
+		return model.ErrInvalid
 	}
 	start := time.Now()
 	var last *observedTx
 	attempts := 0
-	err := s.Store.Update(ctx, func(tx Tx) error {
+	err := s.Store.Update(ctx, func(tx store.Tx) error {
 		attempts++
 		last = &observedTx{Tx: tx}
 		return fn(last)
 	})
-	s.observe.Record(ctx, Observation{Operation: "store.update", Outcome: outcome(err), Count: 1, Attempts: attempts, Duration: time.Since(start)})
+	s.observe.Record(ctx, model.Observation{Operation: "store.update", Outcome: outcome(err), Count: 1, Attempts: attempts, Duration: time.Since(start)})
 	if err == nil && last != nil {
 		for _, op := range []struct {
 			name string
@@ -182,7 +172,7 @@ func (s *observedStore) Update(ctx context.Context, fn func(Tx) error) error {
 			{"queue.enqueue", last.enqueued}, {"queue.claim", last.claimed}, {"queue.ack", last.acked}, {"queue.release", last.released},
 		} {
 			if op.n > 0 {
-				s.observe.Record(ctx, Observation{Operation: op.name, Outcome: "ok", Count: op.n})
+				s.observe.Record(ctx, model.Observation{Operation: op.name, Outcome: "ok", Count: op.n})
 			}
 		}
 	}
@@ -192,6 +182,6 @@ func (s *observedStore) Update(ctx context.Context, fn func(Tx) error) error {
 func (s *observedStore) DeleteExpired(ctx context.Context, before time.Time, limit int) (int, error) {
 	start := time.Now()
 	n, err := s.Store.DeleteExpired(ctx, before, limit)
-	s.observe.Record(ctx, Observation{Operation: "store.delete_expired", Outcome: outcome(err), Count: n, Duration: time.Since(start)})
+	s.observe.Record(ctx, model.Observation{Operation: "store.delete_expired", Outcome: outcome(err), Count: n, Duration: time.Since(start)})
 	return n, err
 }

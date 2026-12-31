@@ -7,13 +7,14 @@ import (
 	"time"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/model"
 )
 
 func domain(t *testing.T, s ax.Store) {
 	ctx := t.Context()
 	now := time.Unix(1800000000, 0).UTC()
 	g := ax.Grant{ID: "g", Subject: "alice", ClientID: "web", SessionRef: "session", Issuer: "https://op.example", Audience: "api", GrantType: ax.GrantTypeAuthorizationCode, Scopes: []string{"read", "write"}, CreatedAt: now, ActivatedAt: now, ExpiresAt: now.Add(time.Hour)}
-	tok := ax.Token{Digest: "digest", Kind: ax.KindAccess, GrantID: g.ID, Scopes: []string{"read"}, Audience: g.Audience, IssuedAt: now, ExpiresAt: now.Add(time.Minute), RetainUntil: now.Add(time.Hour)}
+	tok := model.Token{Digest: "digest", Kind: model.KindAccess, GrantID: g.ID, Scopes: []string{"read"}, Audience: g.Audience, IssuedAt: now, ExpiresAt: now.Add(time.Minute), RetainUntil: now.Add(time.Hour)}
 	fail := errors.New("roll back")
 	write := func(tx ax.Tx) error {
 		if err := tx.CreateGrant(ctx, g); err != nil {
@@ -88,7 +89,7 @@ func domain(t *testing.T, s ax.Store) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stats, err := a.Outbox(ctx)
+	stats, err := a.Outbox().Status(ctx)
 	if err != nil || stats.Pending != 1 {
 		t.Fatal(stats, err)
 	}
@@ -140,9 +141,9 @@ func lifecycle(t *testing.T, s ax.Store) {
 	ctx := t.Context()
 	now := time.Unix(1800000000, 0).UTC()
 	g := ax.Grant{ID: "g", Subject: "alice", ClientID: "web", SessionRef: "s", GrantType: ax.GrantTypeAuthorizationCode, Audience: "api", Scopes: []string{"read"}, Refresh: true, CreatedAt: now, RedeemBy: now.Add(time.Minute)}
-	code := ax.Token{Digest: "g", Kind: ax.KindCode, GrantID: g.ID, Audience: g.Audience, Scopes: g.Scopes, IssuedAt: now, ExpiresAt: g.RedeemBy, RetainUntil: g.RedeemBy}
-	a := ax.Activation{GrantID: g.ID, At: now, ExpiresAt: now.Add(time.Hour), FamilyID: "f"}
-	rt := ax.Token{Digest: "rt", Kind: ax.KindRefresh, GrantID: g.ID, Audience: g.Audience, Scopes: g.Scopes, IssuedAt: now, ExpiresAt: a.ExpiresAt, RetainUntil: a.ExpiresAt}
+	code := model.Token{Digest: "g", Kind: model.KindCode, GrantID: g.ID, Audience: g.Audience, Scopes: g.Scopes, IssuedAt: now, ExpiresAt: g.RedeemBy, RetainUntil: g.RedeemBy}
+	a := model.Activation{GrantID: g.ID, At: now, ExpiresAt: now.Add(time.Hour), FamilyID: "f"}
+	rt := model.Token{Digest: "rt", Kind: model.KindRefresh, GrantID: g.ID, Audience: g.Audience, Scopes: g.Scopes, IssuedAt: now, ExpiresAt: a.ExpiresAt, RetainUntil: a.ExpiresAt}
 	if err := s.Update(ctx, func(tx ax.Tx) error {
 		if err := tx.CreateGrant(ctx, g); err != nil {
 			return err
@@ -175,7 +176,7 @@ func lifecycle(t *testing.T, s ax.Store) {
 		if err := tx.CreateToken(ctx, next); err != nil {
 			return err
 		}
-		return tx.RevokeGrant(ctx, ax.GrantRevocation{GrantID: g.ID, At: now, Reason: "test"})
+		return tx.RevokeGrant(ctx, model.GrantRevocation{GrantID: g.ID, At: now, Reason: "test"})
 	}); err != nil {
 		t.Fatal(err)
 	}

@@ -6,10 +6,10 @@ import (
 	"time"
 
 	ax "github.com/apus-run/authxly"
-	"github.com/apus-run/authxly/internal/ledger"
+	"github.com/apus-run/authxly/internal/protocol"
 )
 
-func (c Config) pushAuthRequest(w http.ResponseWriter, r *http.Request, db ledger.Ledger, h Dependencies) {
+func (c providerConfig) pushAuthRequest(w http.ResponseWriter, r *http.Request, db protocol.Engine, h protocol.Host) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
 	reject := oauthErrorWriter(w)
@@ -27,7 +27,7 @@ func (c Config) pushAuthRequest(w http.ResponseWriter, r *http.Request, db ledge
 		entry, status, code = c.formClient(r, v)
 	} else {
 		entry, status, code = c.basicClient(r)
-		if status == 0 && v.Has("client_id") && (len(v["client_id"]) != 1 || v.Get("client_id") != entry.ID) {
+		if status == 0 && v.Has("client_id") && (len(v["client_id"]) != 1 || v.Get("client_id") != string(entry.ID)) {
 			reject(401, "invalid_client")
 			return
 		}
@@ -41,14 +41,14 @@ func (c Config) pushAuthRequest(w http.ResponseWriter, r *http.Request, db ledge
 			reject(400, "invalid_request")
 			return
 		}
-		clientKeys, err := h.Extensions.JAR.ClientKeys(r.Context(), entry.ID)
+		clientKeys, err := h.Extensions.JAR.ClientKeys(r.Context(), string(entry.ID))
 		if err != nil {
 			reject(503, "temporarily_unavailable")
 			return
 		}
 		verified, err := ax.VerifyRequestObject(ax.JARVerifyInput{
 			RequestObject: v.Get("request"),
-			ClientID:      entry.ID,
+			ClientID:      string(entry.ID),
 			Issuer:        c.Issuer,
 			Keys:          clientKeys,
 			MaxLifetime:   h.Extensions.JAR.LifetimeLimit(),
@@ -63,7 +63,7 @@ func (c Config) pushAuthRequest(w http.ResponseWriter, r *http.Request, db ledge
 		reject(400, "invalid_request")
 		return
 	}
-	v.Set("client_id", entry.ID)
+	v.Set("client_id", string(entry.ID))
 	if err := c.validateRegistration(entry, v, h.Tokens.Refresh); err != nil {
 		rejectGrant(w, err, "invalid_request")
 		return

@@ -98,13 +98,12 @@ func TestP1M2FositeEndToEnd(t *testing.T) {
 	bclURI := rpBCL.URL + "/backchannel-logout"
 
 	var consentCalls atomic.Int64
-	deps := ax.Dependencies{
-		Store: store,
-		Claims: ax.ReadProfile(func(context.Context, string, string, []string) (ax.Profile, error) {
-			return ax.Profile{Name: "Alice"}, nil
-		}),
-		Browser: ax.Browser{
-			Login:  h.login,
+	deps := setup{
+		Config: ax.Config{
+			Store: store,
+			Claims: ax.ReadProfile(func(context.Context, string, string, []string) (ax.Profile, error) {
+				return ax.Profile{Name: "Alice"}, nil
+			}),
 			Status: h,
 			Policy: ax.DecisionFunc(func(ctx context.Context, a ax.Access) (ax.Decision, error) {
 				if a.ClientID == "spa" && a.Subject == "alice" && a.Audience == "api" {
@@ -113,12 +112,27 @@ func TestP1M2FositeEndToEnd(t *testing.T) {
 				return h.policy.Decide(ctx, a)
 			}),
 			Consents: admin.Consents(),
+			Tokens: ax.Tokens{
+				Refresh: &ax.RefreshConfig{OnlineTTL: 45 * time.Second, OfflineTTL: 24 * time.Hour},
+				AllowService: func(_ context.Context, svc ax.ServiceIdentity) (bool, error) {
+					return svc.ClientID == "svc" && svc.Audience == "api", nil
+				},
+				ResourceAuth: func(_ context.Context, id, secret string) (string, error) {
+					if id == "res" && secret == resSecret {
+						return "api", nil
+					}
+					return "", ax.ErrDenied
+				},
+			},
+		},
+		HTTP: f.Config{Browser: ax.Browser{
+			Login: h.login,
 			UI: testUI(func(w http.ResponseWriter, _ *http.Request, v ax.FormPrompt) {
 				consentCalls.Add(1)
 				_ = json.NewEncoder(w).Encode(v)
 			}),
-			EndSession: func(ctx context.Context, ref string) error {
-				if raw, ok := tokenBySession.Load(ref); ok {
+			EndSession: func(ctx context.Context, ref ax.SessionRef) error {
+				if raw, ok := tokenBySession.Load(string(ref)); ok {
 					return h.manager.Logout(ctx, raw.(n.TokenValue))
 				}
 				return nil
@@ -126,19 +140,7 @@ func TestP1M2FositeEndToEnd(t *testing.T) {
 			Logout: func(w http.ResponseWriter, _ *http.Request, v ax.LogoutConfirmation) {
 				_ = json.NewEncoder(w).Encode(v)
 			},
-		},
-		Tokens: ax.Tokens{
-			Refresh: &ax.RefreshConfig{OnlineTTL: 45 * time.Second, OfflineTTL: 24 * time.Hour},
-			AllowService: func(_ context.Context, svc ax.ServiceIdentity) (bool, error) {
-				return svc.ClientID == "svc" && svc.Audience == "api", nil
-			},
-			ResourceAuth: func(_ context.Context, id, secret string) (string, error) {
-				if id == "res" && secret == resSecret {
-					return "api", nil
-				}
-				return "", ax.ErrDenied
-			},
-		},
+		}},
 	}
 
 	privKey, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -147,9 +149,32 @@ func TestP1M2FositeEndToEnd(t *testing.T) {
 	directory := newAdmin(t, memory.New())
 	logoutURI := callback + "/signed-out"
 	for _, client := range []ax.Client{
-		{ID: "web", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode, ax.GrantTypeRefreshToken}, Audiences: []string{"api"}, RedirectURIs: []string{callback}, LogoutRedirectURIs: []string{logoutURI}, BackChannelLogoutURI: bclURI, Scopes: []string{"openid", "profile", "offline_access"}},
-		{ID: "svc", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeClientCredentials}, Audiences: []string{"api"}, Scopes: []string{"case.read", "openid"}},
-		{ID: "spa", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode}, Audiences: []string{"api"}, Public: true, RedirectURIs: []string{spaCallback}, Scopes: []string{"openid", "profile"}},
+		{
+			ID:                   "web",
+			Enabled:              true,
+			GrantTypes:           []ax.GrantType{ax.GrantTypeAuthorizationCode, ax.GrantTypeRefreshToken},
+			Audiences:            []string{"api"},
+			RedirectURIs:         []string{callback},
+			LogoutRedirectURIs:   []string{logoutURI},
+			BackChannelLogoutURI: bclURI,
+			Scopes:               []string{"openid", "profile", "offline_access"},
+		},
+		{
+			ID:         "svc",
+			Enabled:    true,
+			GrantTypes: []ax.GrantType{ax.GrantTypeClientCredentials},
+			Audiences:  []string{"api"},
+			Scopes:     []string{"case.read", "openid"},
+		},
+		{
+			ID:           "spa",
+			Enabled:      true,
+			GrantTypes:   []ax.GrantType{ax.GrantTypeAuthorizationCode},
+			Audiences:    []string{"api"},
+			Public:       true,
+			RedirectURIs: []string{spaCallback},
+			Scopes:       []string{"openid", "profile"},
+		},
 	} {
 		_, err := directory.SaveClient(t.Context(), client)
 		check(t, err)
@@ -157,11 +182,14 @@ func TestP1M2FositeEndToEnd(t *testing.T) {
 	registerSecret(t, directory, "web", webSecret)
 	registerSecret(t, directory, "svc", svcSecret)
 	registry := &hostRegistry{ClientRegistry: directory.Clients()}
-	deps.ClientRegistry = registry
-	cfg := f.Config{Issuer: issuer, Audience: "api", Key: x509.MarshalPKCS1PrivateKey(privKey), Secret: oauth2.GenerateVerifier(), BackChannelLogout: true}
-	fp, err := f.New(cfg, deps)
+	deps.Clients = registry
+	deps.Keys = signingKeys(t, x509.MarshalPKCS1PrivateKey(privKey))
+	deps.HTTP.Secret = oauth2.GenerateVerifier()
+	deps.HTTP.BackChannelLogout = true
+	a := deps.authority(t, issuer)
+	fp, err := f.New(a, deps.HTTP)
 	check(t, err)
-	notify, err := f.NewLogoutNotifier(cfg, deps, rpBCL.Client())
+	notify, err := f.NewLogoutNotifier(a, deps.HTTP, rpBCL.Client())
 	check(t, err)
 
 	srv.Config.Handler = fp
@@ -267,7 +295,7 @@ func TestP1M2FositeEndToEnd(t *testing.T) {
 		check(t, json.NewDecoder(res.Body).Decode(&consent))
 		res.Body.Close()
 
-		appReq, err := http.NewRequest(http.MethodPost, issuer+"/choose", strings.NewReader(url.Values{"id": {consent.ID}, "csrf": {consent.CSRF}, "scope": consent.Scopes, "remember": {"false"}}.Encode()))
+		appReq, err := http.NewRequest(http.MethodPost, issuer+"/choose", strings.NewReader(url.Values{"id": {string(consent.ID)}, "csrf": {consent.CSRF}, "scope": consent.Scopes, "remember": {"false"}}.Encode()))
 		check(t, err)
 		appReq.Header.Set("Origin", issuer)
 		appReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -331,7 +359,7 @@ func TestP1M2FositeEndToEnd(t *testing.T) {
 	check(t, json.NewDecoder(res1.Body).Decode(&consent1))
 	res1.Body.Close()
 
-	app1, err := http.NewRequest(http.MethodPost, issuer+"/choose", strings.NewReader(url.Values{"id": {consent1.ID}, "csrf": {consent1.CSRF}, "scope": consent1.Scopes, "remember": {"true"}}.Encode()))
+	app1, err := http.NewRequest(http.MethodPost, issuer+"/choose", strings.NewReader(url.Values{"id": {string(consent1.ID)}, "csrf": {consent1.CSRF}, "scope": consent1.Scopes, "remember": {"true"}}.Encode()))
 	check(t, err)
 	app1.Header.Set("Origin", issuer)
 	app1.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -523,14 +551,9 @@ func verifyRS256LogoutToken(t *testing.T, rawJWT string, pub *rsa.PublicKey, iss
 
 func TestFositeDefaultGrants(t *testing.T) {
 	host := makeHost()
-	op := build(t, "fosite", "https://op.example", oauth2.GenerateVerifier(), ax.Dependencies{
-		Store: memory.New(),
-		Browser: ax.Browser{
-			Login:  host.login,
-			Status: host,
-			Policy: host.policy,
-			UI:     testUI(func(http.ResponseWriter, *http.Request, ax.FormPrompt) { t.Fatal("unexpected consent") }),
-		},
+	op := build(t, "fosite", "https://op.example", oauth2.GenerateVerifier(), setup{
+		Config: ax.Config{Store: memory.New(), Status: host, Policy: host.policy},
+		HTTP:   f.Config{Browser: ax.Browser{Login: host.login, UI: testUI(func(http.ResponseWriter, *http.Request, ax.FormPrompt) { t.Fatal("unexpected consent") })}},
 	})
 	w := httptest.NewRecorder()
 	op.ServeHTTP(w, httptest.NewRequest("GET", "/.well-known/openid-configuration", nil))

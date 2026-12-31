@@ -6,6 +6,7 @@ import (
 	"time"
 
 	ax "github.com/apus-run/authxly"
+	port "github.com/apus-run/authxly/store"
 )
 
 func (r records) QueueSize(ctx context.Context, name string) (uint64, error) {
@@ -15,7 +16,7 @@ func (r records) QueueSize(ctx context.Context, name string) (uint64, error) {
 	return r.raw.Count(ctx, name)
 }
 
-func (r records) Jobs(ctx context.Context, q ax.QueueQuery) ([]ax.Job, error) {
+func (r records) Jobs(ctx context.Context, q port.QueueQuery) ([]port.Job, error) {
 	if q.Queue == "" || q.Limit < 1 || q.Limit > 1000 {
 		return nil, ax.ErrInvalid
 	}
@@ -33,14 +34,14 @@ func (t *mutation) Enqueue(ctx context.Context, q string, at time.Time, item []b
 	if q == "" || !at.IsZero() && !validTime(at) {
 		return ax.ErrInvalid
 	}
-	return t.tx.Push(ctx, ax.Job{Queue: q, ID: rand.Text(), Item: item, NotBefore: at})
+	return t.tx.Push(ctx, port.Job{Queue: q, ID: rand.Text(), Item: item, NotBefore: at})
 }
 
-func (t *mutation) Claim(ctx context.Context, c ax.Claim) ([]ax.Job, error) {
+func (t *mutation) Claim(ctx context.Context, c port.Claim) ([]port.Job, error) {
 	if c.Queue == "" || c.Lease <= 0 || !validTime(c.Now) || !validTime(c.Now.Add(c.Lease)) || c.Limit < 1 || c.Limit > 1000 || c.Ordered && c.Limit != 1 {
 		return nil, ax.ErrInvalid
 	}
-	f := Filter{QueueQuery: ax.QueueQuery{Queue: c.Queue, Limit: c.Limit}, Lock: true}
+	f := Filter{QueueQuery: port.QueueQuery{Queue: c.Queue, Limit: c.Limit}, Lock: true}
 	if !c.Ordered {
 		f.ReadyAt = c.Now
 		f.SkipLocked = true
@@ -63,19 +64,19 @@ func (t *mutation) Claim(ctx context.Context, c ax.Claim) ([]ax.Job, error) {
 	return jobs, nil
 }
 
-func (t *mutation) Ack(ctx context.Context, j ax.Job, at time.Time) error {
+func (t *mutation) Ack(ctx context.Context, j port.Job, at time.Time) error {
 	return t.finish(ctx, j, at, true)
 }
 
-func (t *mutation) Release(ctx context.Context, j ax.Job, at time.Time) error {
+func (t *mutation) Release(ctx context.Context, j port.Job, at time.Time) error {
 	return t.finish(ctx, j, at, false)
 }
 
-func (t *mutation) finish(ctx context.Context, j ax.Job, at time.Time, remove bool) error {
+func (t *mutation) finish(ctx context.Context, j port.Job, at time.Time, remove bool) error {
 	if j.ID == "" || j.Queue == "" || j.Lease == "" || !validTime(at) {
 		return ax.ErrInvalid
 	}
-	jobs, err := t.tx.Select(ctx, Filter{QueueQuery: ax.QueueQuery{Queue: j.Queue, Limit: 1}, ID: j.ID, Lock: true})
+	jobs, err := t.tx.Select(ctx, Filter{QueueQuery: port.QueueQuery{Queue: j.Queue, Limit: 1}, ID: j.ID, Lock: true})
 	if err != nil {
 		return err
 	}

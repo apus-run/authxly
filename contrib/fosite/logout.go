@@ -6,8 +6,9 @@ import (
 	"net/http"
 	"time"
 
-	ax "github.com/apus-run/authxly"
 	jose "github.com/go-jose/go-jose/v4"
+
+	ax "github.com/apus-run/authxly"
 )
 
 func verifyIDTokenHint(raw, issuer string, keys jose.JSONWebKeySet) (string, string, bool) {
@@ -57,17 +58,19 @@ func verifyIDTokenHint(raw, issuer string, keys jose.JSONWebKeySet) (string, str
 }
 
 // NewLogoutNotifier returns an authxly.NotifyLogout callback that signs an OIDC
-// Back-Channel Logout 1.0 RS256 logout+jwt token and delivers it via HTTPS POST
+// Back-Channel Logout 1.0 logout+jwt token and delivers it via HTTPS POST
 // to the client's registered BackChannelLogoutURI. Clients without a configured
 // BackChannelLogoutURI are skipped cleanly.
-func NewLogoutNotifier(c Config, h Dependencies, httpClient *http.Client) (ax.NotifyLogout, error) {
+func NewLogoutNotifier(a *ax.Authority, cfg Config, httpClient *http.Client) (ax.NotifyLogout, error) {
+	c, h, err := bind(a, cfg)
+	if err != nil {
+		return nil, err
+	}
 	if !c.BackChannelLogout || !ax.ValidRedirectURI(c.Issuer, false) {
 		return nil, ax.ErrInvalid
 	}
-	if err := c.prepareClients(&h); err != nil {
-		return nil, err
-	}
-	if _, err := c.signingKeys(h.KeySet); err != nil {
+
+	if err := checkKeys(h.KeySet); err != nil {
 		return nil, err
 	}
 	keySet := h.KeySet
@@ -75,7 +78,7 @@ func NewLogoutNotifier(c Config, h Dependencies, httpClient *http.Client) (ax.No
 		if job.ClientID == "" || job.EventID == "" || (job.Subject == "" && job.SID == "") {
 			return ax.ErrDenied
 		}
-		client, found, err := c.resolveClient(ctx, job.ClientID)
+		client, found, err := c.resolveClient(ctx, string(job.ClientID))
 		if err != nil {
 			return err
 		}
@@ -86,12 +89,12 @@ func NewLogoutNotifier(c Config, h Dependencies, httpClient *http.Client) (ax.No
 		now := time.Now()
 		sid := job.SID
 		if sid == "" && job.SessionRef != "" {
-			sid = ax.SessionID(c.Issuer, job.ClientID, job.SessionRef)
+			sid = ax.SessionID(c.Issuer, string(job.ClientID), string(job.SessionRef))
 		}
 		claims := ax.BackChannelLogoutClaims{
 			Issuer:   c.Issuer,
-			Subject:  job.Subject,
-			Audience: job.ClientID,
+			Subject:  string(job.Subject),
+			Audience: string(job.ClientID),
 			IssuedAt: now.Unix(),
 			Expires:  now.Add(2 * time.Minute).Unix(),
 			JTI:      job.EventID,
@@ -102,18 +105,11 @@ func NewLogoutNotifier(c Config, h Dependencies, httpClient *http.Client) (ax.No
 		if err != nil {
 			return err
 		}
-		alg := jose.RS256
-		var signKey any = c.priv
-		kid := c.kid
-		if keySet != nil {
-			sk, err := ax.ResolveSigningKey(ctx, keySet)
-			if err != nil {
-				return err
-			}
-			alg = jose.SignatureAlgorithm(sk.Algorithm)
-			signKey = logoutSigner{ctx, sk}
-			kid = sk.ID
+		sk, err := ax.ResolveSigningKey(ctx, keySet)
+		if err != nil {
+			return err
 		}
+		alg, signKey, kid := jose.SignatureAlgorithm(sk.Algorithm), logoutSigner{ctx, sk}, sk.ID
 		signer, err := jose.NewSigner(
 			jose.SigningKey{Algorithm: alg, Key: signKey},
 			(&jose.SignerOptions{}).WithType("logout+jwt").WithHeader(jose.HeaderKey("kid"), kid),

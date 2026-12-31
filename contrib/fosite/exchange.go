@@ -9,10 +9,10 @@ import (
 	"time"
 
 	ax "github.com/apus-run/authxly"
-	"github.com/apus-run/authxly/internal/ledger"
+	"github.com/apus-run/authxly/internal/protocol"
 )
 
-func (c Config) exchangeToken(w http.ResponseWriter, r *http.Request, db ledger.Ledger, h Dependencies, v url.Values) {
+func (c providerConfig) exchangeToken(w http.ResponseWriter, r *http.Request, db protocol.Engine, h protocol.Host, v url.Values) {
 	reject := oauthErrorWriter(w)
 	if v.Has("client_secret") || v.Has("client_id") {
 		reject(401, "invalid_client")
@@ -89,7 +89,7 @@ func (c Config) exchangeToken(w http.ResponseWriter, r *http.Request, db ledger.
 	}
 	sourceHash := digest(subTok)
 	source, err := c.checkBinding(r.Context(), db, h, sourceHash, false)
-	var actor ledger.AccessToken
+	var actor protocol.AccessToken
 	var actorHash string
 	if err == nil && actorTok != "" {
 		actorHash = digest(actorTok)
@@ -107,16 +107,16 @@ func (c Config) exchangeToken(w http.ResponseWriter, r *http.Request, db ledger.
 	}
 	dec, err := h.AuthorizeExchange(r.Context(), ax.TokenExchangeRequest{
 		ClientID:           entry.ID,
-		Subject:            string(source.Subject),
-		SourceClientID:     string(source.ClientID),
+		Subject:            source.Subject,
+		SourceClientID:     source.ClientID,
 		SourceAudience:     source.Audience,
 		SourceScopes:       source.Scopes,
 		SourceExpiresAt:    source.Expires,
 		ChainDepth:         depth,
 		TargetAudience:     targetAud,
 		RequestedScopes:    reqScopes,
-		ActorSubject:       string(actor.Subject),
-		ActorClientID:      string(actor.ClientID),
+		ActorSubject:       actor.Subject,
+		ActorClientID:      actor.ClientID,
 		RequestedTokenType: ax.TokenTypeAccessToken,
 	})
 	if err != nil {
@@ -128,13 +128,19 @@ func (c Config) exchangeToken(w http.ResponseWriter, r *http.Request, db ledger.
 		return
 	}
 	newTok := random()
-	result, err := db.PublishExchange(r.Context(), ledger.ExchangeIssue{
-		ClientID: ax.ClientID(entry.ID), ClientRevision: entry.Revision,
-		GrantID: ax.GrantID(digest(random())), AccessHash: digest(newTok),
-		SubjectTokenHash: sourceHash, ActorTokenHash: actorHash,
-		Subject: source.Subject, SessionRef: source.SessionRef,
-		Audience: dec.Audience, Scopes: dec.Scopes, TTL: dec.TTL,
-		MaxChainDepth: h.Extensions.Exchange.MaxChainDepth,
+	result, err := db.PublishExchange(r.Context(), protocol.ExchangeIssue{
+		ClientID:         ax.ClientID(entry.ID),
+		ClientRevision:   entry.Revision,
+		GrantID:          ax.GrantID(digest(random())),
+		AccessHash:       digest(newTok),
+		SubjectTokenHash: sourceHash,
+		ActorTokenHash:   actorHash,
+		Subject:          source.Subject,
+		SessionRef:       source.SessionRef,
+		Audience:         dec.Audience,
+		Scopes:           dec.Scopes,
+		TTL:              dec.TTL,
+		MaxChainDepth:    h.Extensions.Exchange.MaxChainDepth,
 	})
 	if err != nil {
 		rejectGrant(w, err, "invalid_grant")

@@ -12,39 +12,41 @@ import (
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/internal/check"
 	"github.com/apus-run/authxly/internal/endpoints"
-	"github.com/apus-run/authxly/internal/ledger"
+	"github.com/apus-run/authxly/internal/protocol"
 )
 
 // ServiceConfig contains only the inputs for client_credentials.
-// Choose static Clients or a ClientRegistry. Store and Allow are required.
+// Clients defaults to the local registry. Store and Allow are required.
 type ServiceConfig struct {
-	Issuer         string
-	Audience       string
-	Clients        []Client
-	ClientRegistry ax.ClientRegistry
-	Store          ax.Store
-	Allow          ax.AllowService
-	ResourceAuth   ax.ResourceAuth
-	DPoP           *ax.DPoPConfig
+	Issuer       string
+	Audience     string
+	Clients      ax.ClientRegistry
+	Store        ax.Store
+	Allow        ax.AllowService
+	ResourceAuth ax.ResourceAuth
+	DPoP         *ax.DPoPConfig
 }
 
 // NewService serves client_credentials, OAuth metadata and optional resource
 // endpoints. It needs no interactive UI, host session or signing key.
 func NewService(cfg ServiceConfig, layers ...ax.EndpointMiddleware) (http.Handler, error) {
 	if check.Nil(cfg.Store) || cfg.Allow == nil {
-		return nil, fmt.Errorf("fosite: service requires Store and Allow")
+		return nil, fmt.Errorf("fosite: service requires Store and Allow: %w", ax.ErrInvalid)
 	}
-	c := Config{Issuer: cfg.Issuer, Audience: cfg.Audience, Clients: cfg.Clients, serviceOnly: true}
-	h := Dependencies{
-		Store: cfg.Store, ClientRegistry: cfg.ClientRegistry,
-		Tokens:     ax.Tokens{AllowService: cfg.Allow, ResourceAuth: cfg.ResourceAuth},
-		Extensions: ax.Extensions{DPoP: cfg.DPoP},
+	c := providerConfig{Issuer: cfg.Issuer, Audience: cfg.Audience, serviceOnly: true}
+	h := protocol.Host{
+		Issuer:         c.Issuer,
+		Audience:       c.Audience,
+		Store:          cfg.Store,
+		ClientRegistry: cfg.Clients,
+		Tokens:         ax.Tokens{AllowService: cfg.Allow, ResourceAuth: cfg.ResourceAuth},
+		Extensions:     protocol.Extensions{DPoP: cloneOption(cfg.DPoP)},
 	}
 	if err := c.prepareClients(&h); err != nil {
 		return nil, err
 	}
 	mux := new(endpoints.Router)
-	metadata := c.mountOAuth(mux, ledger.Ledger{Store: h.Store, Issuer: c.Issuer, Registry: h.ClientRegistry}, h)
+	metadata := c.mountOAuth(mux, h.Engine(), h)
 	metadata["response_types_supported"] = []string{}
 	mux.HandleFunc(ax.EndpointDiscovery, "GET "+endpoints.OAuthMetadata, func(w http.ResponseWriter, r *http.Request) {
 		jsonout(w, metadata)
@@ -56,7 +58,7 @@ func NewService(cfg ServiceConfig, layers ...ax.EndpointMiddleware) (http.Handle
 	return endpoints.Mount(handler, func(*http.Request) string { return c.Issuer }, c.serviceOnly), nil
 }
 
-func (c Config) issueServiceToken(w http.ResponseWriter, r *http.Request, db ledger.Ledger, h Dependencies, v url.Values) {
+func (c providerConfig) issueServiceToken(w http.ResponseWriter, r *http.Request, db protocol.Engine, h protocol.Host, v url.Values) {
 	reject := oauthErrorWriter(w)
 	if v.Has("client_secret") {
 		reject(401, "invalid_client")
@@ -100,7 +102,7 @@ func (c Config) issueServiceToken(w http.ResponseWriter, r *http.Request, db led
 	}
 	const ttl = 10 * time.Minute
 	tok := random()
-	issued, err := db.PublishService(r.Context(), ledger.ServiceIssue{ClientRevision: entry.Revision, AccessHash: digest(tok), Identity: svc, TTL: ttl})
+	issued, err := db.PublishService(r.Context(), protocol.ServiceIssue{ClientRevision: entry.Revision, AccessHash: digest(tok), Identity: svc, TTL: ttl})
 	if err != nil {
 		rejectGrant(w, err, "invalid_grant")
 		return

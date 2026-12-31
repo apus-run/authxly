@@ -100,47 +100,53 @@ func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 	deviceSecret := oauth2.GenerateVerifier()
 
 	var denyDevice, limited atomic.Bool
-	config := f.Config{
-		Issuer:   issuer,
-		Audience: "api",
-		Key:      x509.MarshalPKCS1PrivateKey(opKey),
-		Secret:   oauth2.GenerateVerifier(),
-		Clients: []f.Client{
-			{Secret: fapiSecret, Client: ax.Client{Revision: "v1", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeAuthorizationCode, ax.GrantTypeRefreshToken, ax.GrantTypeClientCredentials, ax.GrantTypeTokenExchange}, Audiences: []string{"api", "downstream-api"},
+	clients := staticClients(t, []ax.StaticClient{
+		{
+			Secret: fapiSecret,
+			Client: ax.Client{
+				Revision:     "v1",
+				Enabled:      true,
+				GrantTypes:   []ax.GrantType{ax.GrantTypeAuthorizationCode, ax.GrantTypeRefreshToken, ax.GrantTypeClientCredentials, ax.GrantTypeTokenExchange},
+				Audiences:    []string{"api", "downstream-api"},
 				ID:           "fapi",
 				RedirectURIs: []string{callback},
 
 				Scopes: []string{"openid", "profile", "read"},
-			}},
-			{Secret: deviceSecret, Client: ax.Client{Revision: "v1", Enabled: true, GrantTypes: []ax.GrantType{ax.GrantTypeDeviceCode}, Audiences: []string{"api"},
+			},
+		},
+		{
+			Secret: deviceSecret,
+			Client: ax.Client{
+				Revision:     "v1",
+				Enabled:      true,
+				GrantTypes:   []ax.GrantType{ax.GrantTypeDeviceCode},
+				Audiences:    []string{"api"},
 				ID:           "tv",
 				RedirectURIs: []string{callback},
 
 				Scopes: []string{"read", "write"},
-			}},
+			},
 		},
-	}
-	deps := ax.Dependencies{
-		Store: scopedStore,
-		Browser: ax.Browser{
-			Login:  sessions,
+	})
+	deps := setup{
+		Config: ax.Config{
+			Store:  scopedStore,
 			Status: sessions,
 			Policy: ax.PolicyFunc(func(_ context.Context, a ax.Access) (bool, error) {
 				return a.Subject == "alice" && !(a.ClientID == "tv" && denyDevice.Load()), nil
 			}),
-			UI: testUI(nil),
-		},
-		Tokens: ax.Tokens{
-			Refresh:      &ax.RefreshConfig{},
-			AllowService: func(_ context.Context, svc ax.ServiceIdentity) (bool, error) { return svc.ClientID == "fapi", nil },
-			ResourceAuth: func(_ context.Context, id, secret string) (string, error) {
-				if secret == "rs-secret" && (id == "api" || id == "downstream-api") {
-					return id, nil
-				}
-				return "", ax.ErrDenied
+			Tokens: ax.Tokens{
+				Refresh:      &ax.RefreshConfig{},
+				AllowService: func(_ context.Context, svc ax.ServiceIdentity) (bool, error) { return svc.ClientID == "fapi", nil },
+				ResourceAuth: func(_ context.Context, id, secret string) (string, error) {
+					if secret == "rs-secret" && (id == "api" || id == "downstream-api") {
+						return id, nil
+					}
+					return "", ax.ErrDenied
+				},
 			},
 		},
-		Extensions: ax.Extensions{
+		HTTP: f.Config{
 			Device: &ax.DeviceConfig{
 				VerificationURI: issuer + "/device",
 				AllowLookup: func(context.Context) error {
@@ -193,11 +199,16 @@ func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 					return nil, nil
 				},
 			},
+			Browser: ax.Browser{Login: sessions, UI: testUI(nil)},
 		},
 	}
-	op, err := f.New(config, deps)
+	deps.Clients = clients
+	deps.Keys = signingKeys(t, x509.MarshalPKCS1PrivateKey(opKey))
+	deps.HTTP.Secret = oauth2.GenerateVerifier()
+	a := deps.authority(t, issuer)
+	op, err := f.New(a, deps.HTTP)
 	check(t, err)
-	devices, err := f.NewDevices(config, deps)
+	devices, err := f.NewDevices(a, deps.HTTP)
 	check(t, err)
 	srv.Config.Handler = op
 	srv.StartTLS()
@@ -424,7 +435,7 @@ func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 
 		// 2f. User approves consent -> 303 with authorization code.
 		appReq, err := http.NewRequest(http.MethodPost, issuer+"/choose", strings.NewReader(url.Values{
-			"id": {consent.ID}, "csrf": {consent.CSRF}, "scope": consent.Scopes,
+			"id": {string(consent.ID)}, "csrf": {consent.CSRF}, "scope": consent.Scopes,
 		}.Encode()))
 		check(t, err)
 		appReq.Header.Set("Origin", issuer)
@@ -666,7 +677,11 @@ func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 		if err := devices.Deny(t.Context(), devResp.UserCode, "stale"); !ax.IsDenied(err) {
 			t.Fatal("stale device denial")
 		}
-		decision := f.DeviceDecision{UserCode: devResp.UserCode, RequestID: offer.RequestID, Identity: ax.Identity{Subject: "alice", SessionRef: sessionRef, AuthTime: time.Now()}}
+		decision := f.DeviceDecision{
+			UserCode:  devResp.UserCode,
+			RequestID: offer.RequestID,
+			Identity:  ax.Identity{Subject: "alice", SessionRef: ax.SessionRef(sessionRef), AuthTime: time.Now()},
+		}
 		limited.Store(true)
 		if _, _, err := devices.Lookup(t.Context(), "bad"); !ax.IsDenied(err) {
 			t.Fatalf("lookup not limited: %v", err)

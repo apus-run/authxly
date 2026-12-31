@@ -9,13 +9,14 @@ import (
 	"sync"
 	"testing"
 
+	galadb "github.com/apus-run/gala/components/db"
+	"gorm.io/driver/mysql"
+	"gorm.io/driver/sqlite"
+
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/internal/storebench"
 	"github.com/apus-run/authxly/storage/kv"
 	"github.com/apus-run/authxly/storetest"
-	galadb "github.com/apus-run/gala/components/db"
-	"gorm.io/driver/mysql"
-	"gorm.io/driver/sqlite"
 )
 
 func openSQLiteStore(t testing.TB, path string, opts ...Option) (*Store, galadb.Provider) {
@@ -25,7 +26,10 @@ func openSQLiteStore(t testing.TB, path string, opts ...Option) (*Store, galadb.
 		t.Fatalf("open sqlite provider: %v", err)
 	}
 	t.Cleanup(func() { _ = p.Close() })
-	s := New(p, opts...)
+	s, err := New(p, opts...)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := s.Migrate(t.Context()); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -55,7 +59,10 @@ func TestSQLiteContract(t *testing.T) {
 func TestCustomTableAndView(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "view.sqlite") + "?_journal_mode=WAL&_busy_timeout=5000"
 	custom, provider := openSQLiteStore(t, path, WithTable("custom_oauth_kv"))
-	other := New(provider)
+	other, err := New(provider)
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx := t.Context()
 	if err := other.Migrate(ctx); err != nil {
 		t.Fatal(err)
@@ -73,12 +80,9 @@ func TestCustomTableAndView(t *testing.T) {
 
 func TestRejectInvalidConfig(t *testing.T) {
 	t.Run("nil provider", func(t *testing.T) {
-		defer func() {
-			if recover() == nil {
-				t.Fatal("expected panic on nil provider")
-			}
-		}()
-		New(nil)
+		if s, err := New(nil); s != nil || !errors.Is(err, ax.ErrInvalid) {
+			t.Fatalf("invalid configuration: %v %v", s, err)
+		}
 	})
 
 	p, err := galadb.NewDB(sqlite.Open(filepath.Join(t.TempDir(), "bad.sqlite")))
@@ -89,12 +93,9 @@ func TestRejectInvalidConfig(t *testing.T) {
 
 	for _, bad := range []string{"", "1abc", "authxly;drop table x", "a-b", "a$b"} {
 		t.Run("table_"+bad, func(t *testing.T) {
-			defer func() {
-				if recover() == nil {
-					t.Fatalf("expected panic for invalid table %q", bad)
-				}
-			}()
-			New(p, WithTable(bad))
+			if s, err := New(p, WithTable(bad)); s != nil || !errors.Is(err, ax.ErrInvalid) {
+				t.Fatalf("invalid configuration: %v %v", s, err)
+			}
 		})
 	}
 }
@@ -109,7 +110,10 @@ func TestMySQLContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer p.Close()
-	s := New(p, WithTable("contract_"+strings.ToLower(rand.Text())))
+	s, err := New(p, WithTable("contract_"+strings.ToLower(rand.Text())))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := s.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +138,11 @@ func TestMigrateRejectsLegacyLayout(t *testing.T) {
 	if err := db.Exec("INSERT INTO authxly_kv VALUES ('checkpoint','frozen')").Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := New(p).Migrate(t.Context()); err == nil {
+	legacy, err := New(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := legacy.Migrate(t.Context()); err == nil {
 		t.Fatal("legacy layout silently reused")
 	}
 	var checkpoint string

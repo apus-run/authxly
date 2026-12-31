@@ -16,8 +16,8 @@ const (
 // ClaimsRequest describes the authenticated authorization context for resolving
 // custom claims.
 type ClaimsRequest struct {
-	Subject       string
-	ClientID      string
+	Subject       SubjectID
+	ClientID      ClientID
 	Audience      string
 	GrantedScopes []string
 	Target        ClaimsTarget
@@ -157,42 +157,13 @@ func ChainClaims(sources ...ClaimsSource) ClaimsSource {
 	})
 }
 
-// ResolveClaims resolves optional custom claims via Dependencies.Claims
-// with defensive scope copying and the 19-field protocol-reserved claim guard.
-func (h Dependencies) ResolveClaims(ctx context.Context, req ClaimsRequest) (map[string]any, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if h.Claims == nil {
-		return nil, nil
-	}
-	granted := req.GrantedScopes
-	req.GrantedScopes = slices.Clone(granted)
-	raw, err := h.Claims.Claims(ctx, req)
-	if err != nil {
-		return nil, err
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	out := SanitizeClaims(raw)
-	if !slices.Contains(granted, "profile") {
-		delete(out, "name")
-	}
-	if !slices.Contains(granted, "email") {
-		delete(out, "email")
-		delete(out, "email_verified")
-	}
-	return out, nil
-}
-
 // Claims adapts a profile lookup to a source for the UserInfo endpoint.
 // Skip the lookup when the client cannot receive either profile or email.
 func (read ReadProfile) Claims(ctx context.Context, r ClaimsRequest) (map[string]any, error) {
 	if read == nil || r.Target != ClaimsTargetUserInfo || (!slices.Contains(r.GrantedScopes, "profile") && !slices.Contains(r.GrantedScopes, "email")) {
 		return nil, nil
 	}
-	profile, err := read(ctx, r.Subject, r.ClientID, slices.Clone(r.GrantedScopes))
+	profile, err := read(ctx, string(r.Subject), string(r.ClientID), slices.Clone(r.GrantedScopes))
 	if err != nil {
 		return nil, err
 	}
