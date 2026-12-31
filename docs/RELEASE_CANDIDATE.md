@@ -340,6 +340,17 @@ GOPROXY=direct python3 scripts/check_consumer.py --released
 - 第九个项目使用公开 API 复跑[独立交互](../internal/providercheck/independent_test.go)、远程签名与路径型 issuer、命名端点、双引擎对照、部分授权、离线同意、上游登录、A22、内省、撤销、退出、授权扩展、重试和提交结果未知等场景。所有独立项目关闭工作区，不复制仓库的模块清单、校验文件或本地替换。
 - 仅复验指定模块可追加目录，如 `. contrib/zitadel`。候选版使用其对应源码和 `--candidate`，历史结果见 [RC.2 记录](https://github.com/apus-run/authxly/blob/2faddc30a4426bd55aae7fa0b6ef3da544fa1772/docs/RELEASE_CANDIDATE.md#54-候选版安装验收)。
 
+**正式版复验**　2026-12-31，macOS arm64。八个注释标签均指向 [97c515d](https://github.com/apus-run/authxly/commit/97c515d42a0226d628de2e8b6d131e23dd610856)。[发布提交的 GitHub Actions](https://github.com/apus-run/authxly/actions/runs/52916636142) 通过工作区检查、接口比对、依赖检查与竞态冒烟测试。
+
+发布前使用隔离文件代理预演。清理预演缓存后，确认常规 Go 缓存中尚无 v0.10.2，使用 `GOPROXY=direct` 从 GitHub 获取正式包，逐项核对来源、标签和提交。另用空模块缓存从 `https://proxy.golang.org` 下载八个模块。两种来源的包内文件、清单和 16 个校验和均与预演一致。以下测试允许复用已下载的正式包及历史依赖。
+
+| 验收项 | 结果 |
+|---|---|
+| 独立安装 | Go 1.27.5 在八个独立模块项目和一个双引擎宿主完成安装、只读竞态测试、选版及校验。均关闭工作区且不使用本地替换。另核对 12 项远程签名子测试 |
+| 最低工具链 | Go 1.25.8 空项目仅引入根模块，16 项存储契约通过 |
+| 下载包 | 根模块、KV、内存及 Fosite standalone 通过。SQLite 与 miniredis 的 16 项存储契约各通过三轮。时钟回拨、已用刷新令牌重用撤族、JWKS 缓存命中和强制刷新均通过三轮竞态测试 |
+| 依赖与接口 | 独立 Fosite 宿主选中 `v1.0.2-0.20241022202106-25f8c5655365`，未出现撤回提示。十个项目在工作区外通过清单、校验和、vet 与竞态测试。在线检查覆盖 129 个外部模块版本，无撤回项入选。十五个公开包的类型快照与 v0.10.1 一致 |
+
 [Fosite 缓存依赖](DEPENDENCIES.md)使用未撤回的上游 Go 伪版本。独立安装后在宿主中运行 `GOWORK=off go list -m -retracted -json github.com/dgraph-io/ristretto` 核实实际选版。
 
 ### 5.4 维护版迁移基线
@@ -379,6 +390,10 @@ GOPROXY=direct python3 scripts/check_consumer.py --migration
 ```
 
 [检查脚本](../scripts/migration.py)在临时目录里创建独立 Go 项目。所有宿主均关闭工作区，不使用 `replace`。脚本实际编译并核对 Go 选中的模块版本。只有匹配预期接口错误的混装失败才通过检查，下载或环境故障不能算作兼容性结论。
+
+**正式版复验**　2026-12-31，十二条迁移与回退路径均通过。每条核对 16 种模块搭配，共 192 组。112 组编译成功，80 组因预期接口差异拒绝。v0.10.1 和 v0.10.0 的 32 组全部成功，两个版本的旧宿主直接提升依赖后均可原样编译。其余十条路径各八组编译成功、八组按预期拒绝。
+
+四条同库路径均恢复成功。八套隔离基线完成 48 步切换与回退，重复导入内容一致。16 次带延期任务或死信的降级均在创建目标库前被拦截。十二条路径恢复后各产生一条退出完成事件和一次业务效果。
 
 **同库升级**　[v0.10.1 和 v0.10.0](../scripts/testdata/migration/rollback10_test.go)、[v0.9.0](../scripts/testdata/migration/rollback09_test.go) 和 [v0.8.0](../scripts/testdata/migration/rollback08_test.go) 分别使用一份临时 SQLite 数据库，依次执行旧版写入、新版只读试用、旧版回退、新版写入与撤销、旧版恢复。交接时仅允许一个进程访问分区。v0.10.0 和 v0.10.1 还需分别原样编译旧宿主代码并通过各自的 16 组跨模块编译。
 
