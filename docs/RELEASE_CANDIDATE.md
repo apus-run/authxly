@@ -326,6 +326,17 @@ GOPROXY=direct python3 scripts/check_consumer.py --released
 - 第九个项目使用公开 API 复跑[独立交互](../internal/providercheck/independent_test.go)、远程签名与路径型 issuer、命名端点、双引擎对照、部分授权、离线同意、上游登录、A22、内省、撤销、退出、授权扩展、重试和提交结果未知等场景。所有独立项目关闭工作区，不复制仓库的模块清单、校验文件或本地替换。
 - 仅复验指定模块可追加目录，如 `. contrib/zitadel`。候选版使用其对应源码和 `--candidate`，历史结果见 [RC.2 记录](https://github.com/apus-run/authxly/blob/2faddc30a4426bd55aae7fa0b6ef3da544fa1772/docs/RELEASE_CANDIDATE.md#54-候选版安装验收)。
 
+**正式版复验**　2026-12-31，macOS arm64。八个注释标签均指向 [a2806ae](https://github.com/apus-run/authxly/commit/a2806ae603814a320be74eef1a09ee85fa5ba355)。[发布提交的 GitHub Actions](https://github.com/apus-run/authxly/actions/runs/52905456539) 通过工作区检查、接口比对、依赖检查与竞态冒烟测试。
+
+发布前使用隔离文件代理预演。清理预演缓存后，确认常规 Go 模块缓存中尚无 v0.10.1，使用 `GOPROXY=direct` 从 GitHub 获取正式包。核对 Git 来源、模块标签和提交，逐个比对包内文件、清单及 16 个校验和，均与预演一致。独立项目可复用下载的正式包和历史依赖。另用空模块缓存从 `https://proxy.golang.org` 下载八个正式模块，包内文件、清单及校验和均与直连结果一致。
+
+| 验收项 | 结果 |
+|---|---|
+| 独立安装 | Go 1.27.5 在八个独立模块项目和一个双引擎宿主完成安装、只读竞态测试、选版及校验。均关闭工作区且不使用本地替换。另行核对 12 项远程签名子测试 |
+| 最低工具链 | Go 1.25.8 的空项目仅引入根模块，16 项存储契约全部通过 |
+| 下载包 | 根模块、KV、内存及 Fosite standalone 测试通过。SQLite 和 miniredis 的 16 项契约各通过三轮。另复测发布等待取消、回滚顺序、读集复用、上下文、任务与死信恢复、提交回包丢失 |
+| 依赖和接口 | 十个项目在工作区外通过清单、校验和、vet 和竞态测试。在线检查覆盖 129 个外部模块版本。十五个公开包的类型快照与 v0.10.0 一致 |
+
 安装 Fosite 时仍有 `github.com/dgraph-io/ristretto v1.0.0` 的上游撤回提示，沿用当前依赖选择，见 §5.4。
 
 ### 5.4 维护版迁移基线
@@ -365,6 +376,10 @@ GOPROXY=direct python3 scripts/check_consumer.py --migration
 ```
 
 [检查脚本](../scripts/migration.py)在临时目录里创建独立 Go 项目。所有宿主均关闭工作区，不使用 `replace`。脚本实际编译并核对 Go 选中的模块版本。只有匹配预期接口错误的混装失败才通过检查，下载或环境故障不能算作兼容性结论。
+
+**正式版复验**　2026-12-31，十一条路径全部通过。每条核对 16 种模块搭配，共 176 组。96 组编译成功，80 组因预期接口差异拒绝。v0.10.0 的 16 组全部编译成功，直接提升依赖后旧宿主源码无需修改。其余十套基线每套八组编译成功，八组按预期拒绝。
+
+三个同库版本均恢复成功。八套隔离基线完成 48 步切换与回退，重复导入内容一致。16 次带延期任务或死信的降级均被拦截。所有路径恢复后各有一条退出完成事件和一次业务效果。
 
 **同库升级**　[v0.10.0](../scripts/testdata/migration/rollback10_test.go)、[v0.9.0](../scripts/testdata/migration/rollback09_test.go) 和 [v0.8.0](../scripts/testdata/migration/rollback08_test.go) 分别使用一份临时 SQLite 数据库，依次执行旧版写入、新版只读试用、旧版回退、新版写入与撤销、旧版恢复。交接时仅允许一个进程访问分区。v0.10.0 还需原样编译旧宿主代码并通过全部 16 组跨模块编译。
 
