@@ -20,6 +20,7 @@ import (
 	"golang.org/x/oauth2"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/check"
 )
 
 const (
@@ -257,7 +258,7 @@ func validateConfig(cfg *Config) error {
 	if !cfg.Public && cfg.ClientSecret == "" {
 		return fmt.Errorf("%w: confidential client requires client_secret", ErrInvalidConfig)
 	}
-	if cfg.Store == nil {
+	if check.Nil(cfg.Store) {
 		return fmt.Errorf("%w: store is required", ErrInvalidConfig)
 	}
 	if cfg.StateTTL < 0 {
@@ -517,10 +518,23 @@ func (c *Client) CompleteCallback(w http.ResponseWriter, r *http.Request) (Callb
 }
 
 // CallbackHandler wraps CompleteCallback as a standard http.Handler.
+// A missing onSuccess reports ErrInvalidConfig to onError (or HTTP 500)
+// before any state or authorization code is consumed.
 func (c *Client) CallbackHandler(
 	onSuccess func(http.ResponseWriter, *http.Request, CallbackResult),
 	onError func(http.ResponseWriter, *http.Request, error),
 ) http.Handler {
+	if onSuccess == nil {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Pragma", "no-cache")
+			if onError != nil {
+				onError(w, r, ErrInvalidConfig)
+				return
+			}
+			http.Error(w, "upstream login misconfigured", http.StatusInternalServerError)
+		})
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		res, err := c.CompleteCallback(w, r)
 		if err != nil {

@@ -59,11 +59,20 @@ func (s *Store) space(ns string) string {
 }
 
 type driver struct{ s *Store }
+
+// Queue and expiration scans observe a version without reading the value.
+// A loaded value may be empty. A missing record has an empty version.
+type observation struct {
+	version string
+	value   string
+	loaded  bool
+}
+
 type reader struct {
 	ctx      context.Context
 	store    *Store
 	base     string
-	versions map[string]string
+	versions map[string]observation
 	invalid  bool
 }
 
@@ -80,7 +89,7 @@ type tx struct {
 }
 
 func (d driver) begin(ctx context.Context, ns string) *tx {
-	return &tx{reader: reader{ctx: ctx, store: d.s, base: d.s.space(ns), versions: make(map[string]string)}, changes: make(map[string]*change), queues: make(map[string]*delta)}
+	return &tx{reader: reader{ctx: ctx, store: d.s, base: d.s.space(ns), versions: make(map[string]observation)}, changes: make(map[string]*change), queues: make(map[string]*delta)}
 }
 
 func (d driver) View(ctx context.Context, ns string, fn func(kv.Reader) error) error {
@@ -155,7 +164,7 @@ func (r *reader) guard() ([]string, []any) {
 	args[0] = len(r.versions)
 	for key, v := range r.versions {
 		keys = append(keys, key)
-		args = append(args, v)
+		args = append(args, v.version)
 	}
 	return keys, args
 }
@@ -175,20 +184,30 @@ func (r *reader) read(c context.Context, op *rdb.Script, key string, extra []str
 		r.invalid = true
 		return nil, changed
 	}
-	r.versions[key] = raw[1].(string)
+	r.versions[key] = observation{version: raw[1].(string)}
 	return raw[2:], nil
 }
 
 func (r *reader) Get(c context.Context, k string) ([]byte, error) {
 	key := r.base + "v:" + k
-	data, err := r.read(c, readRecord, key, nil)
-	if err != nil {
-		return nil, err
+	row := r.versions[key]
+	if row.loaded {
+		if err := r.check(c); err != nil {
+			return nil, err
+		}
+	} else {
+		data, err := r.read(c, readRecord, key, nil)
+		if err != nil {
+			return nil, err
+		}
+		row = r.versions[key]
+		row.value, row.loaded = data[0].(string), true
+		r.versions[key] = row
 	}
-	if r.versions[key] == "" {
+	if row.version == "" {
 		return nil, ax.ErrNotFound
 	}
-	return []byte(data[0].(string)), nil
+	return []byte(row.value), nil
 }
 
 func (t *tx) Get(c context.Context, k string) ([]byte, error) {
@@ -286,7 +305,10 @@ func (t *tx) Due(c context.Context, at time.Time, limit int) ([]string, error) {
 	}
 	var due []string
 	for i, m := range members {
-		t.versions[t.base+"v:"+m[16:]] = rows[1+2*i].(string)
+		key := t.base + "v:" + m[16:]
+		if _, seen := t.versions[key]; !seen {
+			t.versions[key] = observation{version: rows[1+2*i].(string)}
+		}
 		if rows[2+2*i].(string) == m[:16] {
 			due = append(due, m[16:])
 		}

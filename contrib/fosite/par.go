@@ -41,6 +41,14 @@ func (c providerConfig) pushAuthRequest(w http.ResponseWriter, r *http.Request, 
 			reject(400, "invalid_request")
 			return
 		}
+		// RFC 9126 §3: only request and client authentication parameters
+		// belong outside the JWT. The client ID was checked above.
+		for name := range v {
+			if name != "request" && name != "client_id" {
+				reject(http.StatusBadRequest, "invalid_request")
+				return
+			}
+		}
 		clientKeys, err := h.Extensions.JAR.ClientKeys(r.Context(), string(entry.ID))
 		if err != nil {
 			reject(503, "temporarily_unavailable")

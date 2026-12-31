@@ -3,6 +3,7 @@ package memory
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"hash/maphash"
 	"maps"
@@ -286,7 +287,12 @@ func (t *tx) Due(c context.Context, before time.Time, n int) ([]string, error) {
 			}
 		}
 	}
-	slices.SortFunc(keys, func(a, b string) int { return t.base.get(a).deadline.Compare(t.base.get(b).deadline) })
+	slices.SortFunc(keys, func(a, b string) int {
+		if order := t.base.get(a).deadline.Compare(t.base.get(b).deadline); order != 0 {
+			return order
+		}
+		return cmp.Compare(a, b)
+	})
 	return keys[:min(len(keys), n)], nil
 }
 

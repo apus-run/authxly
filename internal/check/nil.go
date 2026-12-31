@@ -1,4 +1,4 @@
-// Package check validates dependencies at assembly time only.
+// Package check contains shared input and dependency checks.
 package check
 
 import (

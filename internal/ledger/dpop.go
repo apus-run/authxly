@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/apus-run/authxly/internal/check"
 	"github.com/apus-run/authxly/model"
 	"github.com/apus-run/authxly/store"
 )
@@ -46,7 +47,7 @@ func DPoPThumbprint(pub crypto.PublicKey) (string, error) {
 		x := base64.RawURLEncoding.EncodeToString(k)
 		canonical = `{"crv":"Ed25519","kty":"OKP","x":"` + x + `"}`
 	case *rsa.PublicKey:
-		if k == nil || k.N == nil || k.N.BitLen() < 2048 || k.E <= 1 {
+		if k == nil || !check.RSA(k.N, int64(k.E)) {
 			return "", model.ErrDenied
 		}
 		n := base64.RawURLEncoding.EncodeToString(k.N.Bytes())
@@ -232,7 +233,7 @@ func parseDPoPPublicJWK(alg string, raw map[string]json.RawMessage) (crypto.Publ
 		}
 		n := new(big.Int).SetBytes(nb)
 		e := new(big.Int).SetBytes(eb)
-		if n.BitLen() < 2048 || !e.IsInt64() || e.Int64() <= 1 {
+		if !e.IsInt64() || !check.RSA(n, e.Int64()) {
 			return nil, model.ErrDenied
 		}
 		return &rsa.PublicKey{N: n, E: int(e.Int64())}, nil
@@ -260,7 +261,7 @@ func VerifySignature(alg string, pub crypto.PublicKey, signingInput, sig []byte)
 		return ed25519.Verify(edPub, signingInput, sig)
 	case model.AlgRS256:
 		rsaPub, ok := pub.(*rsa.PublicKey)
-		if !ok {
+		if !ok || rsaPub == nil || !check.RSA(rsaPub.N, int64(rsaPub.E)) {
 			return false
 		}
 		h := sha256.Sum256(signingInput)

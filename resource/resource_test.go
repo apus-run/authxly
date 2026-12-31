@@ -352,3 +352,42 @@ func TestMiddlewareAndRequireScopes(t *testing.T) {
 		t.Fatalf("authorized request: code=%d body=%q called=%v", w.Code, w.Body.String(), innerCalled)
 	}
 }
+
+func TestTypedNilValidator(t *testing.T) {
+	var v *Introspector
+	for _, validator := range []Validator{v, ValidatorFunc(nil)} {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Header.Set("Authorization", "Bearer fixture")
+		Middleware(validator)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("unexpected dispatch") })).ServeHTTP(w, r)
+		if w.Code != 503 {
+			t.Fatalf("got %d", w.Code)
+		}
+	}
+}
+
+func TestSubsecondSkew(t *testing.T) {
+	epoch := time.Unix(1800000000, 0)
+	now := epoch
+	hc := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		_ = json.NewEncoder(w).Encode(map[string]any{"active": true, "aud": "api", "nbf": epoch.Unix(), "exp": epoch.Unix() + 1})
+		return w.Result(), nil
+	})}
+	v, err := NewIntrospector(IntrospectorConfig{Endpoint: "https://op.example/introspect", Audience: "api", ClientID: "rs", Secret: "fixture", HTTPClient: hc, ClockSkew: 500 * time.Millisecond, Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		offset time.Duration
+		valid  bool
+	}{
+		{-500*time.Millisecond - 1, false}, {-500 * time.Millisecond, true}, {time.Second, true}, {1500*time.Millisecond - 1, true}, {1500 * time.Millisecond, false},
+	} {
+		now = epoch.Add(tc.offset)
+		_, err := v.Validate(t.Context(), "fixture")
+		if tc.valid && err != nil || !tc.valid && !errors.Is(err, ErrInvalidToken) {
+			t.Errorf("offset=%s: %v", tc.offset, err)
+		}
+	}
+}

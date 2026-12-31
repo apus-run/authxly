@@ -9,6 +9,7 @@ import (
 
 	"gorm.io/gorm"
 
+	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/storage/kv"
 	port "github.com/apus-run/authxly/store"
 )
@@ -88,6 +89,9 @@ func (t *tx) Count(ctx context.Context, q string) (uint64, error) {
 			case "push":
 				n++
 			case "remove":
+				if n == 0 {
+					return 0, ax.ErrConflict
+				}
 				n--
 			}
 		}
@@ -263,9 +267,23 @@ func (t *tx) flushJobs(ctx context.Context) error {
 		if result.Error != nil {
 			return result.Error
 		}
-		if result.RowsAffected != 1 {
-			return errChanged
+		if result.RowsAffected == 1 {
+			continue
 		}
+		// MySQL normally counts changed rows. Only accept an unchanged
+		// lease if the same row still has the exact requested values.
+		if t.dialect == "mysql" && op.kind == "lease" && result.RowsAffected == 0 {
+			var owner string
+			var until int64
+			err := g.Raw("SELECT owner,lease_until FROM "+t.table+"_jobs WHERE ns=? AND q=? AND id=? FOR UPDATE", t.ns, j.Queue, j.ID).Row().Scan(&owner, &until)
+			if err == nil && owner == j.Lease && until == stamp(j.Until) {
+				continue
+			}
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		}
+		return errChanged
 	}
 	return nil
 }

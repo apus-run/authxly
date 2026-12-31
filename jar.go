@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/apus-run/authxly/internal/interaction"
 	"github.com/apus-run/authxly/internal/ledger"
 )
 
@@ -221,19 +222,19 @@ func VerifyRequestObject(in JARVerifyInput) (url.Values, error) {
 		}
 	}
 	if b, present := raw["max_age"]; present {
-		var n int64
-		if err := json.Unmarshal(b, &n); err == nil {
-			if n < 0 {
+		// JAR accepts a JSON integer or its string form. Apply the same
+		// limits as the authorization endpoint, including explicit zero.
+		rawAge := string(b)
+		if len(b) > 0 && b[0] == '"' {
+			if err := json.Unmarshal(b, &rawAge); err != nil {
 				return nil, ErrDenied
 			}
-			out.Set("max_age", strconv.FormatInt(n, 10))
-		} else {
-			var s string
-			if err := json.Unmarshal(b, &s); err != nil {
-				return nil, ErrDenied
-			}
-			out.Set("max_age", s)
 		}
+		age, err := interaction.ParseMaxAge(rawAge)
+		if err != nil || age == nil {
+			return nil, ErrDenied
+		}
+		out.Set("max_age", strconv.FormatInt(int64(*age/time.Second), 10))
 	}
 	return out, nil
 }

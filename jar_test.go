@@ -61,6 +61,26 @@ func TestVerifyRequestObjectJAR(t *testing.T) {
 		Public:    &priv.PublicKey,
 	}}
 
+	for _, tc := range []struct {
+		age  any
+		want string
+	}{
+		{"0", "0"}, {300, "300"}, {"300", "300"}, {int64(1) << 32, "4294967296"},
+		{nil, ""}, {"", ""}, {"-1", ""}, {-1, ""}, {1.2, ""}, {"2.5", ""}, {" 5", ""}, {"+1", ""}, {"4294967297", ""}, {int64(1)<<32 + 1, ""},
+	} {
+		raw := signTestJAR(t, priv, "oauth-authz-req+jwt", ax.AlgES256, "client-k1", map[string]any{
+			"iss": "web-1", "client_id": "web-1", "aud": issuer, "iat": now.Unix(), "exp": now.Add(time.Minute).Unix(), "max_age": tc.age,
+		})
+		got, err := ax.VerifyRequestObject(ax.JARVerifyInput{RequestObject: raw, ClientID: "web-1", Issuer: issuer, Keys: keys, Now: now})
+		if tc.want == "" {
+			if !errors.Is(err, ax.ErrDenied) || got != nil {
+				t.Errorf("invalid max_age %#v accepted", tc.age)
+			}
+		} else if err != nil || got.Get("max_age") != tc.want {
+			t.Errorf("max_age %#v: %v %v", tc.age, got, err)
+		}
+	}
+
 	validJWT := signTestJAR(t, priv, "oauth-authz-req+jwt", ax.AlgES256, "client-k1", map[string]any{
 		"iss":                   "web-1",
 		"aud":                   issuer,

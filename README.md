@@ -8,6 +8,8 @@ Fosite 和 ZITADEL 账本适配器共用 [Interactions](interactions.go) 和[同
 
 [公开接口已冻结](docs/API_FREEZE.md)。以下命令显式选择候选版。需要稳定版时，请统一使用 [v0.10.2](https://github.com/apus-run/authxly/tree/v0.10.2)。
 
+**v1.0.0-rc.2 开发中**　[候选版变更与验收](docs/RELEASE_CANDIDATE.md#v100-rc2-本地验收)列出后通道退出、PAR、配置错误和存储的行为变化。升级前请确认 RP 已登记最终 HTTPS 地址，并显式配置上游登录成功回调。
+
 ## 安装与能力范围
 
 按需选择下列模块。根模块要求 Go 1.25.0，子模块的最低版本见[模块清单](docs/RELEASE_CANDIDATE.md#3-模块与依赖)。
@@ -138,6 +140,9 @@ for {
 ./verify.sh --root-only
 ./verify.sh --workspace
 python3 scripts/check_api.py
+python3 scripts/check_consumer.py --preview
+
+# 在已发布的候选版标签目录中执行以下两条命令
 GOPROXY=direct python3 scripts/check_consumer.py --candidate
 GOPROXY=direct python3 scripts/check_consumer.py --migration
 ```

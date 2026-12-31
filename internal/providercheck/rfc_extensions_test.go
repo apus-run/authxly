@@ -400,6 +400,21 @@ func TestP2RFCExtensionsFositeEndToEnd(t *testing.T) {
 				"code_challenge_method": "S256",
 			},
 		)
+		for _, field := range []string{"scope", "response_type", "state", "redirect_uri", "unknown"} {
+			status, body := postForm("/par", "fapi", fapiSecret, "", url.Values{"request": {jarJWT}, field: {"extra"}})
+			var response struct {
+				Error string `json:"error"`
+			}
+			if status != http.StatusBadRequest || json.Unmarshal(body, &response) != nil || response.Error != "invalid_request" {
+				t.Errorf("JAR with outer %s: status=%d error=%q", field, status, response.Error)
+			}
+		}
+		if status, _ := postForm("/par", "fapi", fapiSecret, "", url.Values{"request": {jarJWT, jarJWT}}); status != 400 {
+			t.Errorf("duplicate request: status=%d", status)
+		}
+		if status, _ := postForm("/par", "fapi", fapiSecret, "", url.Values{"request": {jarJWT}, "client_id": {"fapi"}}); status != 201 {
+			t.Errorf("matching client_id: status=%d", status)
+		}
 		status, body := postForm("/par", "fapi", fapiSecret, "", url.Values{"request": {jarJWT}})
 		if status != http.StatusCreated {
 			t.Fatalf("POST /par with JAR failed: status=%d body=%s", status, body)

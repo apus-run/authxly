@@ -327,7 +327,7 @@ go test -mod=readonly -race ./...
 
 ### 演练结果与复跑
 
-开发分支执行 `python3 scripts/check_consumer.py --preview`，正式版在对应标签执行 `GOPROXY=direct python3 scripts/check_consumer.py --migration`。v0.8.0、v0.9.0、v0.10.0、v0.10.1 和 v0.10.2 各在同一份 SQLite 数据库试运行和回退，旧宿主复核新版撤销、会话阻断和一次性退出效果。脚本关闭工作区，不使用本地替换。维护线至 v0.7.0 的八套宿主均使用隔离分区。迁移时按旧队列有效范围重建新队列，核对重复导入结果，写入后回退必须用最新状态建立恢复分区。结果、依赖条件和边界见[验收记录 §5.5](../docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)。演练仅操作临时测试数据。生产环境必须单独确认数据清单、密钥、检查点和切流授权。
+开发分支执行 `python3 scripts/check_consumer.py --preview`，正式版在对应标签执行 `GOPROXY=direct python3 scripts/check_consumer.py --migration`。v0.8.0、v0.9.0、v0.10.0、v0.10.1、v0.10.2 和 v1.0.0-rc.1 升级至 rc.2 时各在同一份 SQLite 数据库试运行和回退，旧宿主复核新版撤销、会话阻断和一次性退出效果。脚本关闭工作区，不使用本地替换。维护线至 v0.7.0 的八套宿主均使用隔离分区。迁移时按旧队列有效范围重建新队列，核对重复导入结果，写入后回退必须用最新状态建立恢复分区。结果、依赖条件和边界见[验收记录 §5.5](../docs/RELEASE_CANDIDATE.md#55-旧宿主迁移与回退演练)。演练仅操作临时测试数据。生产环境必须单独确认数据清单、密钥、检查点和切流授权。
 
 ### 模块发布顺序
 

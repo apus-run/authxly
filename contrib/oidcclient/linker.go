@@ -13,6 +13,7 @@ import (
 	"time"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/check"
 )
 
 // ErrUnlinked indicates that an upstream (Issuer, Subject) identity has no
@@ -78,7 +79,7 @@ func linkKey(ext ExternalIdentity) string {
 
 // Lookup returns the linked local subject for ext, or ("", false, nil) if unlinked.
 func (l StoreLinker) Lookup(ctx context.Context, ext ExternalIdentity) (string, bool, error) {
-	if l.Store == nil {
+	if check.Nil(l.Store) {
 		return "", false, ErrInvalidConfig
 	}
 	if !ext.Valid() {
@@ -105,7 +106,7 @@ func (l StoreLinker) Lookup(ctx context.Context, ext ExternalIdentity) (string, 
 // is idempotent; attempting to rebind ext to a different localSubject returns
 // ax.ErrConflict without modifying the existing link.
 func (l StoreLinker) Link(ctx context.Context, ext ExternalIdentity, localSubject string) error {
-	if l.Store == nil {
+	if check.Nil(l.Store) {
 		return ErrInvalidConfig
 	}
 	if !ext.Valid() || localSubject == "" {
@@ -142,7 +143,7 @@ func (l StoreLinker) Link(ctx context.Context, ext ExternalIdentity, localSubjec
 
 // Unlink removes the local link for ext. Removing a non-existent link is a no-op.
 func (l StoreLinker) Unlink(ctx context.Context, ext ExternalIdentity) error {
-	if l.Store == nil {
+	if check.Nil(l.Store) {
 		return ErrInvalidConfig
 	}
 	if !ext.Valid() {

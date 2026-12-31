@@ -2,6 +2,14 @@
 
 All notable changes to `authxly` are documented in this file.
 
+## [1.0.0-rc.2] - Unreleased
+
+- Stop back-channel logout delivery at any redirect. Register the final HTTPS URL. Only HTTP 200 and 204 acknowledge delivery.
+- Reject missing OIDC success callbacks before consuming state. Distinguish misconfigured Authnly sessions from inactive sessions and fail closed for typed-nil host dependencies.
+- Reject extra PAR parameters outside signed requests. Apply the same limit to numeric and string max_age. Check RSA public components before narrowing the exponent. Honor subsecond introspection skew.
+- Check SQL queue counts and unchanged MySQL leases. Order equal expiry times by key in memory and reuse repeated Redis point reads inside each snapshot.
+- Keep public Go signatures, minimum toolchain declarations and persisted records unchanged.
+
 ## [1.0.0-rc.1] - 2026-12-31
 
 - Freeze the public Go API of all eight modules at v0.10.2. Module paths, minimum Go versions and storage layouts are unchanged.

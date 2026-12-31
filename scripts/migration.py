@@ -10,7 +10,7 @@ from pathlib import Path
 
 
 def run(go, env, core, stable, current):
-    source_compatible = stable[core] in ("v0.10.0", "v0.10.1", "v0.10.2")
+    source_compatible = stable[core] in ("v0.10.0", "v0.10.1", "v0.10.2", "v1.0.0-rc.1")
     previous_release = source_compatible or stable[core] == "v0.9.0"
     in_place = previous_release or stable[core] == "v0.8.0"
     domain_api = in_place or stable[core] in ("v0.6.0", "v0.6.1", "v0.7.0")
@@ -99,7 +99,7 @@ def run(go, env, core, stable, current):
                         "contrib/fosite", "contrib/zitadel", "storage/db", "storage/rdb"):
             errors[adapter] = f"{errors[adapter]}|{changed_id}" if adapter in errors else changed_id
         if source_compatible:
-            # Every v0.10.x pairing must build. Never classify a failed
+            # Every v0.10.x and RC pairing must build. Never classify a failed
             # build as expected merely because an older baseline rejects it.
             errors.clear()
         for module, old in stable.items():
@@ -178,7 +178,7 @@ def run(go, env, core, stable, current):
                 for file in files:
                     if legacy:
                         # The v0.10.1+ tags include their own handoff probes.
-                        has_probe = stable[core] in ("v0.10.1", "v0.10.2")
+                        has_probe = source_compatible and stable[core] != "v0.10.0"
                         (host / file).write_bytes(fixture(file, has_probe))
                     else:
                         (host / file).unlink()

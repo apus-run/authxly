@@ -9,11 +9,20 @@ import (
 	z "github.com/apus-run/authxly/contrib/zitadel"
 )
 
+type nativeVerificationKey = op.Key
+type legacyKey struct{ nativeVerificationKey }
+
+func (legacyKey) ID() string { return "legacy 2024" }
+
 func TestZitadelOverlap(t *testing.T) {
 	c := t.Context()
 	old, next := s.NewStorage(s.NewUserStore("https://issuer.example")), s.NewStorage(s.NewUserStore("https://issuer.example"))
 	pubs, e := old.KeySet(c)
 	check(t, e)
+	// Native key IDs are opaque to Authxly; don't apply the root KeySet naming rules.
+	if _, err := z.WithVerificationKeys(c, next, legacyKey{pubs[0]}); err != nil {
+		t.Errorf("legacy verification key: %v", err)
+	}
 	both, e := z.WithVerificationKeys(c, next, pubs...)
 	check(t, e)
 	keys, e := both.KeySet(c)

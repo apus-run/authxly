@@ -317,3 +317,38 @@ func TestDeliverBackChannelHTTP(t *testing.T) {
 		t.Fatalf("expected error on 500 status")
 	}
 }
+
+func TestBackChannelRejectsRedirects(t *testing.T) {
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	for _, status := range []int{301, 302, 303, 307, 308} {
+		for _, custom := range []bool{false, true} {
+			calls, checks := 0, 0
+			transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				calls++
+				w := httptest.NewRecorder()
+				if calls == 1 {
+					w.Header().Set("Location", "/other")
+					w.WriteHeader(status)
+				} else {
+					w.WriteHeader(http.StatusOK)
+				}
+				return w.Result(), nil
+			})
+			var client *http.Client
+			if custom {
+				http.DefaultTransport = original
+				client = &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { checks++; return nil }}
+			} else {
+				http.DefaultTransport = transport
+			}
+			err := ax.DeliverBackChannelHTTP(t.Context(), client, "https://rp.example/logout", "fixture")
+			if err == nil || calls != 1 || checks != 0 {
+				t.Errorf("status=%d custom=%t requests=%d redirect callbacks=%d err=%v", status, custom, calls, checks, err)
+			}
+			if custom && client.CheckRedirect(nil, nil) != nil {
+				t.Fatal("caller redirect policy changed")
+			}
+		}
+	}
+}

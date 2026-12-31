@@ -4,7 +4,8 @@ cd "$(dirname "$0")"
 umask 077
 export GOTOOLCHAIN=local GOWORK="${GOWORK:-off}"
 go version
-tmp=$(mktemp -d)
+# Keep the database under the caller's chosen temporary directory on macOS too.
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/authxly-pg.XXXXXXXX")
 finish(){
   pg_ctl -D "$tmp/replica" -m immediate stop >/dev/null 2>&1 || :
   pg_ctl -D "$tmp/data" -m fast stop >/dev/null 2>&1 || :

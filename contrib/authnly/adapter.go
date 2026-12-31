@@ -12,6 +12,7 @@ import (
 	n "github.com/apus-run/authnly/core"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/check"
 )
 
 // DefaultCookieName is the default host OP session cookie read by Adapter.
@@ -96,7 +97,10 @@ func (a *Adapter) extractToken(r *http.Request) (n.TokenValue, error) {
 
 // Login issues an Authnly session with encoded SessionMetadata and records the ref mapping.
 func (a *Adapter) Login(ctx context.Context, subject string, token n.TokenValue, meta SessionMetadata, opts ...n.LoginOption) error {
-	if a == nil || a.Manager == nil || subject == "" || token == "" || meta.Ref == "" {
+	if a == nil || a.Manager == nil || a.Refs != nil && check.Nil(a.Refs) {
+		return ax.ErrInvalid
+	}
+	if subject == "" || token == "" || meta.Ref == "" {
 		return ax.ErrDenied
 	}
 	if meta.At.IsZero() {
@@ -118,7 +122,10 @@ func (a *Adapter) Login(ctx context.Context, subject string, token n.TokenValue,
 
 // Current resolves the authenticated host identity from the incoming request.
 func (a *Adapter) Current(r *http.Request) (ax.Identity, error) {
-	if a == nil || a.Manager == nil || r == nil {
+	if a == nil || a.Manager == nil {
+		return ax.Identity{}, ax.ErrInvalid
+	}
+	if r == nil {
 		return ax.Identity{}, ax.ErrDenied
 	}
 	tok, err := a.extractToken(r)
@@ -154,7 +161,10 @@ func (a *Adapter) Current(r *http.Request) (ax.Identity, error) {
 
 // Active verifies that sessionRef is still an active access session for subject.
 func (a *Adapter) Active(ctx context.Context, sessionRef ax.SessionRef, subject ax.SubjectID) (bool, error) {
-	if a == nil || a.Manager == nil || a.Refs == nil || sessionRef == "" || subject == "" {
+	if a == nil || a.Manager == nil || check.Nil(a.Refs) {
+		return false, ax.ErrInvalid
+	}
+	if sessionRef == "" || subject == "" {
 		return false, nil
 	}
 	tok, found, err := a.Refs.Lookup(ctx, string(sessionRef))
@@ -181,7 +191,10 @@ func (a *Adapter) Active(ctx context.Context, sessionRef ax.SessionRef, subject 
 // EndSession terminates the exact Authnly session referenced by sessionRef.
 // It is idempotent: missing or already-terminated sessions succeed without error.
 func (a *Adapter) EndSession(ctx context.Context, sessionRef ax.SessionRef) error {
-	if a == nil || a.Manager == nil || a.Refs == nil || sessionRef == "" {
+	if a == nil || a.Manager == nil || check.Nil(a.Refs) {
+		return ax.ErrInvalid
+	}
+	if sessionRef == "" {
 		return ax.ErrDenied
 	}
 	tok, found, err := a.Refs.Lookup(ctx, string(sessionRef))

@@ -102,6 +102,8 @@
 - **范围决策**　`Policy.Decide(ctx, Access)` 返回 `Decision{Scopes, Reason}`。布尔函数用 `PolicyFunc` 适配，允许时保留请求范围，拒绝时返回空范围。需要裁剪时用 `DecisionFunc` 或 [Authzly](../contrib/authzly/adapter.go)。`Reason` 只供宿主诊断。错误原样向内传播。
 - **校验**　`Decide` 拒绝空、重复、非法或超出请求的结果。`AllOf` 让各策略独立评估原请求并取交集，空集合或空交集拒绝。`Check` 要求所有范围获准。协议核心 先检查会话，再调用完整范围校验。既有授权和令牌在使用时不能静默降权，权限不足则拒绝。机器身份继续走 `AllowService`。
 
+**rc.2 配置错误**　Authnly 缺少 Manager 时，登录、当前会话、活跃查询和结束会话返回 `ErrInvalid`。`Active` 和 `EndSession` 还要求有效的 `Refs`。索引中找不到会话仍表示不活跃。登录时未提供索引可沿用原有行为，传入持有空指针的索引则在创建会话前失败。
+
 ## 4. HTTP 与交互
 
 ### 4.1 Fosite 路由
@@ -160,6 +162,10 @@
 
 [`NewIntrospector`](../resource/introspect.go) 要求 HTTPS 内省地址、凭据和目标受众，不跟随重定向，响应上限 64 KiB。要求 `active`、匹配的 `aud` 和有效的 `exp`，检查可选 `nbf`。数组受众必须包含目标值。配置 `Issuer` 后校验 `iss`。非空的 `token_type` 必须是 Bearer。业务对象权限由资源服务另行判断。
 
+从 rc.2 起，资源中间件将持有空指针或空函数的验证器按未配置处理。有 Bearer 凭据时返回 503。`ClockSkew` 保留亚秒精度，最早在 `nbf - ClockSkew` 生效，到 `exp + ClockSkew` 即失效。返回的到期时间仍为原始 `exp`。
+
+`oidcclient.New` 和 `StoreLinker` 拒绝持有空指针的 Store。`CallbackHandler` 未配置 `onSuccess` 时不会消费 state 或兑换授权码。有 `onError` 时向它报告 `ErrInvalidConfig`，否则返回 500。两种路径均设置禁止缓存响应头。
+
 ## 5. 令牌与可选能力
 
 ### 5.1 机器授权
@@ -176,6 +182,10 @@
 | [`PAR`](../contrib/fosite/par.go) | `request_uri` 绑定推送客户端并一次性消费。`RequirePAR` 要求授权入口使用已推送请求 |
 | [`JAR`](../jar.go) | 必须提供 `ClientKeys`。校验签名、客户端、受众和有效期，不允许嵌套请求。与强制 PAR 组合时在推送端点提交签名请求 |
 | [`DPoP`](../internal/ledger/dpop.go) | `RequireDPoP` 要求提交证明。入口只检查头部数量及必填条件。机密客户端认证成功后才消费证明。公共客户端须先通过授权码与 PKCE 校验，或通过刷新凭据、设备码的归属检查。访问和刷新令牌未绑定证明密钥，资源端不验此证明，发现文档省略 `dpop_signing_alg_values_supported` |
+
+**rc.2 签名请求**　参照 [RFC 9126 §3](https://www.rfc-editor.org/rfc/rfc9126.html#section-3)，`/par` 携带 JAR 时授权参数放入签名对象。表单仅接收单个 `request` 和按现有认证规则检查的 `client_id`。Basic 客户端可以省略该字段，提供时须与身份一致。多余字段返回 400 `invalid_request`。`max_age` 可以是非负 JSON 整数或十进制数字字符串，沿用交互端点上限 2³² 秒。显式空串、空值、负数、小数和溢出值均无效。
+
+RSA 公钥要求正模数且至少 2,048 位，指数须为 3 至 2³¹−1 的奇数。DPoP 嵌入公钥在转换为平台整数之前检查范围。ZITADEL 原生验证密钥仍保留其自身的标识规则。
 
 设备轮询使用 [`PollDeviceChecked`](../internal/ledger/device.go)。批准记录必须与设备请求的客户端、主体、受众和范围一致。会话与策略在写事务外检查，提交时重新核对批准记录、有效期、版本和会话阻断状态。记录无法解析或检查未通过时不签发令牌。宿主无需构造 Fosite 的内部 JSON。
 
@@ -247,11 +257,11 @@ err := store.View(ctx, func(r ax.Reader) error {
 
 | 后端 | 部署与一致性 |
 |---|---|
-| [内存](../storage/memory/memory.go) | 读取不可变快照。按键验证读集，写入时仅复制受影响的分片。每个命名空间独立使用 CAS 发布，纯入队可在提交时合并。清理扫描内存分片 |
+| [内存](../storage/memory/memory.go) | 读取不可变快照。按键验证读集，写入时仅复制受影响的分片。每个命名空间独立使用 CAS 发布，纯入队可在提交时合并。清理扫描内存分片，到期时间相同的记录按键升序截断 |
 | [PostgreSQL](../storage/db/postgres.go) | 主库可重复读快照。发布阶段按表、分区、键和队列取得有序事务锁，共享读与独占写覆盖缺失键。随后在 READ COMMITTED 下读取最新值复核，持锁至提交。所有写入端须使用同一适配器 |
-| [MySQL](../storage/db/db.go) | 使用 InnoDB。先在可重复读快照执行回调，再在 SERIALIZABLE 事务中复核并提交，缩短缺失键间隙锁的持有时间。死锁或锁超时须确认回滚后才重试 |
+| [MySQL](../storage/db/db.go) | 使用 InnoDB。先在可重复读快照执行回调，再在 SERIALIZABLE 事务中复核并提交，缩短缺失键间隙锁的持有时间。死锁或锁超时须确认回滚后才重试。更新租约返回零行时，锁定并核实当前值。行缺失或值不一致仍判冲突 |
 | [SQLite](../storage/db/db.go) | 使用 WAL 与多连接。回调读取快照并暂存写入。释放快照连接后，同一 Store 的写事务排队进入发布阶段，等待期间可取消。跨实例仍由 SQLite 原生写锁与读集复核保证一致性 |
-| [Redis](../storage/rdb/README.md) | 每条记录有版本。每次新增读取前复核已有读集。提交使用单次 Lua 比对读集并写入数据、期限和队列。读快照失效返回 ErrConflict，丢失提交回执返回 ErrCommitUnknown |
+| [Redis](../storage/rdb/README.md) | 每条记录有版本。单次快照复用已读值和缺失结果。每次新增读取前复核已有读集。提交使用单次 Lua 比对读集并写入数据、期限和队列。读快照失效返回 ErrConflict，丢失提交回执返回 ErrCommitUnknown |
 
 SQL 写事务在同一快照内复用已读取的值和缺失结果，优先返回本事务的暂存变更。重复读取返回独立的字节切片，仍检查调用上下文。只读事务不建立写入读集。见[并发与上下文回归测试](../storage/db/publication_test.go)。
 
@@ -366,7 +376,7 @@ Fosite 在发布授权码兑换结果前构建响应，事务成功后才写给�
 
 已登录时展示确认页。提交确认或取消时核对 Origin、浏览器、会话、交互 ID 和 CSRF。展示和提交时均核对目录中的 HTTPS 退出回调。移除地址、停用或目录故障时仅完成本地退出，不向外重定向。取消只消费确认记录。确认先在事务内阻断会话，再调用宿主 `EndSession`。若 `EndSession` 失败，返回 503，阻断状态和待办保留。此时确认已消费，宿主用 `Admin.RetryLogout` 或 `Worker.RunOnce` 重试，不能重复提交表单。结束会话操作必须幂等，且只作用于原 `SessionRef`。
 
-Fosite 的[后通道退出](../contrib/fosite/logout.go)由宿主通过 `fosite.NewLogoutNotifier(cfg, deps, httpClient)` 构造回调，传给 `WorkerConfig.NotifyLogout`。启用 `Config.BackChannelLogout` 时必须配置 `EndSession`。发现文档按该能力开关公布支持。投递时查询同一目录的最新地址，停用、未登记或无目标时记入 `Skipped`，查询故障或登记无效时记入 `Failed` 并保留任务。重试时重新查询最新地址。RP 负责验签、校验声明、去重和清除本地会话。`ValidateLogoutTokenClaims` 只检查声明。中央退出不能保证立即清除所有 RP 的本地 Cookie。
+Fosite 的[后通道退出](../contrib/fosite/logout.go)由宿主通过 `fosite.NewLogoutNotifier(authority, cfg, httpClient)` 构造回调，传给 `WorkerConfig.NotifyLogout`。启用 `Config.BackChannelLogout` 时必须配置 `EndSession`。发现文档按该能力开关公布支持。投递时查询同一目录的最新地址，停用、未登记或无目标时记入 `Skipped`，查询故障或登记无效时记入 `Failed` 并保留任务。重试时重新查询最新地址。rc.2 的 `DeliverBackChannelHTTP` 只向登记地址发起请求，即使宿主提供自定义 HTTP 客户端也不跟随重定向，不修改宿主的跳转策略。只有 200 和 204 算成功，3xx 按投递失败处理。RP 负责验签、校验声明、去重和清除本地会话。`ValidateLogoutTokenClaims` 只检查声明。中央退出不能保证立即清除所有 RP 的本地 Cookie。
 
 ## 10. 事件与恢复
 

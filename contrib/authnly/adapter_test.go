@@ -1,6 +1,7 @@
 package authnly
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -66,5 +67,35 @@ func TestAdapterLifecycle(t *testing.T) {
 	}
 	if _, err := adapter.Current(req); err != ax.ErrDenied {
 		t.Fatalf("expected ErrDenied after EndSession, got %v", err)
+	}
+}
+
+func TestMissingManager(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	for _, a := range []*Adapter{nil, {}} {
+		if _, err := a.Current(r); !errors.Is(err, ax.ErrInvalid) {
+			t.Errorf("missing manager in Current: %v", err)
+		}
+		if err := a.Login(t.Context(), "alice", n.TokenValue("fixture"), SessionMetadata{Ref: "s"}); !errors.Is(err, ax.ErrInvalid) {
+			t.Errorf("missing manager in Login: %v", err)
+		}
+	}
+}
+
+func TestSessionConfiguration(t *testing.T) {
+	mgr := n.NewManager(memory.NewStore())
+	var nilIndex *MemoryRefIndex
+	for _, a := range []*Adapter{nil, {}, {Refs: NewMemoryRefIndex()}, {Manager: mgr}, {Manager: mgr, Refs: nilIndex}} {
+		ok, err := a.Active(t.Context(), "s", "alice")
+		if ok || !errors.Is(err, ax.ErrInvalid) {
+			t.Errorf("misconfigured status: %v, %v", ok, err)
+		}
+		if err := a.EndSession(t.Context(), "s"); !errors.Is(err, ax.ErrInvalid) {
+			t.Errorf("misconfigured end: %v", err)
+		}
+	}
+	a := Adapter{Manager: mgr, Refs: NewMemoryRefIndex()}
+	if ok, err := a.Active(t.Context(), "missing", "alice"); ok || err != nil {
+		t.Fatalf("missing session: %v %v", ok, err)
 	}
 }

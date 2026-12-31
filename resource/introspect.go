@@ -155,11 +155,12 @@ func (in *Introspector) Validate(ctx context.Context, token string) (Principal, 
 	}
 
 	now := in.now()
-	skewSec := int64(in.skew / time.Second)
-	if parsed.Exp <= 0 || now.Unix() >= parsed.Exp+skewSec {
+	// Shift the clock before comparing integer NumericDates. This preserves
+	// fractional skew without adding to an untrusted timestamp.
+	if parsed.Exp <= 0 || now.Add(-in.skew).Unix() >= parsed.Exp {
 		return Principal{}, ErrInvalidToken
 	}
-	if parsed.Nbf > 0 && now.Unix()+skewSec < parsed.Nbf {
+	if parsed.Nbf > 0 && now.Add(in.skew).Unix() < parsed.Nbf {
 		return Principal{}, ErrInvalidToken
 	}
 

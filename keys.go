@@ -82,7 +82,7 @@ func (k PublicKey) Validate() error {
 	switch k.Algorithm {
 	case AlgRS256:
 		pub, ok := k.Public.(*rsa.PublicKey)
-		if !ok || pub == nil || pub.N == nil || pub.N.BitLen() < 2048 || pub.E < 3 || pub.E%2 == 0 {
+		if !ok || pub == nil || !check.RSA(pub.N, int64(pub.E)) {
 			return ErrDenied
 		}
 		return nil

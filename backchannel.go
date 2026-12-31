@@ -16,9 +16,13 @@ func DeliverBackChannelHTTP(c context.Context, client *http.Client, targetURI, l
 	if targetURI == "" || logoutToken == "" || !ValidRedirectURI(targetURI, false) {
 		return ErrDenied
 	}
-	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
+	// A logout token is for the registered endpoint only. Do not modify
+	// a shared host client or allow its redirect policy to forward the POST.
+	hc := http.Client{Timeout: 10 * time.Second}
+	if client != nil {
+		hc = *client
 	}
+	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	form := url.Values{"logout_token": {logoutToken}}.Encode()
 	req, err := http.NewRequestWithContext(c, http.MethodPost, targetURI, strings.NewReader(form))
 	if err != nil {
@@ -26,7 +30,7 @@ func DeliverBackChannelHTTP(c context.Context, client *http.Client, targetURI, l
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Cache-Control", "no-store")
-	resp, err := client.Do(req)
+	resp, err := hc.Do(req)
 	if err != nil {
 		return err
 	}

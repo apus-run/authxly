@@ -41,6 +41,8 @@ func WithVerificationKeys(ctx context.Context, base op.Storage, extra ...op.Key)
 			return nil, errors.New("expected RS256 signing public key")
 		}
 		pub, ok := k.Key().(*rsa.PublicKey)
+		// Native key IDs are opaque. PKCS#1 parsing below also checks
+		// the modulus sign and the 31-bit exponent limit.
 		if !ok || pub == nil || pub.N == nil || pub.N.BitLen() < 2048 || pub.E < 3 || pub.E%2 == 0 {
 			return nil, errors.New("invalid RSA public key")
 		}

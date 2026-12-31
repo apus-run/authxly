@@ -1,0 +1,64 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/apus-run/authxly/storage/rdb
+cpu: Apple M4
+BenchmarkRedisReads/unique-1-4         	     100	   1235856 ns/op	   13599 B/op	     366 allocs/op
+BenchmarkRedisReads/unique-4-4         	     100	   1137554 ns/op	   17487 B/op	     447 allocs/op
+BenchmarkRedisReads/unique-16-4        	     100	   1318455 ns/op	   26469 B/op	     596 allocs/op
+PASS
+goos: darwin
+goarch: arm64
+pkg: github.com/apus-run/authxly/storage/rdb
+cpu: Apple M4
+BenchmarkRedisReads/unique-1-4         	     100	   1095745 ns/op	   13601 B/op	     366 allocs/op
+BenchmarkRedisReads/unique-4-4         	     100	   1078798 ns/op	   17488 B/op	     447 allocs/op
+BenchmarkRedisReads/unique-16-4        	     100	   1157778 ns/op	   26471 B/op	     596 allocs/op
+PASS
+goos: darwin
+goarch: arm64
+pkg: github.com/apus-run/authxly/storage/rdb
+cpu: Apple M4
+BenchmarkRedisReads/unique-1-4         	     100	   1085225 ns/op	   13599 B/op	     366 allocs/op
+BenchmarkRedisReads/unique-4-4         	     100	   1129436 ns/op	   17489 B/op	     447 allocs/op
+BenchmarkRedisReads/unique-16-4        	     100	   1148456 ns/op	   26470 B/op	     596 allocs/op
+PASS
+goos: darwin
+goarch: arm64
+pkg: github.com/apus-run/authxly/storage/rdb
+cpu: Apple M4
+BenchmarkRedisReads/unique-1-4         	     100	   1090535 ns/op	   13601 B/op	     366 allocs/op
+BenchmarkRedisReads/unique-4-4         	     100	   1108252 ns/op	   17487 B/op	     447 allocs/op
+BenchmarkRedisReads/unique-16-4        	     100	   1164030 ns/op	   26471 B/op	     596 allocs/op
+PASS
+goos: darwin
+goarch: arm64
+pkg: github.com/apus-run/authxly/storage/rdb
+cpu: Apple M4
+BenchmarkRedisReads/unique-1-4         	     100	   1072428 ns/op	   13599 B/op	     366 allocs/op
+BenchmarkRedisReads/unique-4-4         	     100	   1115930 ns/op	   17487 B/op	     447 allocs/op
+BenchmarkRedisReads/unique-16-4        	     100	   1140025 ns/op	   26471 B/op	     596 allocs/op
+PASS
+goos: darwin
+goarch: arm64
+pkg: github.com/apus-run/authxly/storage/rdb
+cpu: Apple M4
+BenchmarkRedisReads/unique-1-4         	     100	   1095938 ns/op	   13599 B/op	     366 allocs/op
+BenchmarkRedisReads/unique-4-4         	     100	   1121030 ns/op	   17488 B/op	     447 allocs/op
+BenchmarkRedisReads/unique-16-4        	     100	   1160323 ns/op	   26472 B/op	     596 allocs/op
+PASS
+goos: darwin
+goarch: arm64
+pkg: github.com/apus-run/authxly/storage/rdb
+cpu: Apple M4
+BenchmarkRedisReads/unique-1-4         	     100	   1100137 ns/op	   13599 B/op	     366 allocs/op
+BenchmarkRedisReads/unique-4-4         	     100	   1158678 ns/op	   17487 B/op	     447 allocs/op
+BenchmarkRedisReads/unique-16-4        	     100	   1161798 ns/op	   26471 B/op	     596 allocs/op
+PASS
+goos: darwin
+goarch: arm64
+pkg: github.com/apus-run/authxly/storage/rdb
+cpu: Apple M4
+BenchmarkRedisReads/unique-1-4         	     100	   1081704 ns/op	   13601 B/op	     366 allocs/op
+BenchmarkRedisReads/unique-4-4         	     100	   1113141 ns/op	   17487 B/op	     447 allocs/op
+BenchmarkRedisReads/unique-16-4        	     100	   1160510 ns/op	   26470 B/op	     596 allocs/op
+PASS

@@ -198,6 +198,29 @@ func (m *mockUpstreamIdP) signJWT(claims map[string]any) string {
 	return signingInput + "." + base64.RawURLEncoding.EncodeToString(sig)
 }
 
+func TestTypedNilStore(t *testing.T) {
+	var store *memory.Store
+	cfg := Config{Issuer: "https://id.example", RedirectURI: "https://rp.example/cb", ClientID: "app", Public: true, Store: store}
+	cfg.HTTPClient = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		t.Fatal("unexpected discovery with a missing store")
+		return nil, ErrInvalidConfig
+	})}
+	if _, err := New(t.Context(), cfg); !errors.Is(err, ErrInvalidConfig) {
+		t.Error("nil store accepted")
+	}
+	l := StoreLinker{Store: store}
+	ext := ExternalIdentity{Issuer: "https://id.example", Subject: "user"}
+	if _, _, err := l.Lookup(t.Context(), ext); !errors.Is(err, ErrInvalidConfig) {
+		t.Error(err)
+	}
+	if err := l.Link(t.Context(), ext, "alice"); !errors.Is(err, ErrInvalidConfig) {
+		t.Error(err)
+	}
+	if err := l.Unlink(t.Context(), ext); !errors.Is(err, ErrInvalidConfig) {
+		t.Error(err)
+	}
+}
+
 func TestConfigValidation(t *testing.T) {
 	store := memory.New()
 	baseIssuer := "https://a.example.com"
@@ -302,6 +325,32 @@ func TestClientFullFlowAndSecurityBoundaries(t *testing.T) {
 		}
 		return q.Get("state"), bindCookie, q
 	}
+
+	t.Run("missing_success_handler_preserves_state", func(t *testing.T) {
+		state, cookie, q := startFlow(StartOptions{})
+		code := idp.issueCode(q.Get("code_challenge"), q.Get("nonce"))
+		callback := func() *http.Request {
+			params := url.Values{"code": {code}, "state": {state}, "iss": {issuer}}
+			r := httptest.NewRequest("GET", redirectURI+"?"+params.Encode(), nil)
+			r.AddCookie(cookie)
+			return r
+		}
+		w := httptest.NewRecorder()
+		client.CallbackHandler(nil, nil).ServeHTTP(w, callback())
+		if w.Code != http.StatusInternalServerError || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("misconfiguration status=%d headers=%v", w.Code, w.Header())
+		}
+		var reported error
+		client.CallbackHandler(nil, func(_ http.ResponseWriter, _ *http.Request, err error) { reported = err }).ServeHTTP(httptest.NewRecorder(), callback())
+		if !errors.Is(reported, ErrInvalidConfig) {
+			t.Fatalf("onError: %v", reported)
+		}
+		var completed bool
+		client.CallbackHandler(func(_ http.ResponseWriter, _ *http.Request, _ CallbackResult) { completed = true }, nil).ServeHTTP(httptest.NewRecorder(), callback())
+		if !completed {
+			t.Fatal("state or code was consumed without a success handler")
+		}
+	})
 
 	t.Run("abandoned_state_cleanup", func(t *testing.T) {
 		start := clock

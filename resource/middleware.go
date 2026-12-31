@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+
+	"github.com/apus-run/authxly/internal/check"
 )
 
 // Options configures Middleware behavior.
@@ -35,6 +37,7 @@ func Middleware(v Validator, opts ...Options) func(http.Handler) http.Handler {
 		realm = "authxly"
 	}
 	required := slices.Clone(cfg.RequiredScopes)
+	missing := check.Nil(v)
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -49,7 +52,7 @@ func Middleware(v Validator, opts ...Options) func(http.Handler) http.Handler {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
-			if v == nil {
+			if missing {
 				writeUnavailable(w)
 				return
 			}
