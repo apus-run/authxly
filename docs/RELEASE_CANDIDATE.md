@@ -2,6 +2,42 @@
 
 [v1.0.0-rc.2](#v100-rc2-候选版验收) 已发布，沿用 [v0.10.2](#53-正式版本安装验收) 的公开接口和存储布局。升级前请阅读[切换与回退方案](../tasks/spec-authxly-api-migration.md#v0100-升级与回退)。稳定版复验见 [v0.10.2 验收报告](https://github.com/apus-run/authxly/blob/1ec639c5ef072bfd5d24000392c2f3046259ec78/docs/RELEASE_CANDIDATE.md)。
 
+## v1.0.0 发布前验收
+
+以 [rc.2 发布提交](https://github.com/apus-run/authxly/commit/4394251676d784e6573fa58ae3c881d033e49346) 为直接基线，继续执行[接口冻结约定](API_FREEZE.md)。下列命令在包含历史标签及所需依赖缓存的开发副本中运行，`--preview` 使用隔离文件代理。正式版远端验收应在八个标签发布后从对应提交执行 `--released` 和 `--migration`。
+
+```sh
+python3 scripts/check_api.py
+python3 scripts/dependencies.py
+AUTHXLY_PG=1 ./verify.sh --workspace
+python3 scripts/check_consumer.py --preview
+```
+
+2026-12-31，macOS arm64。开发分支仍引用 rc.2。另在隔离副本中按发布顺序将八个模块统一为 `v1.0.0`，通过本地文件代理运行 `python3 scripts/check_consumer.py --released`。历史版本和第三方依赖使用已下载的模块缓存。
+
+| 验收项 | 本地结果 |
+|---|---|
+| 接口冻结 | 分别与 v0.10.2 和 rc.2 比对，八个模块的路径、最低 Go 版本、十五个公开包的签名与逐包 apidiff 均无差异。预演包内 227 份 Go 文件与已发布的 rc.2 逐字节一致 |
+| 独立安装 | Go 1.27.5 下，八个独立项目及双引擎宿主关闭工作区、不使用本地替换，通过实际选版、只读竞态测试和模块校验。Go 1.25.8 下，根模块单独验证通过，两个仅依赖根模块的宿主分别用 rc.2 和正式版预演包通过存储、接口和错误契约 |
+| 依赖 | 10 个项目通过 `go mod tidy -diff` 和 `go mod verify`。八份模块包及其 go.mod 的 16 个校验和与预演清单一致。在线核对 129 个外部依赖版本，未选中撤回版本 |
+| 源码兼容 | rc.2、rc.1、v0.10.2、v0.10.1 和 v0.10.0 的宿主仅升级依赖后均原样运行通过。这五套基线的 80 组模块搭配全部编译成功 |
+| 历史版本 | 维护版至 rc.2 的 15 条升级及回退路径全部通过。共计 240 组跨版本搭配，160 组可编译，其余 80 组均因 v0.9.0 及更早版本的已知接口差异按预期拒绝 |
+
+**存储交接**　SQLite 上，v0.8.0 起的七套基线完成同库切换与回退，更早的八套基线完成隔离交接及重复导入。16 次含延期任务或死信的降级均在导入前被阻止。15 次恢复各产生一条退出完成事件和一次业务效果。
+
+另在 SQLite、MySQL、Redis 单机及三主节点集群上，用 rc.2 写入并领取任务，正式版预演包接手并写入新任务，再由 rc.2 接管。四种后端均保留状态、租约、队列顺序和到期边界。SQLite、MySQL、miniredis、Redis 单机与集群各通过三轮存储契约测试。MySQL 不变租约在默认配置和 `clientFoundRows=true` 下各通过三轮。
+
+**运行与恢复**　全工作区的 vet 和竞态测试、Fosite standalone、PostgreSQL 同步主备、跨连接池撤权与双引擎对照均通过。故障恢复覆盖 SQLite 重启、提交响应丢失、PostgreSQL 备库提升和 Redis AOF 强制重启。仅用临时实例与合成数据。
+
+```sh
+AUTHXLY_PG=1 AUTHXLY_REDIS_RESTART=1 ./scripts/recovery.sh
+RACE=1 SOAK_SECONDS=10 SOAK_STORES=memory,sqlite,postgres ./scripts/soak.sh
+```
+
+本轮短测中，内存、SQLite、PostgreSQL 各完成 10 轮、40 条流程，状态冲突均为零。鉴于 Go 源码完全一致，六后端与 JWKS 的小时级结论沿用 [rc.2 的 3,600 秒实测](STABILITY.md#v100-rc2-小时级实测)。
+
+**发布判断**　未发现阻断项。公开接口和存储布局保持冻结。正式发布时仍须按最终文件内容重算模块校验和，发布八个标签后再从远端复验独立安装与迁移回退。
+
 ## v1.0.0-rc.2 候选版验收
 
 根模块及七个子模块统一发布为 `v1.0.0-rc.2`。Go 公开接口、最低版本、SQL 表和索引、Redis 键与版本格式、队列载荷均保持不变。无需重建存储。切换时仍须停写并交接最新检查点。
@@ -24,7 +60,7 @@ GOPROXY=direct python3 scripts/check_consumer.py --candidate
 GOPROXY=direct python3 scripts/check_consumer.py --migration
 ```
 
-**远端结果**　2026-12-31，macOS arm64。八个候选版注释标签都指向 [4394251](https://github.com/apus-run/authxly/commit/4394251676d784e6573fa58ae3c881d033e49346)。[发布提交的 GitHub Actions](https://github.com/apus-run/authxly/actions/runs/52939000518) 已通过。清理预演缓存后，使用 `GOPROXY=direct` 直连 GitHub 并核对每个标签、提交和来源。另用空模块缓存从 `https://proxy.golang.org` 下载。两个来源的八份模块清单、包内各文件和 16 个校验和均与预演一致。复验时，该代理上八个模块的 `@latest` 均解析到稳定版 v0.10.2。安装候选版须显式指定 `@v1.0.0-rc.1`。
+**远端结果**　2026-12-31，macOS arm64。八个候选版注释标签都指向 [4394251](https://github.com/apus-run/authxly/commit/4394251676d784e6573fa58ae3c881d033e49346)。[发布提交的 GitHub Actions](https://github.com/apus-run/authxly/actions/runs/52939000518) 已通过。清理预演缓存后，使用 `GOPROXY=direct` 直连 GitHub 并核对每个标签、提交和来源。另用空模块缓存从 `https://proxy.golang.org` 下载。两个来源的八份模块清单、包内各文件和 16 个校验和均与预演一致。复验时，该代理上八个模块的 `@latest` 均解析到稳定版 v0.10.2。安装候选版须显式指定 `@v1.0.0-rc.2`。
 
 | 验收项 | 结果 |
 |---|---|

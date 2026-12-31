@@ -9,8 +9,15 @@ from contextlib import closing
 from pathlib import Path
 
 
+# Every frozen host must run unchanged. None denotes the per-module
+# maintenance versions recorded in the release report.
+SOURCE_COMPATIBLE = ("v1.0.0-rc.2", "v1.0.0-rc.1", "v0.10.2", "v0.10.1", "v0.10.0")
+BASELINES = (*SOURCE_COMPATIBLE, "v0.9.0", "v0.8.0", "v0.7.0", "v0.6.1", "v0.6.0",
+             "v0.5.0", "v0.4.0", "v0.3.0", "v0.2.0", None)
+
+
 def run(go, env, core, stable, current):
-    source_compatible = stable[core] in ("v0.10.0", "v0.10.1", "v0.10.2", "v1.0.0-rc.1")
+    source_compatible = stable[core] in SOURCE_COMPATIBLE
     previous_release = source_compatible or stable[core] == "v0.9.0"
     in_place = previous_release or stable[core] == "v0.8.0"
     domain_api = in_place or stable[core] in ("v0.6.0", "v0.6.1", "v0.7.0")

@@ -13,7 +13,7 @@ parser.add_argument("--preview", action="store_true", help="assemble all local m
 source = parser.add_mutually_exclusive_group()
 source.add_argument("--released", action="store_true", help="test the coordinated stable release pinned by the adapters")
 source.add_argument("--candidate", action="store_true", help="test the coordinated RC pinned by the adapters, including storetest and both engines")
-source.add_argument("--migration", action="store_true", help="check mixed versions and rehearse migration from v0.1.x through v1.0.0-rc.1")
+source.add_argument("--migration", action="store_true", help="check mixed versions and rehearse migration from v0.1.x through v1.0.0-rc.2")
 source.add_argument("--version", help="override the version for all selected modules")
 parser.add_argument("modules", nargs="*", help="module directories (default: all public modules, submodules only for --version)")
 args = parser.parse_args()
@@ -70,7 +70,7 @@ elif coordinated or args.migration:
 
 
 def migrations():
-    from migration import run
+    from migration import BASELINES, run
 
     # The maintenance line used per-module versions. The next release was coordinated.
     report = (root / "docs/RELEASE_CANDIDATE.md").read_text(encoding="utf-8")
@@ -81,7 +81,7 @@ def migrations():
         if len(versions) != 1:
             parser.error(f"expected one maintenance version for {path}")
         legacy[manifest_at(mod.parent)["Module"]["Path"]] = versions[0]
-    for version in ("v1.0.0-rc.1", "v0.10.2", "v0.10.1", "v0.10.0", "v0.9.0", "v0.8.0", "v0.7.0", "v0.6.1", "v0.6.0", "v0.5.0", "v0.4.0", "v0.3.0", "v0.2.0", None):
+    for version in BASELINES:
         if version == target:
             continue
         baseline = dict.fromkeys(legacy, version) if version else legacy

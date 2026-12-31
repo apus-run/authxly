@@ -2,6 +2,11 @@
 
 All notable changes to `authxly` are documented in this file.
 
+## [1.0.0] - Unreleased
+
+- Keep the public Go API, module paths, minimum Go versions and storage formats of v1.0.0-rc.2.
+- Include both release candidates in the upgrade and rollback matrix. See the [compatibility policy](docs/API_FREEZE.md) and [release checks](docs/RELEASE_CANDIDATE.md).
+
 ## [1.0.0-rc.2] - 2026-12-31
 
 - Stop back-channel logout delivery at any redirect. Register the final HTTPS URL. Only HTTP 200 and 204 acknowledge delivery.
