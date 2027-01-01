@@ -1,5 +1,29 @@
 # 存储事务基准
 
+## v1.2.1 压测交接
+
+2027-01-01 按要求停止。**A23、A24、A25 均待验收**。基准提交 `e230746` 对应开工时冻结的 v1.2.0 工作区。候选实现、测试和探针见本节所在提交。机器为 Apple M4 Pro，内存、SQLite 在 macOS 原生运行，网络后端通过隔离容器运行。沿用下节 R6 临时存储配置，多后端并行调参。每组 10,000 次，4、16、64 并发。尚未执行独跑的 B8。
+
+[已完成的 80 批原始输出](benchmarks/v1.2.1-special-partial.txt)共 645 组，每批核对名称、样本数、指标及 PASS。按文件内的 `# 批次名.txt` 分隔。[五个中断批次及首次内存 B10 失败](benchmarks/v1.2.1-interrupted.txt)不纳入统计，须整批复跑中断样本。
+
+| 专项 | 已完成 | 仍需执行 |
+|---|---:|---|
+| B5、B6 事件关闭 | 内存 72 组 | 其余五后端及全量矩阵的事件开启对照 |
+| B7 调参 | 492 组 | 90 批中完成 41 批。内存 15、SQLite 10、Redis 单机 7、集群 8、PostgreSQL 1、MySQL 0。补齐其余 49 批，再决定各后端是否启用 |
+| B7 混合主体 | 内存 18 组 | 其余五后端不限与候选额度对照 |
+| B7 故障注入 | 六后端 54 组 | 27 万次取消和 27 万次截止超时均未进入回调。每组另验一次超时回退、提交后丢失响应及后续请求，未重复签发。若策略改变须复验 |
+| B8 与单因素实验 | 仅冒烟 | 单独对比 CAS、仅 S1、仅 M1 及组合，补齐空库五轮、积压四档、探针开关及独立剖面 |
+| B9 | SQLite 多进程冒烟 | 五个持久化后端正式矩阵 |
+| B10 | 内存 9 组 | 其余五后端。首次执行遇到后台确认与清理冲突，原样保留。修订负载后只允许后台已知回滚进入下一次调度，排空前推进时钟 31 秒让原租约过期。9 次同 ID 重投均已去重，逐笔核对事件与回执。未知提交仍终止该组 |
+
+内存调参时，额度 1 下 64 并发 B4 和 B4-shared-client 三轮最终冲突均为 0，成功吞吐中位数分别为 10,832 和 9,725 次/秒。这是调参数据，不能代替配对验收。B7 首轮探针早于 SQL 细分计时及 Redis 失效键分类，缺失指标不能视为零。正式两版须使用同一次构建的探针源码。
+
+### 接续顺序
+
+1. 用 `git worktree add --detach /tmp/authxly-v120 e230746` 检出对照。对两份源码用当前 [build_contention.py](../scripts/build_contention.py) 构建，例如 `python3 -B scripts/build_contention.py --special /tmp/authxly-v120 /tmp/before` 和 `python3 -B scripts/build_contention.py --special . /tmp/after`。容器内执行时另加 `--linux`。只用可丢弃的数据库与 Redis 实例。原有临时容器已停止，需新建。
+2. 按 [report_special.py](../scripts/report_special.py) 的 `batches()` 清单对照已完成批次。默认参数为 `-test.run='^$' -test.benchtime=10000x -test.cpu=4,16,64 -test.count=1 -test.benchmem -test.timeout=24h`。用 `-test.bench` 筛选单后端、操作和负载。B7 使用 `BenchmarkContention` 换发 B2、B3、两种 B4，临时构建设置 `AX_SLOTS=0/1/2/4/8` 中的单个值，0 表示不限。混合与故障分别用 `BenchmarkMixed`、`BenchmarkAdmissionFaults`。B5、B6 关闭组设置 `AX_BENCH_EVENTS=off`。B8 用 `BenchmarkBacklog` 和空库 B0、B1，增加 1 并发。仅 S1 使用对照内存实现配候选门控，仅 M1 使用候选加 `AX_SLOTS=0`。B9、B10 分别用 `BenchmarkTopology` 和 `BenchmarkLifecycle`。独立剖面不纳入统计。环境或探针变化影响可比性时重跑对应配对组。
+3. 全部专项齐备后用 `python3 -B scripts/report_special.py 完整归档.txt` 校验。当前部分归档应被全量校验拒绝。固定策略后再独立运行两版 B0～B4 六后端矩阵共 1,080 组，执行 `python3 -B scripts/report_contention.py --v121 before.txt after.txt`。按 [Spec 第 8.4 节](../tasks/spec-authxly-v1x.md#84-v121v130-验收矩阵)逐项判定，未达标路径保留原实现。最后更新验收记录。
+
 ## v1.2.0 R6 换发与六后端复测
 
 **A1 通过。R6 保留独立子授权。** 2027-01-01 完成 v1.0.2 → v1.2.0 候选版对照，共 1,080 组、1,080 万次请求。只共享客户端时，候选版批准和换发均无冲突或重试。共享父令牌时，候选版每次成功换发固定提交 12 次 KV 写入，但 108 万次请求仍有 199,258 次最终冲突（18.45%）。规格未给出网关吞吐或 P99 目标，不能据此确认网关容量达标。

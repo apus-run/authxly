@@ -71,14 +71,19 @@ func New() *Store {
 	return s
 }
 
-func (s *Store) partition(ns string) *atomic.Pointer[snapshot] {
+type partition struct {
+	atomic.Pointer[snapshot]
+	publish chan struct{}
+}
+
+func (s *Store) partition(ns string) *partition {
 	if p, ok := s.partitions.Load(ns); ok {
-		return p.(*atomic.Pointer[snapshot])
+		return p.(*partition)
 	}
-	p := new(atomic.Pointer[snapshot])
+	p := &partition{publish: make(chan struct{}, 1)}
 	p.Store(&snapshot{queues: map[string]*queue{}})
 	actual, _ := s.partitions.LoadOrStore(ns, p)
-	return actual.(*atomic.Pointer[snapshot])
+	return actual.(*partition)
 }
 
 type driver struct{ s *Store }
@@ -184,30 +189,38 @@ func (d driver) Update(ctx context.Context, ns string, fn func(kv.Tx) error) err
 		if err := fn(t); err != nil {
 			return false, err
 		}
-		for {
-			if err := ctx.Err(); err != nil {
-				return false, err
-			}
-			prev := p.Load()
-			if prev != t.base && !t.valid(prev) {
-				return true, nil
-			}
-			if len(t.writes)+len(t.queues)+len(t.pending) == 0 {
-				return false, nil
-			}
-			next := *prev
-			next.apply(t.writes)
-			if len(t.queues)+len(t.pending) > 0 {
-				next.queues = maps.Clone(prev.queues)
-				maps.Copy(next.queues, t.queues)
-				for name, adds := range t.pending {
-					next.queues[name] = appendJobs(prev.queues[name], adds)
-				}
-			}
-			if p.CompareAndSwap(prev, &next) {
-				return false, nil
+		// Only publication is serialized. A slow/reentrant callback holds
+		// no lock and readers retain their original immutable snapshot.
+		select {
+		case p.publish <- struct{}{}:
+			defer func() { <-p.publish }()
+		case <-ctx.Done():
+			return false, ctx.Err()
+		}
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		prev := p.Load()
+		if prev != t.base && !t.valid(prev) {
+			return true, nil
+		}
+		if len(t.writes)+len(t.queues)+len(t.pending) == 0 {
+			return false, nil
+		}
+		next := *prev
+		next.apply(t.writes)
+		if len(t.queues)+len(t.pending) > 0 {
+			next.queues = maps.Clone(prev.queues)
+			maps.Copy(next.queues, t.queues)
+			for name, adds := range t.pending {
+				next.queues[name] = appendJobs(prev.queues[name], adds)
 			}
 		}
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		p.Store(&next)
+		return false, nil
 	})
 }
 

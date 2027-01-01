@@ -394,12 +394,15 @@ def previous_consumer(go, env, core, target):
         print("PASS v1.0.0 host source unchanged on", target, flush=True)
 
 
-def cutover_sources(cache, core, previous, bridge, index):
+def cutover_sources(cache, core, previous, bridge, index, patch=None):
     """Require every historical host before preparing a local candidate."""
     sources = []
-    for version, tree, option in (("v1.0.1", previous, "--previous-source"),
-                                  ("v1.0.2", bridge, "--bridge-source"),
-                                  ("v1.1.0", index, "--index-source")):
+    history = [("v1.0.1", previous, "--previous-source"),
+               ("v1.0.2", bridge, "--bridge-source"),
+               ("v1.1.0", index, "--index-source")]
+    if patch:
+        history.append(("v1.2.0", patch, "--patch-source"))
+    for version, tree, option in history:
         if tree:
             tree = tree.resolve()
             changelog = tree / "CHANGELOG.md"
@@ -417,7 +420,7 @@ def cutover_sources(cache, core, previous, bridge, index):
     return sources
 
 
-def index_cutover(go, env, core, target, resources=False):
+def index_cutover(go, env, core, target, resources=False, patch=False):
     """Use the same database for upgrade, rollback and the final restart."""
     from check_index_queues import check_sqlite
 
@@ -427,19 +430,20 @@ def index_cutover(go, env, core, target, resources=False):
         previous = "v1.0.1"
         bridge = "v1.0.2"
         index = "v1.1.0" if resources else target
-        for version in dict.fromkeys(("v1.0.0", previous, bridge, index, target)):
+        resource = "v1.2.0" if patch else target
+        for version in dict.fromkeys(("v1.0.0", previous, bridge, index, resource, target)):
             host = root / ("host-" + version)
             host.mkdir()
             (host / "index_test.go").write_bytes(fixture.read_bytes())
             modules = [core, core + "/storage/db"]
-            if resources and version in (index, target):
+            if resources and version in (index, resource, target):
                 modules.append(core + "/contrib/fosite")
                 shared = fixture.parents[3] / "internal/providercheck/resource_host_test.go"
                 (host / shared.name).write_bytes(shared.read_bytes().replace(
                     b"package providercheck_test", b"package consumer", 1))
                 probe = fixture.with_name("resource_test.go").read_text()
                 # Compile the old host without a reference to the new field.
-                enable = "c.Resources = []string{secondAPI}" if version == target else ""
+                enable = "c.Resources = []string{secondAPI}" if version != index else ""
                 (host / "resource_test.go").write_text(
                     probe.replace("package providercheck_test", "package consumer", 1) +
                     "\nfunc enableResources(c *ax.Config) { " + enable + " }\n")
@@ -481,7 +485,8 @@ def index_cutover(go, env, core, target, resources=False):
         run_host(bridge, "mixed")
         if resources:
             run_host(index, "reopen")
-        run_host(target, "reopen")
+        for version in ([resource, target, resource, target] if patch else [target]):
+            run_host(version, "reopen")
         run_host(bridge, "cleanup")
         run_host(target, "empty")
         try:
@@ -494,8 +499,10 @@ def index_cutover(go, env, core, target, resources=False):
             raise RuntimeError("missing queue history after cleanup")
 
         if resources:
-            for version, phase in ((index, "baseline"), (target, "enabled"),
-                                   (index, "rollback"), (target, "restored")):
+            phases = [(index, "baseline"), (resource, "enabled"), (index, "rollback")]
+            if patch:
+                phases.extend(((resource, "patch"), (target, "patch"), (resource, "patch")))
+            for version, phase in [*phases, (target, "restored")]:
                 subprocess.run([root / version, "-test.run=^TestResourceCutover$"], cwd=root,
                                env=dict(env, AX_RESOURCE_PHASE=phase), check=True)
                 print("PASS", version, "resources", phase, flush=True)

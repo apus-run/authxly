@@ -2,6 +2,12 @@
 
 All notable changes to `authxly` are documented in this file.
 
+## [1.2.1] - Unreleased
+
+- Queue concurrent token exchanges for the same subject before starting KV transactions. The queue is local to one store and partition. Overflow and internal timeouts fall back to normal transaction validation.
+- Serialize memory snapshot publication per partition. Readers and transaction callbacks continue to run without the publication lock.
+- Keep the public API, stored data and retry policy unchanged. Drain in-flight operations before switching processes or rolling back to v1.2.0.
+
 ## [1.2.0] - Unreleased
 
 - Add `Config.Resources` and `fosite.ServiceConfig.Resources`. Fosite accepts one absolute, fragment-free resource URI per request. A missing parameter uses the default audience or inherits the original grant.

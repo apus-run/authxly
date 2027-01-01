@@ -70,7 +70,7 @@ func TestResourceCutover(t *testing.T) {
 		state.Interaction = h.prompt(t, u, cookie).ID
 		device := h.post(t, "/device/authorize", "app", "", url.Values{"scope": {"read"}, "resource": {secondAPI}}, 200)
 		state.Device = device["user_code"].(string)
-	case "rollback", "restored":
+	case "rollback", "patch", "restored":
 		h.introspect(t, state.Revoked, secondAPI, false)
 		h.introspect(t, state.Access, secondAPI, true)
 		h.introspect(t, issue("")["access_token"].(string), primaryAPI, true)
@@ -92,6 +92,10 @@ func TestResourceCutover(t *testing.T) {
 			must(deviceErr)
 			if !found {
 				t.Fatal("missing device")
+			}
+			if phase == "patch" {
+				h.introspect(t, issue(secondAPI)["access_token"].(string), secondAPI, true)
+				return
 			}
 			for _, v := range []url.Values{code, refresh} {
 				out := h.post(t, "/token", "app", secondAPI, v, 200)

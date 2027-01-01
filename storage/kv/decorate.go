@@ -19,7 +19,7 @@ import (
 // Use a stable issuer/tenant identifier. It is not a database ACL.
 func Namespace(store Source, id string) *Store {
 	b := store.kvBackend()
-	return &Store{backend: scoped{b, strconv.Itoa(len(id)) + ":" + id + ":"}}
+	return &Store{exchanges: groupOf(store), backend: scoped{b, strconv.Itoa(len(id)) + ":" + id + ":"}}
 }
 
 // Match the exact namespace seen by the innermost driver. Encryption
@@ -63,7 +63,7 @@ func Protect(store Source, key []byte) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	return New(protectedStore{store: store.kvBackend(), aead: aead})
+	return &Store{exchanges: groupOf(store), backend: protectedStore{store: store.kvBackend(), aead: aead}}, nil
 }
 
 const protectedMagic = "v1:"

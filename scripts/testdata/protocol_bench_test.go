@@ -54,13 +54,20 @@ func (s *counted) Update(c context.Context, fn func(ax.Tx) error) error {
 }
 
 func backend(b testing.TB, name string) ax.Store {
-	id := "bench_" + strings.ToLower(rand.Text())
+	return openBackend(b, name, "bench_"+strings.ToLower(rand.Text()), "", true)
+}
+
+// Only the coordinator creates the schema in cross-process runs.
+func openBackend(b testing.TB, name, id, path string, migrate bool) ax.Store {
 	var dialect gorm.Dialector
 	switch name {
 	case "memory":
 		return memory.New()
 	case "sqlite":
-		dialect = sqlite.Open(filepath.Join(b.TempDir(), "store.db") + "?_journal_mode=WAL&_busy_timeout=5000")
+		if path == "" {
+			path = filepath.Join(b.TempDir(), "store.db")
+		}
+		dialect = sqlite.Open(path + "?_journal_mode=WAL&_busy_timeout=5000")
 	case "mysql":
 		dialect = mysql.Open(os.Getenv("AUTHXLY_MYSQL_DSN"))
 	case "postgres":
@@ -98,8 +105,10 @@ func backend(b testing.TB, name string) ax.Store {
 	if err != nil {
 		b.Fatal(err)
 	}
-	if err := s.Migrate(b.Context()); err != nil {
-		b.Fatal(err)
+	if migrate {
+		if err := s.Migrate(b.Context()); err != nil {
+			b.Fatal(err)
+		}
 	}
 	return s
 }
@@ -203,6 +212,11 @@ func (s *counted) report(b *testing.B) {
 	b.ReportMetric(100*float64(retries)/float64(calls), "retries/100writes")
 }
 
+// BenchmarkMixed alternates a shared subject with independent subjects.
+func BenchmarkMixed(b *testing.B) {
+	protocolStores(b, func(b *testing.B, name string) { contention(b, name, "exchange", "mixed") })
+}
+
 // BenchmarkContention keeps owner identities independent across concurrent
 // writers unless the scenario explicitly shares them. Each operation gets
 // its own grant and credential. Setup and persisted-state checks are untimed.
@@ -227,26 +241,35 @@ type writer struct {
 }
 
 func prepareWriters(b *testing.B, l ledger.Ledger, op, load string) []writer {
+	return seedWriters(b, l, op, load, min(b.N, runtime.GOMAXPROCS(0)))
+}
+
+func scenarioWriter(id, load string) writer {
+	w := writer{
+		access:  ax.Access{Subject: ax.SubjectID(id), ClientID: ax.ClientID(id), Audience: "api", Scopes: []string{"read"}},
+		session: id, parent: "parent" + id,
+	}
+	if load == "B1" || load == "B4-shared-client" {
+		w.access.ClientID = "0"
+	}
+	if load == "mixed" && (id[len(id)-1]-'0')%2 == 0 || load == "B2" || load == "B3" || strings.HasPrefix(load, "B4") {
+		w.access.Subject = "0"
+	}
+	if load == "B3" || strings.HasPrefix(load, "B4") {
+		w.session = "0"
+	}
+	if strings.HasPrefix(load, "B4") {
+		w.parent = "parent0"
+	}
+	return w
+}
+
+func seedWriters(b testing.TB, l ledger.Ledger, op, load string, n int) []writer {
 	c := b.Context()
-	writers := make([]writer, min(b.N, runtime.GOMAXPROCS(0)))
+	writers := make([]writer, n)
 	for i := range writers {
 		id := strconv.Itoa(i)
-		w := writer{
-			access:  ax.Access{Subject: ax.SubjectID(id), ClientID: ax.ClientID(id), Audience: "api", Scopes: []string{"read"}},
-			session: id, parent: "parent" + id,
-		}
-		if load == "B1" || load == "B4-shared-client" {
-			w.access.ClientID = "0"
-		}
-		if load == "B2" || load == "B3" || strings.HasPrefix(load, "B4") {
-			w.access.Subject = "0"
-		}
-		if load == "B3" || strings.HasPrefix(load, "B4") {
-			w.session = "0"
-		}
-		if strings.HasPrefix(load, "B4") {
-			w.parent = "parent0"
-		}
+		w := scenarioWriter(id, load)
 		if w.access.ClientID == ax.ClientID(id) {
 			_, err := l.SaveClient(c, ax.Client{
 				ID: w.access.ClientID, Enabled: true,
@@ -297,6 +320,12 @@ func contention(b *testing.B, name, op, load string) {
 		now := time.Now()
 		l.Now = func() time.Time { return now }
 	}
+	events := os.Getenv("AX_BENCH_EVENTS") != "off"
+	if !events {
+		if err := l.SetEventRecording(c, false); err != nil {
+			b.Fatal(err)
+		}
+	}
 	writers := prepareWriters(b, l, op, load)
 	admin, err := ax.NewAdmin(l.Issuer, l.Store)
 	if err != nil {
@@ -341,6 +370,21 @@ func contention(b *testing.B, name, op, load string) {
 	close(start)
 	wg.Wait()
 	b.StopTimer()
+	if load == "mixed" && len(writers) > 1 {
+		for slot, label := range []string{"hot", "independent"} {
+			var times []time.Duration
+			var successes int
+			for i := slot; i < len(latency); i += 2 {
+				times = append(times, latency[i])
+				if committed[i] {
+					successes++
+				}
+			}
+			slices.Sort(times)
+			b.ReportMetric(float64(times[(99*len(times)-1)/100])/1000, label+"-p99-us")
+			b.ReportMetric(float64(successes), label+"-success")
+		}
+	}
 	slices.Sort(latency)
 	successes := b.N - int(conflicts.Load()+other.Load())
 	b.ReportMetric(float64(successes), "success")
@@ -353,7 +397,12 @@ func contention(b *testing.B, name, op, load string) {
 		reportWrites(successes)
 	}
 	after, err := admin.Outbox().Status(c)
-	if err != nil || after.Pending != before.Pending+uint64(successes) || s.calls.Load() != uint64(b.N) {
+	want := before.Pending
+	if events {
+		want += uint64(successes)
+	}
+	b.ReportMetric(float64(after.Pending-before.Pending), "events")
+	if err != nil || after.Pending != want || s.calls.Load() != uint64(b.N) {
 		b.Fatalf("writes=%d successes=%d before=%+v after=%+v err=%v", s.calls.Load(), successes, before, after, err)
 	}
 	// Check both sides of each commit, including rollback on exhausted retries.

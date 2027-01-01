@@ -20,7 +20,7 @@ R6 = tuple(f"{owner}-index-retries/100requests" for owner in OWNERS) + tuple(
     name + "/success" for name in VOLUME)
 
 
-def add_write_metrics(row, op):
+def add_write_metrics(row, op, events=True):
     success = row["success"]
     if not success:
         raise ValueError("undefined volume per success")
@@ -34,7 +34,9 @@ def add_write_metrics(row, op):
             raise ValueError(f"inconsistent {unit}")
     # Both operations write grant + token, two expiry markers and an event.
     # An approval adds a participant and its expiry only if the session changed.
-    extra = row["kv-writes"] - row["index-writes"] - 5 * success
+    if row.get("events", success) != (success if events else 0):
+        raise ValueError("unexpected event count")
+    extra = row["kv-writes"] - row["index-writes"] - (4 + int(events)) * success
     if extra % 2 or not 0 <= extra <= (2 * success if op == "approve" else 0):
         raise ValueError("unexpected non-index writes")
     for name in VOLUME:
@@ -88,21 +90,57 @@ def read(path, version, measured=False):
     return {key: [rows[n] for n in (1, 2, 3)] for key, rows in groups.items()}
 
 
+def release_checks(key, control, candidate):
+    """A23 and A24 are per cell. Missing admission data cannot mean zero latency."""
+    db, op, load, cpu = key
+    label = "/".join(map(str, key))
+    failures = []
+    for version, rows in (("before", control), ("after", candidate)):
+        for i, row in enumerate(rows, 1):
+            if row.get("events") != row["success"]:
+                raise ValueError(f"{version} {label} round {i}: missing or inconsistent event count")
+            if db == "memory" and version == "after" and (
+                    row.get("snapshots") != row["success"] or row.get("cas-attempts", 0)):
+                failures.append(f"A25 {label} round {i}: invalid publication count")
+            if load in ("B0", "B1") and row["conflicts"]:
+                failures.append(f"A23 {version} {label} round {i}: final conflict")
+    baseline = median(row["success/s"] for row in control)
+    throughput = median(row["success/s"] for row in candidate)
+    if load == "B0" and throughput < .95 * baseline:
+        failures.append(f"A23 {label}: throughput {throughput} vs {baseline}")
+    if load.startswith("B4") and cpu == 64:
+        if any("admission-p99-us" not in row or not row.get("active-peak") for row in candidate):
+            raise ValueError(f"{label}: missing admission measurements")
+        if throughput < baseline:
+            failures.append(f"A24 {label}: throughput {throughput} vs {baseline}")
+        if median(row["conflicts"] for row in candidate) > median(row["conflicts"] for row in control) / 2:
+            failures.append(f"A24 {label}: insufficient conflict reduction")
+    return failures
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("baseline", type=Path)
     parser.add_argument("candidate", type=Path)
     parser.add_argument("--r6", action="store_true", help="require and report the measured KV counters")
+    parser.add_argument("--v121", action="store_true", help="require A23–A25 counters and evaluate standard matrix gates")
     args = parser.parse_args()
+    args.r6 |= args.v121
     baseline = read(args.baseline, "before", args.r6)
     candidate = read(args.candidate, "after", args.r6)
     fields = FIELDS + R6 if args.r6 else FIELDS
+    if args.v121:
+        fields += ("B/op", "allocs/op", "admission-p99-us", "active-peak", "overflow",
+                   "snapshots", "cas-lost", "job-pointers", "shard-entries", "publish-wait-ns",
+                   "publish-hold-ns", "pool-wait-ns", "client-held-ns", "events-held-ns", "deadlocks")
     out = csv.writer(sys.stdout, lineterminator="\n")
     out.writerow(["backend", "operation", "load", "writers"] +
                  [prefix + field for prefix in ("before_", "after_") for field in fields])
     failures = []
     for key in CASES:
-        out.writerow([*key, *(median(row[field] for row in data[key])
+        if args.v121:
+            failures.extend(release_checks(key, baseline[key], candidate[key]))
+        out.writerow([*key, *(median(row.get(field, 0) for row in data[key])
                               for data in (baseline, candidate) for field in fields)])
         db, op, load, cpu = key
         if load == "B1":

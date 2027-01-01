@@ -29,6 +29,14 @@ class CutoverSources(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "v1.0.2"):
             cutover_sources(self.root, "core", self.trees[0], self.trees[2], self.trees[2])
 
+    def test_patch_rollback_source(self):
+        with self.assertRaisesRegex(ValueError, "v1.2.0"):
+            cutover_sources(self.root, "core", *self.trees, self.trees[-1])
+        patch = self.root / "patch"
+        patch.mkdir()
+        (patch / "CHANGELOG.md").write_text("## [1.2.0] - Unreleased\n")
+        self.assertEqual(cutover_sources(self.root, "core", *self.trees, patch)[-1], (patch, "v1.2.0"))
+
     def test_cached_previous(self):
         for name in ("core", "core/storage/db"):
             cache = self.root / name / "@v"

@@ -9,7 +9,7 @@ import tempfile
 SCRIPTS = Path(__file__).resolve().parent
 
 
-def build(source, output, linux=False):
+def build(source, output, linux=False, diagnostics=False, special=False):
     with tempfile.TemporaryDirectory(prefix="authxly-meter-") as tmp:
         tree = Path(tmp).resolve()
         tracked = subprocess.check_output(
@@ -25,9 +25,17 @@ def build(source, output, linux=False):
             "package kv\nfunc BenchmarkBackend(s Source) Backend { return s.kvBackend() }\n")
         tests = ["scripts/testdata/protocol_bench_test.go", "scripts/testdata/r6_bench_test.go",
                  "scripts/testdata/r6_meter_test.go"]
+        if special:
+            diagnostics = True
+            tests.extend(f"scripts/testdata/{name}_bench_test.go" for name in ("topology", "lifecycle", "backlog"))
+            if (tree / "internal/exchangegate/gate.go").exists():
+                tests.append("scripts/testdata/admission_bench_test.go")
         (tree / "r6bench").mkdir()
         for test in tests:
             shutil.copyfile(SCRIPTS.parent / test, tree / "r6bench" / Path(test).name)
+        if diagnostics:
+            from contention_probe import instrument
+            instrument(tree)
         env = dict(os.environ, GOWORK=str(tree / "go.work"))
         subprocess.run(["go", "test", "-mod=readonly", "-count=1", "./r6bench"], cwd=tree, env=env, check=True)
         if linux:
@@ -43,5 +51,7 @@ if __name__ == "__main__":
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--linux", action="store_true", help="static Linux probe for network stores")
+    parser.add_argument("--diagnostics", action="store_true", help="instrument v1.2.x publication and admission")
+    parser.add_argument("--special", action="store_true", help="include B8-B10 and diagnostics")
     args = parser.parse_args()
-    build(args.source.resolve(), args.output.resolve(), args.linux)
+    build(args.source.resolve(), args.output.resolve(), args.linux, args.diagnostics, args.special)

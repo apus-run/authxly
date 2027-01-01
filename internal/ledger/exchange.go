@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/apus-run/authxly/internal/exchangegate"
 	"github.com/apus-run/authxly/model"
 	"github.com/apus-run/authxly/store"
 )
@@ -51,7 +52,7 @@ func (l Ledger) PublishExchange(ctx context.Context, in ExchangeIssue) (Exchange
 		return ExchangeResult{}, err
 	}
 	var result ExchangeResult
-	err = l.Store.Update(ctx, func(tx store.Tx) error {
+	err = l.Store.Update(exchangegate.WithSubject(ctx, string(in.Subject)), func(tx store.Tx) error {
 		result = ExchangeResult{}
 		now := l.now()
 		s := tokenSnapshot{reader: tx, now: now}

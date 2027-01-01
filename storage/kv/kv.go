@@ -8,6 +8,7 @@ import (
 
 	ax "github.com/apus-run/authxly"
 	"github.com/apus-run/authxly/internal/check"
+	"github.com/apus-run/authxly/internal/exchangegate"
 	"github.com/apus-run/authxly/model"
 	port "github.com/apus-run/authxly/store"
 )
@@ -53,13 +54,25 @@ type Backend interface {
 	Update(ctx context.Context, namespace string, fn func(Tx) error) error
 }
 
-type Store struct{ backend Backend }
+type Store struct {
+	backend   Backend
+	exchanges *exchangegate.Group
+}
+
+func (s *Store) exchangeGroup() *exchangegate.Group { return s.exchanges }
+
+func groupOf(s Source) *exchangegate.Group {
+	if v, ok := s.(interface{ exchangeGroup() *exchangegate.Group }); ok {
+		return v.exchangeGroup()
+	}
+	return new(exchangegate.Group)
+}
 
 func New(b Backend) (*Store, error) {
 	if check.Nil(b) {
 		return nil, ax.ErrInvalid
 	}
-	return &Store{backend: b}, nil
+	return &Store{backend: b, exchanges: new(exchangegate.Group)}, nil
 }
 
 func (s *Store) View(ctx context.Context, fn func(ax.Reader) error) error {
@@ -73,8 +86,19 @@ func (s *Store) Update(ctx context.Context, fn func(ax.Tx) error) error {
 	if fn == nil || ctx == nil {
 		return ax.ErrInvalid
 	}
+	ns := namespaceOf(s.backend)
+	release, err := s.exchanges.Enter(ctx, ns)
+	if err != nil {
+		return err
+	}
+	if release != nil {
+		defer release()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	return s.backend.Update(ctx, "", func(t Tx) error {
-		m := &mutation{records: records{t, namespaceOf(s.backend)}, tx: t, ctx: ctx}
+		m := &mutation{records: records{t, ns}, tx: t, ctx: ctx}
 		defer func() { m.grant, m.token, m.ctx = nil, nil, nil }()
 		return fn(m)
 	})

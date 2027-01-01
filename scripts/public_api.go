@@ -92,6 +92,11 @@ func checkImports(m metadata) {
 		if !ok {
 			continue
 		}
+		// Ledger supplies only a scheduling hint. Keep this bridge private to
+		// the KV adapter, never individual drivers or protocol providers.
+		if m.ImportPath == root+"/storage/kv" && part == "exchangegate" {
+			continue
+		}
 		switch part {
 		case "protocol", "check", "endpoints", "ssohttp", "tokenhttp":
 		default:

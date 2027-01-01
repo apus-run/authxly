@@ -14,6 +14,7 @@ source = parser.add_mutually_exclusive_group()
 source.add_argument("--released", action="store_true", help="test the coordinated stable release pinned by the adapters")
 source.add_argument("--candidate", action="store_true", help="test the coordinated RC pinned by the adapters, including storetest and both engines")
 source.add_argument("--index-migration", action="store_true", help="rehearse the client-index cutover in independent SQLite hosts")
+parser.add_argument("--patch-source", type=Path, help="include a v1.2.0 rollback and re-upgrade in the local rehearsal")
 parser.add_argument("--index-source", type=Path, help="local v1.1.0 checkout for the resource rollback rehearsal")
 parser.add_argument("--bridge-source", type=Path, help="local v1.0.2 checkout for the required compatibility step")
 parser.add_argument("--previous-source", type=Path, help="local v1.0.1 checkout for --index-migration before publication")
@@ -24,8 +25,8 @@ args = parser.parse_args()
 modules = sorted(root.glob("contrib/*/go.mod")) + sorted(root.glob("storage/*/go.mod"))
 core = root / "go.mod"
 core_name = core.read_text().split()[1]
-if (args.previous_source or args.bridge_source or args.index_source) and not (args.index_migration or args.preview):
-    parser.error("--previous-source, --bridge-source and --index-source require --index-migration or --preview")
+if (args.previous_source or args.bridge_source or args.index_source or args.patch_source) and not (args.index_migration or args.preview):
+    parser.error("historical sources require --index-migration or --preview")
 if args.index_migration and (args.preview or args.modules):
     parser.error("--index-migration uses the local candidate and its SQL driver")
 if args.preview and (args.released or args.candidate or args.version or args.modules):
@@ -62,7 +63,8 @@ if use_local:
     if args.preview or args.index_migration:
         from migration import cutover_sources
         try:
-            sources = cutover_sources(cache, core_name, args.previous_source, args.bridge_source, args.index_source)
+            sources = cutover_sources(cache, core_name, args.previous_source, args.bridge_source, args.index_source,
+                                      args.patch_source)
         except ValueError as err:
             parser.error(str(err))
 
@@ -117,7 +119,7 @@ def index_migration():
             base["GOPROXY"] = (prior / "proxy").as_uri() + "," + base["GOPROXY"]
     resources = tuple(map(int, target[1:].split(".")[:2])) >= (1, 2)
     previous_consumer(go, base, core_name, target)
-    index_cutover(go, base, core_name, target, resources)
+    index_cutover(go, base, core_name, target, resources, patch=bool(args.patch_source))
 
 
 if args.index_migration:
