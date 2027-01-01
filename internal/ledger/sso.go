@@ -254,18 +254,27 @@ func (l Ledger) LogoutPending(c context.Context, ref string) (bool, error) {
 // affecting any newly created session. If End fails again, the revocation
 // barrier and pending marker remain intact.
 func (l Ledger) RetryLogout(c context.Context, ref string, end model.EndSession) error {
+	result := l.retryLogout(c, ref, end)
+	if result.storage != nil {
+		return result.storage
+	}
+	return result.failure
+}
+
+func (l Ledger) retryLogout(c context.Context, ref string, end model.EndSession) deliveryResult {
 	if ref == "" || end == nil {
-		return model.ErrDenied
+		return deliveryResult{storage: model.ErrDenied}
 	}
 	pending, err := l.LogoutPending(c, ref)
-	if err != nil {
-		return err
+	if err != nil || !pending {
+		return deliveryResult{storage: err, noCallback: true}
 	}
-	if !pending {
-		return nil
+	// A successful pending lookup can still consume the callback budget.
+	if err := context.Cause(c); err != nil {
+		return deliveryResult{storage: err, noCallback: true}
 	}
 	if err := end(c, model.SessionRef(ref)); err != nil {
-		return err
+		return deliveryResult{failure: err}
 	}
-	return l.CompleteLogout(c, ref, l.now())
+	return deliveryResult{storage: l.CompleteLogout(c, ref, l.now())}
 }

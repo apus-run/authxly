@@ -82,6 +82,10 @@ func (s *Store) partition(ns string) *atomic.Pointer[snapshot] {
 }
 
 type driver struct{ s *Store }
+
+// Avoid repeating a full snapshot scan for each small cleanup batch.
+func (driver) SingleExpiryBatch() bool { return true }
+
 type reader struct {
 	ctx  context.Context
 	base *snapshot

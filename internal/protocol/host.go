@@ -20,6 +20,7 @@ import (
 // Zero optional fields disable the corresponding capability.
 type Host struct {
 	Issuer, Audience string
+	Resources        []string
 	Store            ax.Store
 	ClientRegistry   ax.ClientRegistry
 	Browser          Browser
@@ -268,6 +269,7 @@ func Bind(a *ax.Authority, b ax.Browser) (Host, error) {
 	return Host{
 		Issuer:         c.Issuer,
 		Audience:       c.Audience,
+		Resources:      c.Resources,
 		Store:          c.Store,
 		ClientRegistry: c.Clients,
 		Tokens:         c.Tokens,

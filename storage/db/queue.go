@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"math"
 	"reflect"
 	"time"
 
@@ -106,6 +107,11 @@ func (r *reader) Select(ctx context.Context, f kv.Filter) ([]port.Job, error) {
 func (r *reader) selectRows(ctx context.Context, f kv.Filter, include []string) ([]port.Job, error) {
 	if err := r.check(ctx); err != nil {
 		return nil, err
+	}
+	// The public cursor is unsigned, but no signed BIGINT can follow
+	// this position. Avoid binding out-of-range values to SQL drivers.
+	if f.After >= math.MaxInt64 {
+		return nil, nil
 	}
 	q := "SELECT seq,id,v,ready,owner,lease_until FROM " + r.table + "_jobs WHERE ns=? AND q=? AND seq>?"
 	args := []any{r.ns, f.Queue, f.After}
@@ -229,6 +235,26 @@ func (t *tx) Select(ctx context.Context, f kv.Filter) ([]port.Job, error) {
 		}
 	}
 	return result, nil
+}
+
+// On MySQL acquire the order rows we will update before SERIALIZABLE
+// validation locks gaps for absent grant keys. Otherwise concurrent
+// producers can hold each other's gaps while waiting for the same tail.
+// A new zero tail is indistinguishable from absence to tail(), and rolls
+// back with failed validation. Positions are still allocated in flushJobs.
+func (t *tx) guardAppends(ctx context.Context) error {
+	seen := make(map[string]bool)
+	for _, op := range t.ops {
+		if op.kind != "push" || seen[op.job.Queue] {
+			continue
+		}
+		seen[op.job.Queue] = true
+		query := "INSERT INTO " + t.table + "_order(ns,q,tail) VALUES (?,?,0) ON DUPLICATE KEY UPDATE tail=tail"
+		if err := t.session(ctx).Exec(query, t.ns, op.job.Queue).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Allocate under a queue-local transactional row lock. An auto-increment

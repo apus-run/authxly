@@ -13,6 +13,10 @@ parser.add_argument("--preview", action="store_true", help="assemble all local m
 source = parser.add_mutually_exclusive_group()
 source.add_argument("--released", action="store_true", help="test the coordinated stable release pinned by the adapters")
 source.add_argument("--candidate", action="store_true", help="test the coordinated RC pinned by the adapters, including storetest and both engines")
+source.add_argument("--index-migration", action="store_true", help="rehearse the client-index cutover in independent SQLite hosts")
+parser.add_argument("--index-source", type=Path, help="local v1.1.0 checkout for the resource rollback rehearsal")
+parser.add_argument("--bridge-source", type=Path, help="local v1.0.2 checkout for the required compatibility step")
+parser.add_argument("--previous-source", type=Path, help="local v1.0.1 checkout for --index-migration before publication")
 source.add_argument("--migration", action="store_true", help="check mixed versions and rehearse migration from v0.1.x through v1.0.0-rc.2")
 source.add_argument("--version", help="override the version for all selected modules")
 parser.add_argument("modules", nargs="*", help="module directories (default: all public modules, submodules only for --version)")
@@ -20,6 +24,10 @@ args = parser.parse_args()
 modules = sorted(root.glob("contrib/*/go.mod")) + sorted(root.glob("storage/*/go.mod"))
 core = root / "go.mod"
 core_name = core.read_text().split()[1]
+if (args.previous_source or args.bridge_source or args.index_source) and not (args.index_migration or args.preview):
+    parser.error("--previous-source, --bridge-source and --index-source require --index-migration or --preview")
+if args.index_migration and (args.preview or args.modules):
+    parser.error("--index-migration uses the local candidate and its SQL driver")
 if args.preview and (args.released or args.candidate or args.version or args.modules):
     parser.error("--preview uses all local modules")
 use_local = args.preview or not (args.released or args.candidate or args.migration or args.version)
@@ -50,6 +58,14 @@ target = args.version
 if use_local:
     import preview as local
 
+    sources = []
+    if args.preview or args.index_migration:
+        from migration import cutover_sources
+        try:
+            sources = cutover_sources(cache, core_name, args.previous_source, args.bridge_source, args.index_source)
+        except ValueError as err:
+            parser.error(str(err))
+
     # Keep this alive until all subprocesses and temporary projects exit.
     sandbox = tempfile.TemporaryDirectory(prefix="authxly-preview-")
     base.update(local.prepare(root, public_modules, core_name, cache, Path(sandbox.name)))
@@ -69,7 +85,7 @@ elif coordinated or args.migration:
         parser.error("choose --candidate for an RC or --released for a stable version")
 
 
-def migrations():
+def migrations(destination):
     from migration import BASELINES, run
 
     # The maintenance line used per-module versions. The next release was coordinated.
@@ -82,15 +98,38 @@ def migrations():
             parser.error(f"expected one maintenance version for {path}")
         legacy[manifest_at(mod.parent)["Module"]["Path"]] = versions[0]
     for version in BASELINES:
-        if version == target:
+        if version == destination:
             continue
         baseline = dict.fromkeys(legacy, version) if version else legacy
-        print("Migration", baseline[core_name], "->", target, flush=True)
-        run(go, base, core_name, baseline, target)
+        print("Migration", baseline[core_name], "->", destination, flush=True)
+        if args.preview:
+            local.stage_baseline(root, core_name, baseline, cache, Path(sandbox.name) / "proxy")
+        run(go, base, core_name, baseline, destination)
 
+
+def index_migration():
+    from migration import index_cutover, previous_consumer
+    if use_local:
+        for tree, version in sources:
+            prior = Path(sandbox.name) / version
+            manifests = [tree / m.relative_to(root) for m in public_modules]
+            local.prepare(tree, manifests, core_name, cache, prior, version=version)
+            base["GOPROXY"] = (prior / "proxy").as_uri() + "," + base["GOPROXY"]
+    resources = tuple(map(int, target[1:].split(".")[:2])) >= (1, 2)
+    previous_consumer(go, base, core_name, target)
+    index_cutover(go, base, core_name, target, resources)
+
+
+if args.index_migration:
+    index_migration()
+    raise SystemExit(0)
 
 if args.migration:
-    migrations()
+    if tuple(map(int, target[1:].split(".")[:2])) >= (1, 1):
+        index_migration()
+        migrations("v1.0.2")
+    else:
+        migrations(target)
     raise SystemExit(0)
 
 
@@ -185,9 +224,13 @@ if coordinated and not args.modules:
         # Populate sums for packages used only by the host's tests.
         subprocess.run([go, "list", "-mod=mod", "-deps", "-test", "."], cwd=work, env=base,
                        stdout=subprocess.DEVNULL, check=True)
-        verify(work, base, expected, ["TestIndependentInteractions","TestRemoteSigning", "TestNamedEndpoints", "TestCompare", "TestPartialConsent", "TestSSOM14", "TestDiscoveryCapabilities", "TestDependencyOutages",
+        verify(work, base, expected, ["TestResourceIndicators", "TestResourceContinuation", "TestResourceReconfiguration",
+               "TestIndependentInteractions","TestRemoteSigning", "TestNamedEndpoints", "TestCompare", "TestPartialConsent", "TestSSOM14", "TestDiscoveryCapabilities", "TestDependencyOutages",
                "TestOfflineConsentSelection", "TestP2M3UpstreamOIDCFederation",
                "TestRegistryLogoutRecheck", "TestP1M2FositeEndToEnd", "TestP2RFCExtensionsFositeEndToEnd"])
 
 if args.preview:
-    migrations()
+    # Legacy rollback probes require the last list-only writer. Test
+    # the next hop separately, never send new indexes to a legacy host.
+    index_migration()
+    migrations("v1.0.2")

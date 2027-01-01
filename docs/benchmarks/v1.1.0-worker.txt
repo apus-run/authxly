@@ -1,0 +1,9 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/apus-run/authxly
+cpu: Apple M4 Pro
+BenchmarkWorkerConcurrent-12    	       1	1016444250 ns/op	       314.8 confirmed/s
+BenchmarkWorkerConcurrent-12    	       1	1017535000 ns/op	       314.5 confirmed/s
+BenchmarkWorkerConcurrent-12    	       1	1023247500 ns/op	       312.7 confirmed/s
+PASS
+ok  	github.com/apus-run/authxly	3.501s

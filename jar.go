@@ -1,14 +1,17 @@
 package authxly
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/apus-run/authxly/internal/check"
 	"github.com/apus-run/authxly/internal/interaction"
 	"github.com/apus-run/authxly/internal/ledger"
 )
@@ -127,7 +130,29 @@ func VerifyRequestObject(in JARVerifyInput) (url.Values, error) {
 	}
 
 	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(payloadBytes, &raw); err != nil {
+	// Decoding directly into a map would silently pick the last resource.
+	dec := json.NewDecoder(bytes.NewReader(payloadBytes))
+	if token, err := dec.Token(); err != nil || token != json.Delim('{') || !json.Valid(payloadBytes) {
+		return nil, ErrDenied
+	}
+	raw = make(map[string]json.RawMessage)
+	duplicateResource := false
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return nil, ErrDenied
+		}
+		name, ok := key.(string)
+		var value json.RawMessage
+		if !ok || dec.Decode(&value) != nil {
+			return nil, ErrDenied
+		}
+		if name == "resource" && raw[name] != nil {
+			duplicateResource = true
+		}
+		raw[name] = value
+	}
+	if _, err := dec.Token(); err != nil {
 		return nil, ErrDenied
 	}
 	// RFC 9101 §4: request and request_uri MUST NOT appear inside the request object.
@@ -235,6 +260,13 @@ func VerifyRequestObject(in JARVerifyInput) (url.Values, error) {
 			return nil, ErrDenied
 		}
 		out.Set("max_age", strconv.FormatInt(int64(*age/time.Second), 10))
+	}
+	if value, ok := raw["resource"]; ok {
+		var target string
+		if duplicateResource || json.Unmarshal(value, &target) != nil || !check.Resource(target) {
+			return nil, errors.Join(ErrDenied, check.InvalidTarget)
+		}
+		out.Set("resource", target)
 	}
 	return out, nil
 }

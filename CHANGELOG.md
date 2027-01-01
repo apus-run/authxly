@@ -2,6 +2,32 @@
 
 All notable changes to `authxly` are documented in this file.
 
+## [1.2.0] - Unreleased
+
+- Add `Config.Resources` and `fosite.ServiceConfig.Resources`. Fosite accepts one absolute, fragment-free resource URI per request. A missing parameter uses the default audience or inherits the original grant.
+- Expose the stored audience through `Prompt.Audience`, including `FormPrompt`. Use keyed literals for all three extended structs. Bind browser proofs, consent, policy and claims to the selected resource.
+- Validate URI components and IP literals. Reject invalid targets without issuing credentials. Keep ID Tokens addressed to the client, UserInfo restricted to the default audience, and token exchange and ZITADEL behavior unchanged.
+- Upgrade all processes before enabling additional resources. [Plan the v1.1.0 rollback](docs/API_FREEZE.md#v120-候选版) before accepting traffic.
+
+## [1.1.0] - Unreleased
+
+- Append client grant indexes to per-client queues in the grant transaction. Keep subject and session lists. MySQL locks queue order rows before validating the publication read set.
+- Validate persisted Redis point hits and unfiltered full pages against `claimRev` when appends cannot change the result. Keep full validation for readiness filters, misses, partial pages, counts and reads affected by staged operations. Independent ID lookups during batch cleanup tolerate pure appends.
+- Add `WorkerConfig.Concurrency` for up to 32 callbacks per delivery queue. Zero and one keep serial delivery. Use keyed config literals. The worker accounts for time spent acquiring leases and waits for callbacks on cancellation. It retains concurrent session commit errors even when another acknowledgement fails.
+- **Upgrade through v1.0.2 first.** After the first queue index write, v1.0.2 is the minimum rollback version. See the [upgrade guide](docs/API_FREEZE.md#v110-候选版).
+
+## [1.0.2] - Unreleased
+
+- Read, revoke and clean up client grants across queue and linked-list indexes. New grants still use the list. Existing cursors resume on the list. The new queue cursor preserves unsigned 64-bit positions and survives deletion of previously scanned jobs.
+- Reserve only `index/client/v1/` followed by exactly 64 lowercase hexadecimal digits. Run the [read-only inventory check](docs/API_FREEZE.md#v102-切换与回退) before the first cutover. Once a queue index has been written, v1.0.2 is the oldest compatible writer and cleaner.
+- Redis writes `claimRev` on leases, releases and removals alongside `rev`. All reads still validate `rev`. No public API or SQL schema changes.
+
+## [1.0.1] - Unreleased
+
+- Keep draining full Worker batches after isolated callback failures. Pause each delivery queue after ten consecutive acknowledged failures and probe one item at a time. Storage failures back off separately. RunOnce and the default per-item retry budget are unchanged.
+- Limit Redis and default KV cleanup transactions to 20 expiry candidates. Memory and SQL retain a single transaction. A later failure can return a nonzero confirmed deletion count together with an error. Unknown commits are excluded from the count and never replayed automatically.
+- Add separate approval, token exchange and expiry benchmarks. Keep public Go declarations and storage formats unchanged.
+
 ## [1.0.0] - 2026-12-31
 
 - Keep the public Go API, module paths, minimum Go versions and storage formats of v1.0.0-rc.2.

@@ -18,6 +18,7 @@ var (
 <h1>授权确认</h1>
 <p>当前账号：{{.Subject}}</p>
 <p>应用标识：{{.ClientID}}</p>
+<p>授权资源：{{.Audience}}</p>
 <form method="post" action="{{.Action}}">
 {{range .Scopes}}
 {{if eq . "openid"}}<input type="hidden" name="scope" value="openid">openid（必需）
@@ -35,6 +36,7 @@ var (
 <html lang="zh-CN"><body>
 <h1>{{if .Force}}请重新验证身份{{else}}统一身份登录{{end}}</h1>
 <p>应用标识：{{.ClientID}}</p>
+<p>授权资源：{{.Audience}}</p>
 <form method="post" action="/login">
 <input type="hidden" name="id" value="{{.ID}}">
 <button type="submit">前往登录</button>

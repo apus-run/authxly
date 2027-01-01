@@ -63,9 +63,10 @@ type driver struct{ s *Store }
 // Queue and expiration scans observe a version without reading the value.
 // A loaded value may be empty. A missing record has an empty version.
 type observation struct {
-	version string
-	value   string
-	loaded  bool
+	claimOnly bool
+	version   string
+	value     string
+	loaded    bool
 }
 
 type reader struct {
@@ -148,9 +149,9 @@ func (r *reader) check(ctx context.Context) error {
 const guard = `
 local n = tonumber(ARGV[1])
 for i=1,n do
- if (redis.call('HGET',KEYS[i],'rev') or '') ~= ARGV[i+1] then return {0} end
+ if (redis.call('HGET',KEYS[i],ARGV[i*2]) or '') ~= ARGV[i*2+1] then return {0} end
 end
-local pos=n+2
+local pos=n*2+2
 local k=KEYS[n+1]
 `
 
@@ -160,11 +161,15 @@ return {1,redis.call('HGET',k,'rev') or '',redis.call('HGET',k,'value') or '',re
 
 func (r *reader) guard() ([]string, []any) {
 	keys := make([]string, 0, len(r.versions)+2)
-	args := make([]any, 1, len(r.versions)+8)
+	args := make([]any, 1, 2*len(r.versions)+8)
 	args[0] = len(r.versions)
 	for key, v := range r.versions {
 		keys = append(keys, key)
-		args = append(args, v.version)
+		field := "rev"
+		if v.claimOnly {
+			field = "claimRev"
+		}
+		args = append(args, field, v.version)
 	}
 	return keys, args
 }

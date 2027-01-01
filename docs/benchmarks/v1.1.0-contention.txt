@@ -1,0 +1,731 @@
+# memory_approve_after_1.txt
+goos: darwin
+goarch: arm64
+cpu: Apple M4 Pro
+BenchmarkContention/memory/approve/B0-4          	   10000	    121502 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	      6425 p99-us	         0 retries	         0 retries/100writes	     10000 success	      8230 success/s
+BenchmarkContention/memory/approve/B0-16         	   10000	    120107 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     24379 p99-us	         0 retries	         0 retries/100writes	     10000 success	      8326 success/s
+BenchmarkContention/memory/approve/B0-64         	   10000	    132736 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     79787 p99-us	         0 retries	         0 retries/100writes	     10000 success	      7534 success/s
+BenchmarkContention/memory/approve/B1-4          	   10000	    174618 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     11814 p99-us	         0 retries	         0 retries/100writes	     10000 success	      5727 success/s
+BenchmarkContention/memory/approve/B1-16         	   10000	    153795 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     27562 p99-us	         0 retries	         0 retries/100writes	     10000 success	      6502 success/s
+BenchmarkContention/memory/approve/B1-64         	   10000	    180565 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     96479 p99-us	         0 retries	         0 retries/100writes	     10000 success	      5538 success/s
+BenchmarkContention/memory/approve/B2-4          	   10000	     98823 ns/op	         9.000 conflicts	         0 no-callback	         0 other-errors	      3966 p99-us	      1010 retries	        10.10 retries/100writes	      9991 success	     10110 success/s
+BenchmarkContention/memory/approve/B2-16         	   10000	     83578 ns/op	        68.00 conflicts	         0 no-callback	         0 other-errors	     45385 p99-us	      3683 retries	        36.83 retries/100writes	      9932 success	     11884 success/s
+BenchmarkContention/memory/approve/B2-64         	   10000	     91258 ns/op	       330.0 conflicts	         0 no-callback	         0 other-errors	     79148 p99-us	     12357 retries	       123.6 retries/100writes	      9670 success	     10596 success/s
+BenchmarkContention/memory/approve/B3-4          	   10000	     99767 ns/op	         8.000 conflicts	         0 no-callback	         0 other-errors	      1914 p99-us	       684.0 retries	         6.840 retries/100writes	      9992 success	     10015 success/s
+BenchmarkContention/memory/approve/B3-16         	   10000	     79494 ns/op	        59.00 conflicts	         0 no-callback	         0 other-errors	     40999 p99-us	      3469 retries	        34.69 retries/100writes	      9941 success	     12505 success/s
+BenchmarkContention/memory/approve/B3-64         	   10000	     91130 ns/op	       345.0 conflicts	         0 no-callback	         0 other-errors	     74919 p99-us	     12192 retries	       121.9 retries/100writes	      9655 success	     10595 success/s
+PASS
+
+# memory_exchange_after_1.txt
+goos: darwin
+goarch: arm64
+cpu: Apple M4 Pro
+BenchmarkContention/memory/exchange/B0-4          	   10000	    186086 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     13383 p99-us	         0 retries	         0 retries/100writes	     10000 success	      5374 success/s
+BenchmarkContention/memory/exchange/B0-16         	   10000	    107768 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     22219 p99-us	         0 retries	         0 retries/100writes	     10000 success	      9279 success/s
+BenchmarkContention/memory/exchange/B0-64         	   10000	    118499 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     67399 p99-us	         0 retries	         0 retries/100writes	     10000 success	      8439 success/s
+BenchmarkContention/memory/exchange/B1-4          	   10000	    208368 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     13027 p99-us	         0 retries	         0 retries/100writes	     10000 success	      4799 success/s
+BenchmarkContention/memory/exchange/B1-16         	   10000	    170151 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     42315 p99-us	         0 retries	         0 retries/100writes	     10000 success	      5877 success/s
+BenchmarkContention/memory/exchange/B1-64         	   10000	    169596 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	    127038 p99-us	         0 retries	         0 retries/100writes	     10000 success	      5896 success/s
+BenchmarkContention/memory/exchange/B2-4          	   10000	    142739 ns/op	         8.000 conflicts	         0 no-callback	         0 other-errors	      7805 p99-us	      1037 retries	        10.37 retries/100writes	      9992 success	      7000 success/s
+BenchmarkContention/memory/exchange/B2-16         	   10000	     87811 ns/op	        58.00 conflicts	         0 no-callback	         0 other-errors	     48901 p99-us	      3386 retries	        33.86 retries/100writes	      9942 success	     11322 success/s
+BenchmarkContention/memory/exchange/B2-64         	   10000	     87124 ns/op	       343.0 conflicts	         0 no-callback	         0 other-errors	     79388 p99-us	     10351 retries	       103.5 retries/100writes	      9657 success	     11084 success/s
+BenchmarkContention/memory/exchange/B3-4          	   10000	     89928 ns/op	         8.000 conflicts	         0 no-callback	         0 other-errors	      4240 p99-us	      1010 retries	        10.10 retries/100writes	      9992 success	     11111 success/s
+BenchmarkContention/memory/exchange/B3-16         	   10000	     81601 ns/op	        69.00 conflicts	         0 no-callback	         0 other-errors	     46520 p99-us	      3131 retries	        31.31 retries/100writes	      9931 success	     12170 success/s
+BenchmarkContention/memory/exchange/B3-64         	   10000	    138125 ns/op	       337.0 conflicts	         0 no-callback	         0 other-errors	    145447 p99-us	     11463 retries	       114.6 retries/100writes	      9663 success	      6996 success/s
+BenchmarkContention/memory/exchange/B4-4          	   10000	    116861 ns/op	         6.000 conflicts	         0 no-callback	         0 other-errors	      6195 p99-us	       948.0 retries	         9.480 retries/100writes	      9994 success	      8552 success/s
+BenchmarkContention/memory/exchange/B4-16         	   10000	    107227 ns/op	        80.00 conflicts	         0 no-callback	         0 other-errors	     53381 p99-us	      4254 retries	        42.54 retries/100writes	      9920 success	      9251 success/s
+BenchmarkContention/memory/exchange/B4-64         	   10000	    119344 ns/op	       425.0 conflicts	         0 no-callback	         0 other-errors	     95755 p99-us	     13046 retries	       130.5 retries/100writes	      9575 success	      8023 success/s
+BenchmarkContention/memory/exchange/B4-shared-client-4          	   10000	    148239 ns/op	         7.000 conflicts	         0 no-callback	         0 other-errors	      7049 p99-us	      1149 retries	        11.49 retries/100writes	      9993 success	      6741 success/s
+BenchmarkContention/memory/exchange/B4-shared-client-16         	   10000	    131166 ns/op	        83.00 conflicts	         0 no-callback	         0 other-errors	     59108 p99-us	      4527 retries	        45.27 retries/100writes	      9917 success	      7561 success/s
+BenchmarkContention/memory/exchange/B4-shared-client-64         	   10000	    124231 ns/op	       442.0 conflicts	         0 no-callback	         0 other-errors	     92834 p99-us	     13691 retries	       136.9 retries/100writes	      9558 success	      7694 success/s
+PASS
+
+# memory_approve_after_2.txt
+goos: darwin
+goarch: arm64
+cpu: Apple M4 Pro
+BenchmarkContention/memory/approve/B0-4          	   10000	    199024 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     15774 p99-us	         0 retries	         0 retries/100writes	     10000 success	      5025 success/s
+BenchmarkContention/memory/approve/B0-16         	   10000	    145566 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     36275 p99-us	         0 retries	         0 retries/100writes	     10000 success	      6870 success/s
+BenchmarkContention/memory/approve/B0-64         	   10000	    157847 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     89228 p99-us	         0 retries	         0 retries/100writes	     10000 success	      6335 success/s
+BenchmarkContention/memory/approve/B1-4          	   10000	    200122 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     13000 p99-us	         0 retries	         0 retries/100writes	     10000 success	      4997 success/s
+BenchmarkContention/memory/approve/B1-16         	   10000	    154482 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     39247 p99-us	         0 retries	         0 retries/100writes	     10000 success	      6473 success/s
+BenchmarkContention/memory/approve/B1-64         	   10000	    170982 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     98724 p99-us	         0 retries	         0 retries/100writes	     10000 success	      5849 success/s
+BenchmarkContention/memory/approve/B2-4          	   10000	     87906 ns/op	        12.00 conflicts	         0 no-callback	         0 other-errors	      1580 p99-us	       687.0 retries	         6.870 retries/100writes	      9988 success	     11362 success/s
+BenchmarkContention/memory/approve/B2-16         	   10000	     74657 ns/op	        65.00 conflicts	         0 no-callback	         0 other-errors	     39450 p99-us	      3382 retries	        33.82 retries/100writes	      9935 success	     13308 success/s
+BenchmarkContention/memory/approve/B2-64         	   10000	     84320 ns/op	       274.0 conflicts	         0 no-callback	         0 other-errors	     76144 p99-us	      9604 retries	        96.04 retries/100writes	      9726 success	     11535 success/s
+BenchmarkContention/memory/approve/B3-4          	   10000	     77119 ns/op	        10.00 conflicts	         0 no-callback	         0 other-errors	      1935 p99-us	       889.0 retries	         8.890 retries/100writes	      9990 success	     12954 success/s
+BenchmarkContention/memory/approve/B3-16         	   10000	     75977 ns/op	        56.00 conflicts	         0 no-callback	         0 other-errors	     39639 p99-us	      3422 retries	        34.22 retries/100writes	      9944 success	     13088 success/s
+BenchmarkContention/memory/approve/B3-64         	   10000	    102054 ns/op	       349.0 conflicts	         0 no-callback	         0 other-errors	     90136 p99-us	     11557 retries	       115.6 retries/100writes	      9651 success	      9457 success/s
+PASS
+
+# memory_exchange_after_2.txt
+goos: darwin
+goarch: arm64
+cpu: Apple M4 Pro
+BenchmarkContention/memory/exchange/B0-4          	   10000	    129464 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	      8403 p99-us	         0 retries	         0 retries/100writes	     10000 success	      7724 success/s
+BenchmarkContention/memory/exchange/B0-16         	   10000	    111456 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     22786 p99-us	         0 retries	         0 retries/100writes	     10000 success	      8972 success/s
+BenchmarkContention/memory/exchange/B0-64         	   10000	    128988 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     77441 p99-us	         0 retries	         0 retries/100writes	     10000 success	      7753 success/s
+BenchmarkContention/memory/exchange/B1-4          	   10000	    145862 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	      8232 p99-us	         0 retries	         0 retries/100writes	     10000 success	      6856 success/s
+BenchmarkContention/memory/exchange/B1-16         	   10000	    133487 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     24214 p99-us	         0 retries	         0 retries/100writes	     10000 success	      7491 success/s
+BenchmarkContention/memory/exchange/B1-64         	   10000	    165157 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     91835 p99-us	         0 retries	         0 retries/100writes	     10000 success	      6055 success/s
+BenchmarkContention/memory/exchange/B2-4          	   10000	     99321 ns/op	        11.00 conflicts	         0 no-callback	         0 other-errors	      3641 p99-us	       905.0 retries	         9.050 retries/100writes	      9989 success	     10057 success/s
+BenchmarkContention/memory/exchange/B2-16         	   10000	     82999 ns/op	        63.00 conflicts	         0 no-callback	         0 other-errors	     43200 p99-us	      3155 retries	        31.55 retries/100writes	      9937 success	     11972 success/s
+BenchmarkContention/memory/exchange/B2-64         	   10000	     89053 ns/op	       384.0 conflicts	         0 no-callback	         0 other-errors	     79996 p99-us	     11197 retries	       112.0 retries/100writes	      9616 success	     10798 success/s
+BenchmarkContention/memory/exchange/B3-4          	   10000	     93925 ns/op	         9.000 conflicts	         0 no-callback	         0 other-errors	      4553 p99-us	       992.0 retries	         9.920 retries/100writes	      9991 success	     10637 success/s
+BenchmarkContention/memory/exchange/B3-16         	   10000	     85909 ns/op	        64.00 conflicts	         0 no-callback	         0 other-errors	     46237 p99-us	      3465 retries	        34.65 retries/100writes	      9936 success	     11566 success/s
+BenchmarkContention/memory/exchange/B3-64         	   10000	     87623 ns/op	       344.0 conflicts	         0 no-callback	         0 other-errors	     79620 p99-us	     10893 retries	       108.9 retries/100writes	      9656 success	     11020 success/s
+BenchmarkContention/memory/exchange/B4-4          	   10000	     96666 ns/op	         9.000 conflicts	         0 no-callback	         0 other-errors	      3864 p99-us	       924.0 retries	         9.240 retries/100writes	      9991 success	     10336 success/s
+BenchmarkContention/memory/exchange/B4-16         	   10000	     90460 ns/op	        64.00 conflicts	         0 no-callback	         0 other-errors	     47771 p99-us	      3262 retries	        32.62 retries/100writes	      9936 success	     10984 success/s
+BenchmarkContention/memory/exchange/B4-64         	   10000	     90268 ns/op	       403.0 conflicts	         0 no-callback	         0 other-errors	     79543 p99-us	     11508 retries	       115.1 retries/100writes	      9597 success	     10632 success/s
+BenchmarkContention/memory/exchange/B4-shared-client-4          	   10000	    106318 ns/op	        10.00 conflicts	         0 no-callback	         0 other-errors	      3805 p99-us	       918.0 retries	         9.180 retries/100writes	      9990 success	      9396 success/s
+BenchmarkContention/memory/exchange/B4-shared-client-16         	   10000	     93132 ns/op	        57.00 conflicts	         0 no-callback	         0 other-errors	     44548 p99-us	      3617 retries	        36.17 retries/100writes	      9943 success	     10676 success/s
+BenchmarkContention/memory/exchange/B4-shared-client-64         	   10000	    109143 ns/op	       420.0 conflicts	         0 no-callback	         0 other-errors	     82635 p99-us	     12968 retries	       129.7 retries/100writes	      9580 success	      8778 success/s
+PASS
+
+# memory_approve_after_3.txt
+goos: darwin
+goarch: arm64
+cpu: Apple M4 Pro
+BenchmarkContention/memory/approve/B0-4          	   10000	    189979 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     14839 p99-us	         0 retries	         0 retries/100writes	     10000 success	      5264 success/s
+BenchmarkContention/memory/approve/B0-16         	   10000	    149426 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     34419 p99-us	         0 retries	         0 retries/100writes	     10000 success	      6692 success/s
+BenchmarkContention/memory/approve/B0-64         	   10000	    166076 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	    120674 p99-us	         0 retries	         0 retries/100writes	     10000 success	      6021 success/s
+BenchmarkContention/memory/approve/B1-4          	   10000	    171215 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     12946 p99-us	         0 retries	         0 retries/100writes	     10000 success	      5841 success/s
+BenchmarkContention/memory/approve/B1-16         	   10000	    164305 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     35655 p99-us	         0 retries	         0 retries/100writes	     10000 success	      6086 success/s
+BenchmarkContention/memory/approve/B1-64         	   10000	    171933 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	    104448 p99-us	         0 retries	         0 retries/100writes	     10000 success	      5816 success/s
+BenchmarkContention/memory/approve/B2-4          	   10000	     98809 ns/op	         8.000 conflicts	         0 no-callback	         0 other-errors	      3594 p99-us	       783.0 retries	         7.830 retries/100writes	      9992 success	     10112 success/s
+BenchmarkContention/memory/approve/B2-16         	   10000	     87937 ns/op	        52.00 conflicts	         0 no-callback	         0 other-errors	     42216 p99-us	      3250 retries	        32.50 retries/100writes	      9948 success	     11313 success/s
+BenchmarkContention/memory/approve/B2-64         	   10000	     87660 ns/op	       328.0 conflicts	         0 no-callback	         0 other-errors	     80338 p99-us	     10325 retries	       103.2 retries/100writes	      9672 success	     11034 success/s
+BenchmarkContention/memory/approve/B3-4          	   10000	    102740 ns/op	         2.000 conflicts	         0 no-callback	         0 other-errors	      4046 p99-us	       828.0 retries	         8.280 retries/100writes	      9998 success	      9731 success/s
+BenchmarkContention/memory/approve/B3-16         	   10000	    105599 ns/op	        60.00 conflicts	         0 no-callback	         0 other-errors	     48408 p99-us	      3597 retries	        35.97 retries/100writes	      9940 success	      9413 success/s
+BenchmarkContention/memory/approve/B3-64         	   10000	    109620 ns/op	       383.0 conflicts	         0 no-callback	         0 other-errors	     94081 p99-us	     12949 retries	       129.5 retries/100writes	      9617 success	      8773 success/s
+PASS
+
+# memory_exchange_after_3.txt
+goos: darwin
+goarch: arm64
+cpu: Apple M4 Pro
+BenchmarkContention/memory/exchange/B0-4          	   10000	    101899 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	      5970 p99-us	         0 retries	         0 retries/100writes	     10000 success	      9814 success/s
+BenchmarkContention/memory/exchange/B0-16         	   10000	    103615 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     17638 p99-us	         0 retries	         0 retries/100writes	     10000 success	      9651 success/s
+BenchmarkContention/memory/exchange/B0-64         	   10000	    124409 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     67492 p99-us	         0 retries	         0 retries/100writes	     10000 success	      8038 success/s
+BenchmarkContention/memory/exchange/B1-4          	   10000	    121257 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	      6704 p99-us	         0 retries	         0 retries/100writes	     10000 success	      8247 success/s
+BenchmarkContention/memory/exchange/B1-16         	   10000	    127221 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     21982 p99-us	         0 retries	         0 retries/100writes	     10000 success	      7860 success/s
+BenchmarkContention/memory/exchange/B1-64         	   10000	    157202 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     79524 p99-us	         0 retries	         0 retries/100writes	     10000 success	      6361 success/s
+BenchmarkContention/memory/exchange/B2-4          	   10000	     73634 ns/op	         8.000 conflicts	         0 no-callback	         0 other-errors	       804.5 p99-us	       612.0 retries	         6.120 retries/100writes	      9992 success	     13570 success/s
+BenchmarkContention/memory/exchange/B2-16         	   10000	     72624 ns/op	        63.00 conflicts	         0 no-callback	         0 other-errors	     39370 p99-us	      2829 retries	        28.29 retries/100writes	      9937 success	     13683 success/s
+BenchmarkContention/memory/exchange/B2-64         	   10000	     76126 ns/op	       332.0 conflicts	         0 no-callback	         0 other-errors	     72171 p99-us	     10225 retries	       102.2 retries/100writes	      9668 success	     12700 success/s
+BenchmarkContention/memory/exchange/B3-4          	   10000	     64894 ns/op	        11.00 conflicts	         0 no-callback	         0 other-errors	       684.8 p99-us	       585.0 retries	         5.850 retries/100writes	      9989 success	     15393 success/s
+BenchmarkContention/memory/exchange/B3-16         	   10000	     71109 ns/op	        53.00 conflicts	         0 no-callback	         0 other-errors	     32635 p99-us	      2710 retries	        27.10 retries/100writes	      9947 success	     13988 success/s
+BenchmarkContention/memory/exchange/B3-64         	   10000	     69517 ns/op	       302.0 conflicts	         0 no-callback	         0 other-errors	     68431 p99-us	      9591 retries	        95.91 retries/100writes	      9698 success	     13951 success/s
+BenchmarkContention/memory/exchange/B4-4          	   10000	     63631 ns/op	        10.00 conflicts	         0 no-callback	         0 other-errors	       921.3 p99-us	       650.0 retries	         6.500 retries/100writes	      9990 success	     15700 success/s
+BenchmarkContention/memory/exchange/B4-16         	   10000	     63252 ns/op	        54.00 conflicts	         0 no-callback	         0 other-errors	     29071 p99-us	      2796 retries	        27.96 retries/100writes	      9946 success	     15724 success/s
+BenchmarkContention/memory/exchange/B4-64         	   10000	     70236 ns/op	       324.0 conflicts	         0 no-callback	         0 other-errors	     70745 p99-us	      9942 retries	        99.42 retries/100writes	      9676 success	     13776 success/s
+BenchmarkContention/memory/exchange/B4-shared-client-4          	   10000	     66792 ns/op	         6.000 conflicts	         0 no-callback	         0 other-errors	       889.2 p99-us	       521.0 retries	         5.210 retries/100writes	      9994 success	     14963 success/s
+BenchmarkContention/memory/exchange/B4-shared-client-16         	   10000	     70665 ns/op	        52.00 conflicts	         0 no-callback	         0 other-errors	     35616 p99-us	      2951 retries	        29.51 retries/100writes	      9948 success	     14078 success/s
+BenchmarkContention/memory/exchange/B4-shared-client-64         	   10000	     86563 ns/op	       341.0 conflicts	         0 no-callback	         0 other-errors	     74070 p99-us	     11283 retries	       112.8 retries/100writes	      9659 success	     11158 success/s
+PASS
+
+# sqlite_approve_after_1.txt
+goos: darwin
+goarch: arm64
+cpu: Apple M4 Pro
+BenchmarkContention/sqlite/approve/B0-4          	   10000	    862834 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     11482 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1159 success/s
+BenchmarkContention/sqlite/approve/B0-16         	   10000	    857254 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     25623 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1167 success/s
+BenchmarkContention/sqlite/approve/B0-64         	   10000	    710195 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     61798 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1408 success/s
+BenchmarkContention/sqlite/approve/B1-4          	   10000	    484854 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	      5844 p99-us	         0 retries	         0 retries/100writes	     10000 success	      2062 success/s
+BenchmarkContention/sqlite/approve/B1-16         	   10000	    545520 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     13821 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1833 success/s
+BenchmarkContention/sqlite/approve/B1-64         	   10000	    693200 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     70114 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1443 success/s
+BenchmarkContention/sqlite/approve/B2-4          	   10000	    675269 ns/op	       111.0 conflicts	         0 no-callback	         0 other-errors	     67748 p99-us	      5400 retries	        54.00 retries/100writes	      9889 success	      1464 success/s
+BenchmarkContention/sqlite/approve/B2-16         	   10000	   1498285 ns/op	      1547 conflicts	         0 no-callback	         0 other-errors	    135566 p99-us	     35671 retries	       356.7 retries/100writes	      8453 success	       564.2 success/s
+BenchmarkContention/sqlite/approve/B2-64         	   10000	   2136120 ns/op	      6770 conflicts	         0 no-callback	         0 other-errors	    256532 p99-us	    108875 retries	      1089 retries/100writes	      3230 success	       151.2 success/s
+BenchmarkContention/sqlite/approve/B3-4          	   10000	    619653 ns/op	        93.00 conflicts	         0 no-callback	         0 other-errors	     67218 p99-us	      4726 retries	        47.26 retries/100writes	      9907 success	      1599 success/s
+BenchmarkContention/sqlite/approve/B3-16         	   10000	   1163726 ns/op	      1345 conflicts	         0 no-callback	         0 other-errors	    110280 p99-us	     31463 retries	       314.6 retries/100writes	      8655 success	       743.7 success/s
+BenchmarkContention/sqlite/approve/B3-64         	   10000	   2025529 ns/op	      6709 conflicts	         0 no-callback	         0 other-errors	    245745 p99-us	    108631 retries	      1086 retries/100writes	      3291 success	       162.5 success/s
+PASS
+
+# sqlite_exchange_after_1.txt
+goos: darwin
+goarch: arm64
+cpu: Apple M4 Pro
+BenchmarkContention/sqlite/exchange/B0-4          	   10000	    894258 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	      9998 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1118 success/s
+BenchmarkContention/sqlite/exchange/B0-16         	   10000	    862266 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     23158 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1160 success/s
+BenchmarkContention/sqlite/exchange/B0-64         	   10000	    878099 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     82879 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1139 success/s
+BenchmarkContention/sqlite/exchange/B1-4          	   10000	    746427 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	      8134 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1340 success/s
+BenchmarkContention/sqlite/exchange/B1-16         	   10000	    749063 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     21564 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1335 success/s
+BenchmarkContention/sqlite/exchange/B1-64         	   10000	    769318 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     94751 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1300 success/s
+BenchmarkContention/sqlite/exchange/B2-4          	   10000	   1077107 ns/op	        97.00 conflicts	         0 no-callback	         0 other-errors	     79280 p99-us	      7207 retries	        72.07 retries/100writes	      9903 success	       919.4 success/s
+BenchmarkContention/sqlite/exchange/B2-16         	   10000	   2061831 ns/op	      1857 conflicts	         0 no-callback	         0 other-errors	    177295 p99-us	     42255 retries	       422.6 retries/100writes	      8143 success	       394.9 success/s
+BenchmarkContention/sqlite/exchange/B2-64         	   10000	   3026096 ns/op	      7047 conflicts	         0 no-callback	         0 other-errors	    414351 p99-us	    113848 retries	      1138 retries/100writes	      2953 success	        97.58 success/s
+BenchmarkContention/sqlite/exchange/B3-4          	   10000	    900325 ns/op	       105.0 conflicts	         0 no-callback	         0 other-errors	     75004 p99-us	      6647 retries	        66.47 retries/100writes	      9895 success	      1099 success/s
+BenchmarkContention/sqlite/exchange/B3-16         	   10000	   1324021 ns/op	      1420 conflicts	         0 no-callback	         0 other-errors	    115304 p99-us	     34739 retries	       347.4 retries/100writes	      8580 success	       648.0 success/s
+BenchmarkContention/sqlite/exchange/B3-64         	   10000	   2866555 ns/op	      6993 conflicts	         0 no-callback	         0 other-errors	    382526 p99-us	    113368 retries	      1134 retries/100writes	      3007 success	       104.9 success/s
+BenchmarkContention/sqlite/exchange/B4-4          	   10000	   1446775 ns/op	       113.0 conflicts	         0 no-callback	         0 other-errors	     94632 p99-us	      8178 retries	        81.78 retries/100writes	      9887 success	       683.4 success/s
+BenchmarkContention/sqlite/exchange/B4-16         	   10000	   2026263 ns/op	      1714 conflicts	         0 no-callback	         0 other-errors	    191716 p99-us	     40948 retries	       409.5 retries/100writes	      8286 success	       408.9 success/s
+BenchmarkContention/sqlite/exchange/B4-64         	   10000	   5632757 ns/op	      7090 conflicts	         0 no-callback	         0 other-errors	   2015568 p99-us	    114524 retries	      1145 retries/100writes	      2910 success	        51.66 success/s
+BenchmarkContention/sqlite/exchange/B4-shared-client-4          	   10000	   3455287 ns/op	        70.00 conflicts	         0 no-callback	         0 other-errors	    229879 p99-us	      9053 retries	        90.53 retries/100writes	      9930 success	       287.4 success/s
+BenchmarkContention/sqlite/exchange/B4-shared-client-16         	   10000	   5906000 ns/op	      1886 conflicts	         0 no-callback	         0 other-errors	    709944 p99-us	     45721 retries	       457.2 retries/100writes	      8114 success	       137.4 success/s
+BenchmarkContention/sqlite/exchange/B4-shared-client-64         	   10000	   2781678 ns/op	      6919 conflicts	         0 no-callback	         0 other-errors	    368157 p99-us	    112974 retries	      1130 retries/100writes	      3081 success	       110.8 success/s
+PASS
+
+# sqlite_approve_after_2.txt
+goos: darwin
+goarch: arm64
+cpu: Apple M4 Pro
+BenchmarkContention/sqlite/approve/B0-4          	   10000	   1356581 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     29058 p99-us	         0 retries	         0 retries/100writes	     10000 success	       737.1 success/s
+BenchmarkContention/sqlite/approve/B0-16         	   10000	   1273156 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     68422 p99-us	         0 retries	         0 retries/100writes	     10000 success	       785.4 success/s
+BenchmarkContention/sqlite/approve/B0-64         	   10000	   1219783 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	    182407 p99-us	         0 retries	         0 retries/100writes	     10000 success	       819.8 success/s
+BenchmarkContention/sqlite/approve/B1-4          	   10000	   1356945 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     47762 p99-us	         0 retries	         0 retries/100writes	     10000 success	       736.9 success/s
+BenchmarkContention/sqlite/approve/B1-16         	   10000	    949131 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     51318 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1054 success/s
+BenchmarkContention/sqlite/approve/B1-64         	   10000	    902759 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	    150825 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1108 success/s
+BenchmarkContention/sqlite/approve/B2-4          	   10000	   1280439 ns/op	       109.0 conflicts	         0 no-callback	         0 other-errors	     91499 p99-us	      8131 retries	        81.31 retries/100writes	      9891 success	       772.5 success/s
+BenchmarkContention/sqlite/approve/B2-16         	   10000	   2347978 ns/op	      1771 conflicts	         0 no-callback	         0 other-errors	    252724 p99-us	     41075 retries	       410.8 retries/100writes	      8229 success	       350.5 success/s
+BenchmarkContention/sqlite/approve/B2-64         	   10000	   3524689 ns/op	      7076 conflicts	         0 no-callback	         0 other-errors	    687683 p99-us	    113812 retries	      1138 retries/100writes	      2924 success	        82.96 success/s
+BenchmarkContention/sqlite/approve/B3-4          	   10000	   1449969 ns/op	        72.00 conflicts	         0 no-callback	         0 other-errors	     99456 p99-us	      8059 retries	        80.59 retries/100writes	      9928 success	       684.7 success/s
+BenchmarkContention/sqlite/approve/B3-16         	   10000	   1584970 ns/op	      1445 conflicts	         0 no-callback	         0 other-errors	    155037 p99-us	     35994 retries	       359.9 retries/100writes	      8555 success	       539.8 success/s
+BenchmarkContention/sqlite/approve/B3-64         	   10000	   2342536 ns/op	      6831 conflicts	         0 no-callback	         0 other-errors	    270721 p99-us	    111477 retries	      1115 retries/100writes	      3169 success	       135.3 success/s
+PASS
+
+# sqlite_exchange_after_2.txt
+goos: darwin
+goarch: arm64
+cpu: Apple M4 Pro
+BenchmarkContention/sqlite/exchange/B0-4          	   10000	    839071 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	      9768 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1192 success/s
+BenchmarkContention/sqlite/exchange/B0-16         	   10000	    954267 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     40131 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1048 success/s
+BenchmarkContention/sqlite/exchange/B0-64         	   10000	   1029423 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     99470 p99-us	         0 retries	         0 retries/100writes	     10000 success	       971.4 success/s
+BenchmarkContention/sqlite/exchange/B1-4          	   10000	    772338 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	      8747 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1295 success/s
+BenchmarkContention/sqlite/exchange/B1-16         	   10000	    851384 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     26861 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1175 success/s
+BenchmarkContention/sqlite/exchange/B1-64         	   10000	    945145 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     88647 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1058 success/s
+BenchmarkContention/sqlite/exchange/B2-4          	   10000	    976578 ns/op	       114.0 conflicts	         0 no-callback	         0 other-errors	     78478 p99-us	      7068 retries	        70.68 retries/100writes	      9886 success	      1012 success/s
+BenchmarkContention/sqlite/exchange/B2-16         	   10000	   1785679 ns/op	      1734 conflicts	         0 no-callback	         0 other-errors	    139381 p99-us	     39919 retries	       399.2 retries/100writes	      8266 success	       462.9 success/s
+BenchmarkContention/sqlite/exchange/B2-64         	   10000	   3081276 ns/op	      7042 conflicts	         0 no-callback	         0 other-errors	    362070 p99-us	    113669 retries	      1137 retries/100writes	      2958 success	        96.00 success/s
+BenchmarkContention/sqlite/exchange/B3-4          	   10000	    958948 ns/op	       105.0 conflicts	         0 no-callback	         0 other-errors	     77787 p99-us	      7185 retries	        71.85 retries/100writes	      9895 success	      1032 success/s
+BenchmarkContention/sqlite/exchange/B3-16         	   10000	   1770742 ns/op	      1629 conflicts	         0 no-callback	         0 other-errors	    169955 p99-us	     39151 retries	       391.5 retries/100writes	      8371 success	       472.7 success/s
+BenchmarkContention/sqlite/exchange/B3-64         	   10000	   2752651 ns/op	      6996 conflicts	         0 no-callback	         0 other-errors	    334634 p99-us	    113649 retries	      1136 retries/100writes	      3004 success	       109.1 success/s
+BenchmarkContention/sqlite/exchange/B4-4          	   10000	    956787 ns/op	       114.0 conflicts	         0 no-callback	         0 other-errors	     76541 p99-us	      6998 retries	        69.98 retries/100writes	      9886 success	      1033 success/s
+BenchmarkContention/sqlite/exchange/B4-16         	   10000	   1444840 ns/op	      1515 conflicts	         0 no-callback	         0 other-errors	    124833 p99-us	     35819 retries	       358.2 retries/100writes	      8485 success	       587.3 success/s
+BenchmarkContention/sqlite/exchange/B4-64         	   10000	   2673893 ns/op	      6989 conflicts	         0 no-callback	         0 other-errors	    291173 p99-us	    112657 retries	      1127 retries/100writes	      3011 success	       112.6 success/s
+BenchmarkContention/sqlite/exchange/B4-shared-client-4          	   10000	    796535 ns/op	       115.0 conflicts	         0 no-callback	         0 other-errors	     71331 p99-us	      6000 retries	        60.00 retries/100writes	      9885 success	      1241 success/s
+BenchmarkContention/sqlite/exchange/B4-shared-client-16         	   10000	   1488633 ns/op	      1535 conflicts	         0 no-callback	         0 other-errors	    128043 p99-us	     36906 retries	       369.1 retries/100writes	      8465 success	       568.6 success/s
+BenchmarkContention/sqlite/exchange/B4-shared-client-64         	   10000	   2583855 ns/op	      6977 conflicts	         0 no-callback	         0 other-errors	    297971 p99-us	    113386 retries	      1134 retries/100writes	      3023 success	       117.0 success/s
+PASS
+
+# sqlite_approve_after_3.txt
+goos: darwin
+goarch: arm64
+cpu: Apple M4 Pro
+BenchmarkContention/sqlite/approve/B0-4          	   10000	    854108 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     10935 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1171 success/s
+BenchmarkContention/sqlite/approve/B0-16         	   10000	    938719 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     28510 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1065 success/s
+BenchmarkContention/sqlite/approve/B0-64         	   10000	    900590 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	    176314 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1110 success/s
+BenchmarkContention/sqlite/approve/B1-4          	   10000	   1759810 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     49369 p99-us	         0 retries	         0 retries/100writes	     10000 success	       568.2 success/s
+BenchmarkContention/sqlite/approve/B1-16         	   10000	   2715868 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	    241878 p99-us	         0 retries	         0 retries/100writes	     10000 success	       368.2 success/s
+BenchmarkContention/sqlite/approve/B1-64         	   10000	   2674775 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	    533778 p99-us	         0 retries	         0 retries/100writes	     10000 success	       373.9 success/s
+BenchmarkContention/sqlite/approve/B2-4          	   10000	   3089498 ns/op	        99.00 conflicts	         0 no-callback	         0 other-errors	    214546 p99-us	      9730 retries	        97.30 retries/100writes	      9901 success	       320.5 success/s
+BenchmarkContention/sqlite/approve/B2-16         	   10000	   4056470 ns/op	      1963 conflicts	         0 no-callback	         0 other-errors	    381441 p99-us	     45868 retries	       458.7 retries/100writes	      8037 success	       198.1 success/s
+BenchmarkContention/sqlite/approve/B2-64         	   10000	   3276401 ns/op	      6967 conflicts	         0 no-callback	         0 other-errors	   1085559 p99-us	    111752 retries	      1118 retries/100writes	      3033 success	        92.57 success/s
+BenchmarkContention/sqlite/approve/B3-4          	   10000	   2818625 ns/op	        88.00 conflicts	         0 no-callback	         0 other-errors	    155088 p99-us	      9642 retries	        96.42 retries/100writes	      9912 success	       351.7 success/s
+BenchmarkContention/sqlite/approve/B3-16         	   10000	   1795761 ns/op	      1600 conflicts	         0 no-callback	         0 other-errors	    154074 p99-us	     39109 retries	       391.1 retries/100writes	      8400 success	       467.8 success/s
+BenchmarkContention/sqlite/approve/B3-64         	   10000	   3140268 ns/op	      6959 conflicts	         0 no-callback	         0 other-errors	    512717 p99-us	    112944 retries	      1129 retries/100writes	      3041 success	        96.84 success/s
+PASS
+
+# sqlite_exchange_after_3.txt
+goos: darwin
+goarch: arm64
+cpu: Apple M4 Pro
+BenchmarkContention/sqlite/exchange/B0-4          	   10000	    698587 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     12230 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1431 success/s
+BenchmarkContention/sqlite/exchange/B0-16         	   10000	    691995 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     20638 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1445 success/s
+BenchmarkContention/sqlite/exchange/B0-64         	   10000	    740939 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     78120 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1350 success/s
+BenchmarkContention/sqlite/exchange/B1-4          	   10000	    698175 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     11694 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1432 success/s
+BenchmarkContention/sqlite/exchange/B1-16         	   10000	    752788 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     22289 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1328 success/s
+BenchmarkContention/sqlite/exchange/B1-64         	   10000	    771034 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     69194 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1297 success/s
+BenchmarkContention/sqlite/exchange/B2-4          	   10000	    755229 ns/op	        94.00 conflicts	         0 no-callback	         0 other-errors	     68474 p99-us	      5804 retries	        58.04 retries/100writes	      9906 success	      1312 success/s
+BenchmarkContention/sqlite/exchange/B2-16         	   10000	   1232233 ns/op	      1343 conflicts	         0 no-callback	         0 other-errors	    112856 p99-us	     32019 retries	       320.2 retries/100writes	      8657 success	       702.5 success/s
+BenchmarkContention/sqlite/exchange/B2-64         	   10000	   2329389 ns/op	      6888 conflicts	         0 no-callback	         0 other-errors	    248396 p99-us	    110897 retries	      1109 retries/100writes	      3112 success	       133.6 success/s
+BenchmarkContention/sqlite/exchange/B3-4          	   10000	    870408 ns/op	        98.00 conflicts	         0 no-callback	         0 other-errors	     73812 p99-us	      6655 retries	        66.55 retries/100writes	      9902 success	      1138 success/s
+BenchmarkContention/sqlite/exchange/B3-16         	   10000	   1326553 ns/op	      1336 conflicts	         0 no-callback	         0 other-errors	    117811 p99-us	     33155 retries	       331.6 retries/100writes	      8664 success	       653.1 success/s
+BenchmarkContention/sqlite/exchange/B3-64         	   10000	   2144076 ns/op	      6808 conflicts	         0 no-callback	         0 other-errors	    246627 p99-us	    110713 retries	      1107 retries/100writes	      3192 success	       148.9 success/s
+BenchmarkContention/sqlite/exchange/B4-4          	   10000	    664652 ns/op	        85.00 conflicts	         0 no-callback	         0 other-errors	     64602 p99-us	      5527 retries	        55.27 retries/100writes	      9915 success	      1492 success/s
+BenchmarkContention/sqlite/exchange/B4-16         	   10000	   1009123 ns/op	      1155 conflicts	         0 no-callback	         0 other-errors	    105665 p99-us	     28044 retries	       280.4 retries/100writes	      8845 success	       876.5 success/s
+BenchmarkContention/sqlite/exchange/B4-64         	   10000	   1928982 ns/op	      6661 conflicts	         0 no-callback	         0 other-errors	    201097 p99-us	    108423 retries	      1084 retries/100writes	      3339 success	       173.1 success/s
+BenchmarkContention/sqlite/exchange/B4-shared-client-4          	   10000	    569197 ns/op	        84.00 conflicts	         0 no-callback	         0 other-errors	     60735 p99-us	      4535 retries	        45.35 retries/100writes	      9916 success	      1742 success/s
+BenchmarkContention/sqlite/exchange/B4-shared-client-16         	   10000	    969368 ns/op	      1141 conflicts	         0 no-callback	         0 other-errors	     99765 p99-us	     28874 retries	       288.7 retries/100writes	      8859 success	       913.9 success/s
+BenchmarkContention/sqlite/exchange/B4-shared-client-64         	   10000	   1935941 ns/op	      6683 conflicts	         0 no-callback	         0 other-errors	    221186 p99-us	    109019 retries	      1090 retries/100writes	      3317 success	       171.3 success/s
+PASS
+
+# postgres_approve_after_1.txt
+goos: linux
+goarch: arm64
+BenchmarkContention/postgres/approve/B0-4          	   10000	   3335606 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     60658 p99-us	         0 retries	         0 retries/100writes	     10000 success	       299.8 success/s
+BenchmarkContention/postgres/approve/B0-16         	   10000	   2067511 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     81085 p99-us	         0 retries	         0 retries/100writes	     10000 success	       483.7 success/s
+BenchmarkContention/postgres/approve/B0-64         	   10000	   1209554 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	    351926 p99-us	         0 retries	         0 retries/100writes	     10000 success	       826.8 success/s
+BenchmarkContention/postgres/approve/B1-4          	   10000	   4200818 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     52849 p99-us	         0 retries	         0 retries/100writes	     10000 success	       238.0 success/s
+BenchmarkContention/postgres/approve/B1-16         	   10000	   1520415 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     95052 p99-us	         0 retries	         0 retries/100writes	     10000 success	       657.7 success/s
+BenchmarkContention/postgres/approve/B1-64         	   10000	   2050956 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	    681816 p99-us	         0 retries	         0 retries/100writes	     10000 success	       487.6 success/s
+BenchmarkContention/postgres/approve/B2-4          	   10000	   7546068 ns/op	       644.0 conflicts	         0 no-callback	         0 other-errors	    289538 p99-us	     16172 retries	       161.7 retries/100writes	      9356 success	       124.0 success/s
+BenchmarkContention/postgres/approve/B2-16         	   10000	  15006365 ns/op	      3405 conflicts	         0 no-callback	         0 other-errors	    873407 p99-us	     58810 retries	       588.1 retries/100writes	      6595 success	        43.95 success/s
+BenchmarkContention/postgres/approve/B2-64         	   10000	  39846564 ns/op	      4331 conflicts	         0 no-callback	         0 other-errors	  17772139 p99-us	     75500 retries	       755.0 retries/100writes	      5669 success	        14.23 success/s
+BenchmarkContention/postgres/approve/B3-4          	   10000	  18851101 ns/op	       248.0 conflicts	         0 no-callback	         0 other-errors	   1282529 p99-us	     10217 retries	       102.2 retries/100writes	      9752 success	        51.73 success/s
+BenchmarkContention/postgres/approve/B3-16         	   10000	  14767756 ns/op	      2052 conflicts	         0 no-callback	         0 other-errors	   1515158 p99-us	     40665 retries	       406.6 retries/100writes	      7948 success	        53.82 success/s
+BenchmarkContention/postgres/approve/B3-64         	   10000	  11159991 ns/op	      4827 conflicts	         0 no-callback	         0 other-errors	   2682188 p99-us	     82508 retries	       825.1 retries/100writes	      5173 success	        46.35 success/s
+PASS
+
+# postgres_exchange_after_1.txt
+goos: linux
+goarch: arm64
+BenchmarkContention/postgres/exchange/B0-4          	   10000	   2072073 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     16751 p99-us	         0 retries	         0 retries/100writes	     10000 success	       482.6 success/s
+BenchmarkContention/postgres/exchange/B0-16         	   10000	    900757 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     33606 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1110 success/s
+BenchmarkContention/postgres/exchange/B0-64         	   10000	    468139 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	    124166 p99-us	         0 retries	         0 retries/100writes	     10000 success	      2136 success/s
+BenchmarkContention/postgres/exchange/B1-4          	   10000	   1998112 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     15561 p99-us	         0 retries	         0 retries/100writes	     10000 success	       500.5 success/s
+BenchmarkContention/postgres/exchange/B1-16         	   10000	    640029 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     32868 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1562 success/s
+BenchmarkContention/postgres/exchange/B1-64         	   10000	    494964 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	    139583 p99-us	         0 retries	         0 retries/100writes	     10000 success	      2020 success/s
+BenchmarkContention/postgres/exchange/B2-4          	   10000	   2014874 ns/op	       454.0 conflicts	         0 no-callback	         0 other-errors	    108430 p99-us	      9326 retries	        93.26 retries/100writes	      9546 success	       473.8 success/s
+BenchmarkContention/postgres/exchange/B2-16         	   10000	   4304009 ns/op	      2915 conflicts	         0 no-callback	         0 other-errors	    223717 p99-us	     52016 retries	       520.2 retries/100writes	      7085 success	       164.6 success/s
+BenchmarkContention/postgres/exchange/B2-64         	   10000	   5594058 ns/op	      4993 conflicts	         0 no-callback	         0 other-errors	   1146833 p99-us	     84604 retries	       846.0 retries/100writes	      5007 success	        89.51 success/s
+BenchmarkContention/postgres/exchange/B3-4          	   10000	   1985259 ns/op	       475.0 conflicts	         0 no-callback	         0 other-errors	    109459 p99-us	      9557 retries	        95.57 retries/100writes	      9525 success	       479.8 success/s
+BenchmarkContention/postgres/exchange/B3-16         	   10000	   3825600 ns/op	      2432 conflicts	         0 no-callback	         0 other-errors	    235314 p99-us	     44775 retries	       447.8 retries/100writes	      7568 success	       197.8 success/s
+BenchmarkContention/postgres/exchange/B3-64         	   10000	   4568712 ns/op	      3397 conflicts	         0 no-callback	         0 other-errors	    908224 p99-us	     63281 retries	       632.8 retries/100writes	      6603 success	       144.5 success/s
+BenchmarkContention/postgres/exchange/B4-4          	   10000	   1949919 ns/op	       443.0 conflicts	         0 no-callback	         0 other-errors	    108904 p99-us	      8935 retries	        89.35 retries/100writes	      9557 success	       490.1 success/s
+BenchmarkContention/postgres/exchange/B4-16         	   10000	   3655816 ns/op	      2117 conflicts	         0 no-callback	         0 other-errors	    243718 p99-us	     40058 retries	       400.6 retries/100writes	      7883 success	       215.6 success/s
+BenchmarkContention/postgres/exchange/B4-64         	   10000	   4993388 ns/op	      3772 conflicts	         0 no-callback	         0 other-errors	    995756 p99-us	     68731 retries	       687.3 retries/100writes	      6228 success	       124.7 success/s
+BenchmarkContention/postgres/exchange/B4-shared-client-4          	   10000	   1981605 ns/op	       448.0 conflicts	         0 no-callback	         0 other-errors	    108523 p99-us	      9651 retries	        96.51 retries/100writes	      9552 success	       482.0 success/s
+BenchmarkContention/postgres/exchange/B4-shared-client-16         	   10000	   4204522 ns/op	      2950 conflicts	         0 no-callback	         0 other-errors	    216758 p99-us	     52157 retries	       521.6 retries/100writes	      7050 success	       167.7 success/s
+BenchmarkContention/postgres/exchange/B4-shared-client-64         	   10000	   5673656 ns/op	      5202 conflicts	         0 no-callback	         0 other-errors	   1130501 p99-us	     87982 retries	       879.8 retries/100writes	      4798 success	        84.57 success/s
+PASS
+
+# postgres_approve_after_2.txt
+goos: linux
+goarch: arm64
+BenchmarkContention/postgres/approve/B0-4          	   10000	   1931152 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     14843 p99-us	         0 retries	         0 retries/100writes	     10000 success	       517.8 success/s
+BenchmarkContention/postgres/approve/B0-16         	   10000	    581269 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     23427 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1720 success/s
+BenchmarkContention/postgres/approve/B0-64         	   10000	    409595 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	    111796 p99-us	         0 retries	         0 retries/100writes	     10000 success	      2441 success/s
+BenchmarkContention/postgres/approve/B1-4          	   10000	   1909922 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     15014 p99-us	         0 retries	         0 retries/100writes	     10000 success	       523.6 success/s
+BenchmarkContention/postgres/approve/B1-16         	   10000	    999034 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     37316 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1001 success/s
+BenchmarkContention/postgres/approve/B1-64         	   10000	    458218 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	    129560 p99-us	         0 retries	         0 retries/100writes	     10000 success	      2182 success/s
+BenchmarkContention/postgres/approve/B2-4          	   10000	   1826091 ns/op	       432.0 conflicts	         0 no-callback	         0 other-errors	    106464 p99-us	      8791 retries	        87.91 retries/100writes	      9568 success	       524.0 success/s
+BenchmarkContention/postgres/approve/B2-16         	   10000	   3474202 ns/op	      2360 conflicts	         0 no-callback	         0 other-errors	    219058 p99-us	     42929 retries	       429.3 retries/100writes	      7640 success	       219.9 success/s
+BenchmarkContention/postgres/approve/B2-64         	   10000	   5833188 ns/op	      6202 conflicts	         0 no-callback	         0 other-errors	   1044217 p99-us	    100849 retries	      1008 retries/100writes	      3798 success	        65.11 success/s
+BenchmarkContention/postgres/approve/B3-4          	   10000	   1804073 ns/op	       409.0 conflicts	         0 no-callback	         0 other-errors	    104878 p99-us	      8592 retries	        85.92 retries/100writes	      9591 success	       531.6 success/s
+BenchmarkContention/postgres/approve/B3-16         	   10000	   4017650 ns/op	      2952 conflicts	         0 no-callback	         0 other-errors	    210740 p99-us	     51461 retries	       514.6 retries/100writes	      7048 success	       175.4 success/s
+BenchmarkContention/postgres/approve/B3-64         	   10000	   6354527 ns/op	      6378 conflicts	         0 no-callback	         0 other-errors	   1055729 p99-us	    102632 retries	      1026 retries/100writes	      3622 success	        57.00 success/s
+PASS
+
+# postgres_exchange_after_2.txt
+goos: linux
+goarch: arm64
+BenchmarkContention/postgres/exchange/B0-4          	   10000	   2002959 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     15388 p99-us	         0 retries	         0 retries/100writes	     10000 success	       499.3 success/s
+BenchmarkContention/postgres/exchange/B0-16         	   10000	    756602 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     28722 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1322 success/s
+BenchmarkContention/postgres/exchange/B0-64         	   10000	    466462 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	    130222 p99-us	         0 retries	         0 retries/100writes	     10000 success	      2144 success/s
+BenchmarkContention/postgres/exchange/B1-4          	   10000	   2012967 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     16416 p99-us	         0 retries	         0 retries/100writes	     10000 success	       496.8 success/s
+BenchmarkContention/postgres/exchange/B1-16         	   10000	    804355 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     39609 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1243 success/s
+BenchmarkContention/postgres/exchange/B1-64         	   10000	    583121 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	    167478 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1715 success/s
+BenchmarkContention/postgres/exchange/B2-4          	   10000	   2007910 ns/op	       448.0 conflicts	         0 no-callback	         0 other-errors	    107486 p99-us	      9898 retries	        98.98 retries/100writes	      9552 success	       475.7 success/s
+BenchmarkContention/postgres/exchange/B2-16         	   10000	   3751707 ns/op	      2273 conflicts	         0 no-callback	         0 other-errors	    247022 p99-us	     42680 retries	       426.8 retries/100writes	      7727 success	       206.0 success/s
+BenchmarkContention/postgres/exchange/B2-64         	   10000	   4702906 ns/op	      4159 conflicts	         0 no-callback	         0 other-errors	    919158 p99-us	     73628 retries	       736.3 retries/100writes	      5841 success	       124.2 success/s
+BenchmarkContention/postgres/exchange/B3-4          	   10000	   1913016 ns/op	       449.0 conflicts	         0 no-callback	         0 other-errors	    109030 p99-us	      9213 retries	        92.13 retries/100writes	      9551 success	       499.3 success/s
+BenchmarkContention/postgres/exchange/B3-16         	   10000	   4276955 ns/op	      3001 conflicts	         0 no-callback	         0 other-errors	    214383 p99-us	     53018 retries	       530.2 retries/100writes	      6999 success	       163.6 success/s
+BenchmarkContention/postgres/exchange/B3-64         	   10000	   4563314 ns/op	      3376 conflicts	         0 no-callback	         0 other-errors	    885427 p99-us	     62877 retries	       628.8 retries/100writes	      6624 success	       145.2 success/s
+BenchmarkContention/postgres/exchange/B4-4          	   10000	   2005642 ns/op	       443.0 conflicts	         0 no-callback	         0 other-errors	    109946 p99-us	      9056 retries	        90.56 retries/100writes	      9557 success	       476.5 success/s
+BenchmarkContention/postgres/exchange/B4-16         	   10000	   4387746 ns/op	      3034 conflicts	         0 no-callback	         0 other-errors	    216981 p99-us	     53526 retries	       535.3 retries/100writes	      6966 success	       158.8 success/s
+BenchmarkContention/postgres/exchange/B4-64         	   10000	   5003583 ns/op	      4073 conflicts	         0 no-callback	         0 other-errors	   1005961 p99-us	     72583 retries	       725.8 retries/100writes	      5927 success	       118.5 success/s
+BenchmarkContention/postgres/exchange/B4-shared-client-4          	   10000	   1974913 ns/op	       432.0 conflicts	         0 no-callback	         0 other-errors	    107515 p99-us	      9142 retries	        91.42 retries/100writes	      9568 success	       484.5 success/s
+BenchmarkContention/postgres/exchange/B4-shared-client-16         	   10000	   4056195 ns/op	      2742 conflicts	         0 no-callback	         0 other-errors	    225782 p99-us	     48775 retries	       487.8 retries/100writes	      7258 success	       178.9 success/s
+BenchmarkContention/postgres/exchange/B4-shared-client-64         	   10000	   5017918 ns/op	      4328 conflicts	         0 no-callback	         0 other-errors	    988398 p99-us	     75896 retries	       759.0 retries/100writes	      5672 success	       113.0 success/s
+PASS
+
+# postgres_approve_after_3.txt
+goos: linux
+goarch: arm64
+BenchmarkContention/postgres/approve/B0-4          	   10000	   1986504 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     16594 p99-us	         0 retries	         0 retries/100writes	     10000 success	       503.4 success/s
+BenchmarkContention/postgres/approve/B0-16         	   10000	    797673 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     31958 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1254 success/s
+BenchmarkContention/postgres/approve/B0-64         	   10000	    429346 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	    113861 p99-us	         0 retries	         0 retries/100writes	     10000 success	      2329 success/s
+BenchmarkContention/postgres/approve/B1-4          	   10000	   1943757 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     13519 p99-us	         0 retries	         0 retries/100writes	     10000 success	       514.5 success/s
+BenchmarkContention/postgres/approve/B1-16         	   10000	    843011 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     39370 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1186 success/s
+BenchmarkContention/postgres/approve/B1-64         	   10000	    506060 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	    147148 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1976 success/s
+BenchmarkContention/postgres/approve/B2-4          	   10000	   1986815 ns/op	       472.0 conflicts	         0 no-callback	         0 other-errors	    107731 p99-us	      9819 retries	        98.19 retries/100writes	      9528 success	       479.6 success/s
+BenchmarkContention/postgres/approve/B2-16         	   10000	   4133220 ns/op	      2683 conflicts	         0 no-callback	         0 other-errors	    238379 p99-us	     48064 retries	       480.6 retries/100writes	      7317 success	       177.0 success/s
+BenchmarkContention/postgres/approve/B2-64         	   10000	   4730398 ns/op	      3338 conflicts	         0 no-callback	         0 other-errors	    949087 p99-us	     63404 retries	       634.0 retries/100writes	      6662 success	       140.8 success/s
+BenchmarkContention/postgres/approve/B3-4          	   10000	   1928785 ns/op	       449.0 conflicts	         0 no-callback	         0 other-errors	    107236 p99-us	      9214 retries	        92.14 retries/100writes	      9551 success	       495.2 success/s
+BenchmarkContention/postgres/approve/B3-16         	   10000	   4173797 ns/op	      2813 conflicts	         0 no-callback	         0 other-errors	    226868 p99-us	     50055 retries	       500.6 retries/100writes	      7187 success	       172.2 success/s
+BenchmarkContention/postgres/approve/B3-64         	   10000	   5833791 ns/op	      4858 conflicts	         0 no-callback	         0 other-errors	   1167957 p99-us	     83418 retries	       834.2 retries/100writes	      5142 success	        88.14 success/s
+PASS
+
+# postgres_exchange_after_3.txt
+goos: linux
+goarch: arm64
+BenchmarkContention/postgres/exchange/B0-4          	   10000	   2006437 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     16615 p99-us	         0 retries	         0 retries/100writes	     10000 success	       498.4 success/s
+BenchmarkContention/postgres/exchange/B0-16         	   10000	    839767 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     27315 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1191 success/s
+BenchmarkContention/postgres/exchange/B0-64         	   10000	    474514 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	    123312 p99-us	         0 retries	         0 retries/100writes	     10000 success	      2107 success/s
+BenchmarkContention/postgres/exchange/B1-4          	   10000	   1999526 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     16185 p99-us	         0 retries	         0 retries/100writes	     10000 success	       500.1 success/s
+BenchmarkContention/postgres/exchange/B1-16         	   10000	    738763 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     37960 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1354 success/s
+BenchmarkContention/postgres/exchange/B1-64         	   10000	    603004 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	    172559 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1658 success/s
+BenchmarkContention/postgres/exchange/B2-4          	   10000	   2087269 ns/op	       464.0 conflicts	         0 no-callback	         0 other-errors	    108745 p99-us	     10266 retries	       102.7 retries/100writes	      9536 success	       456.9 success/s
+BenchmarkContention/postgres/exchange/B2-16         	   10000	   4167967 ns/op	      2764 conflicts	         0 no-callback	         0 other-errors	    240026 p99-us	     48766 retries	       487.7 retries/100writes	      7236 success	       173.6 success/s
+BenchmarkContention/postgres/exchange/B2-64         	   10000	   7350945 ns/op	      6670 conflicts	         0 no-callback	         0 other-errors	   1273181 p99-us	    107272 retries	      1073 retries/100writes	      3330 success	        45.30 success/s
+BenchmarkContention/postgres/exchange/B3-4          	   10000	   2119636 ns/op	       458.0 conflicts	         0 no-callback	         0 other-errors	    107577 p99-us	     10378 retries	       103.8 retries/100writes	      9542 success	       450.2 success/s
+BenchmarkContention/postgres/exchange/B3-16         	   10000	   4362771 ns/op	      3025 conflicts	         0 no-callback	         0 other-errors	    222938 p99-us	     52750 retries	       527.5 retries/100writes	      6975 success	       159.9 success/s
+BenchmarkContention/postgres/exchange/B3-64         	   10000	   5087690 ns/op	      3583 conflicts	         0 no-callback	         0 other-errors	   1010179 p99-us	     66419 retries	       664.2 retries/100writes	      6417 success	       126.1 success/s
+BenchmarkContention/postgres/exchange/B4-4          	   10000	   2192627 ns/op	       484.0 conflicts	         0 no-callback	         0 other-errors	    109088 p99-us	     10615 retries	       106.2 retries/100writes	      9516 success	       434.0 success/s
+BenchmarkContention/postgres/exchange/B4-16         	   10000	   3937787 ns/op	      2284 conflicts	         0 no-callback	         0 other-errors	    263994 p99-us	     42638 retries	       426.4 retries/100writes	      7716 success	       195.9 success/s
+BenchmarkContention/postgres/exchange/B4-64         	   10000	   4323667 ns/op	      3371 conflicts	         0 no-callback	         0 other-errors	    832720 p99-us	     62646 retries	       626.5 retries/100writes	      6629 success	       153.3 success/s
+BenchmarkContention/postgres/exchange/B4-shared-client-4          	   10000	   1908519 ns/op	       435.0 conflicts	         0 no-callback	         0 other-errors	    108830 p99-us	      8895 retries	        88.95 retries/100writes	      9565 success	       501.2 success/s
+BenchmarkContention/postgres/exchange/B4-shared-client-16         	   10000	   4205970 ns/op	      2884 conflicts	         0 no-callback	         0 other-errors	    218976 p99-us	     51348 retries	       513.5 retries/100writes	      7116 success	       169.2 success/s
+BenchmarkContention/postgres/exchange/B4-shared-client-64         	   10000	   5038516 ns/op	      4164 conflicts	         0 no-callback	         0 other-errors	    995634 p99-us	     73555 retries	       735.5 retries/100writes	      5836 success	       115.8 success/s
+PASS
+
+# mysql_approve_after_1.txt
+goos: linux
+goarch: arm64
+BenchmarkContention/mysql/approve/B0-4          	   10000	   3452565 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     53092 p99-us	         0 retries	         0 retries/100writes	     10000 success	       289.6 success/s
+BenchmarkContention/mysql/approve/B0-16         	   10000	   2907930 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	    116517 p99-us	         0 retries	         0 retries/100writes	     10000 success	       343.9 success/s
+BenchmarkContention/mysql/approve/B0-64         	   10000	   4195868 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	    696225 p99-us	         0 retries	         0 retries/100writes	     10000 success	       238.3 success/s
+BenchmarkContention/mysql/approve/B1-4          	   10000	   2760742 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     41659 p99-us	         0 retries	         0 retries/100writes	     10000 success	       362.2 success/s
+BenchmarkContention/mysql/approve/B1-16         	   10000	   3624129 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	    169032 p99-us	         0 retries	         0 retries/100writes	     10000 success	       275.9 success/s
+BenchmarkContention/mysql/approve/B1-64         	   10000	   4777308 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	    659810 p99-us	         0 retries	         0 retries/100writes	     10000 success	       209.3 success/s
+BenchmarkContention/mysql/approve/B2-4          	   10000	   5454948 ns/op	       253.0 conflicts	         0 no-callback	         0 other-errors	    195592 p99-us	     17026 retries	       170.3 retries/100writes	      9747 success	       178.7 success/s
+BenchmarkContention/mysql/approve/B2-16         	   10000	  12580258 ns/op	      3456 conflicts	         0 no-callback	         0 other-errors	    697006 p99-us	     71662 retries	       716.6 retries/100writes	      6544 success	        52.02 success/s
+BenchmarkContention/mysql/approve/B2-64         	   10000	  34347660 ns/op	      7658 conflicts	         0 no-callback	         0 other-errors	  19310153 p99-us	    122784 retries	      1228 retries/100writes	      2342 success	         6.819 success/s
+BenchmarkContention/mysql/approve/B3-4          	   10000	   7762522 ns/op	       204.0 conflicts	         0 no-callback	         0 other-errors	    331194 p99-us	     16684 retries	       166.8 retries/100writes	      9796 success	       126.2 success/s
+BenchmarkContention/mysql/approve/B3-16         	   10000	  40616416 ns/op	      3577 conflicts	         0 no-callback	         0 other-errors	   6920686 p99-us	     74137 retries	       741.4 retries/100writes	      6423 success	        15.81 success/s
+BenchmarkContention/mysql/approve/B3-64         	   10000	  18160955 ns/op	      7655 conflicts	         0 no-callback	         0 other-errors	   3522783 p99-us	    123278 retries	      1233 retries/100writes	      2345 success	        12.91 success/s
+PASS
+
+# mysql_exchange_after_1.txt
+goos: linux
+goarch: arm64
+BenchmarkContention/mysql/exchange/B0-4          	   10000	   1240491 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     10426 p99-us	         0 retries	         0 retries/100writes	     10000 success	       806.1 success/s
+BenchmarkContention/mysql/exchange/B0-16         	   10000	   1389343 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     31962 p99-us	         0 retries	         0 retries/100writes	     10000 success	       719.8 success/s
+BenchmarkContention/mysql/exchange/B0-64         	   10000	   1570771 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	    140908 p99-us	         0 retries	         0 retries/100writes	     10000 success	       636.6 success/s
+BenchmarkContention/mysql/exchange/B1-4          	   10000	   1097112 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     10062 p99-us	         0 retries	         0 retries/100writes	     10000 success	       911.5 success/s
+BenchmarkContention/mysql/exchange/B1-16         	   10000	   1254268 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     29040 p99-us	         0 retries	         0 retries/100writes	     10000 success	       797.3 success/s
+BenchmarkContention/mysql/exchange/B1-64         	   10000	   1383189 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	    169949 p99-us	         0 retries	         0 retries/100writes	     10000 success	       723.0 success/s
+BenchmarkContention/mysql/exchange/B2-4          	   10000	   1739963 ns/op	       164.0 conflicts	         0 no-callback	         0 other-errors	     99001 p99-us	     10970 retries	       109.7 retries/100writes	      9836 success	       565.3 success/s
+BenchmarkContention/mysql/exchange/B2-16         	   10000	   5235071 ns/op	      2784 conflicts	         0 no-callback	         0 other-errors	    275593 p99-us	     62436 retries	       624.4 retries/100writes	      7216 success	       137.8 success/s
+BenchmarkContention/mysql/exchange/B2-64         	   10000	   8220875 ns/op	      7529 conflicts	         0 no-callback	         0 other-errors	    878768 p99-us	    121940 retries	      1219 retries/100writes	      2471 success	        30.06 success/s
+BenchmarkContention/mysql/exchange/B3-4          	   10000	   1690129 ns/op	       171.0 conflicts	         0 no-callback	         0 other-errors	     97294 p99-us	     10946 retries	       109.5 retries/100writes	      9829 success	       581.6 success/s
+BenchmarkContention/mysql/exchange/B3-16         	   10000	   4543110 ns/op	      2754 conflicts	         0 no-callback	         0 other-errors	    203099 p99-us	     62222 retries	       622.2 retries/100writes	      7246 success	       159.5 success/s
+BenchmarkContention/mysql/exchange/B3-64         	   10000	   7973215 ns/op	      7519 conflicts	         0 no-callback	         0 other-errors	    701803 p99-us	    121937 retries	      1219 retries/100writes	      2481 success	        31.12 success/s
+BenchmarkContention/mysql/exchange/B4-4          	   10000	   1675467 ns/op	       149.0 conflicts	         0 no-callback	         0 other-errors	     95939 p99-us	     10238 retries	       102.4 retries/100writes	      9851 success	       588.0 success/s
+BenchmarkContention/mysql/exchange/B4-16         	   10000	   4568901 ns/op	      2732 conflicts	         0 no-callback	         0 other-errors	    205565 p99-us	     61367 retries	       613.7 retries/100writes	      7268 success	       159.1 success/s
+BenchmarkContention/mysql/exchange/B4-64         	   10000	   8204821 ns/op	      7535 conflicts	         0 no-callback	         0 other-errors	    710716 p99-us	    121506 retries	      1215 retries/100writes	      2465 success	        30.04 success/s
+BenchmarkContention/mysql/exchange/B4-shared-client-4          	   10000	   1741062 ns/op	       188.0 conflicts	         0 no-callback	         0 other-errors	     97735 p99-us	     10706 retries	       107.1 retries/100writes	      9812 success	       563.6 success/s
+BenchmarkContention/mysql/exchange/B4-shared-client-16         	   10000	   4588750 ns/op	      2796 conflicts	         0 no-callback	         0 other-errors	    207050 p99-us	     60847 retries	       608.5 retries/100writes	      7204 success	       157.0 success/s
+BenchmarkContention/mysql/exchange/B4-shared-client-64         	   10000	   9034718 ns/op	      7556 conflicts	         0 no-callback	         0 other-errors	    988177 p99-us	    121184 retries	      1212 retries/100writes	      2444 success	        27.05 success/s
+PASS
+
+# mysql_approve_after_2.txt
+goos: linux
+goarch: arm64
+BenchmarkContention/mysql/approve/B0-4          	   10000	   1111322 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     10336 p99-us	         0 retries	         0 retries/100writes	     10000 success	       899.8 success/s
+BenchmarkContention/mysql/approve/B0-16         	   10000	   1236561 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     28227 p99-us	         0 retries	         0 retries/100writes	     10000 success	       808.7 success/s
+BenchmarkContention/mysql/approve/B0-64         	   10000	   1357935 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	    118112 p99-us	         0 retries	         0 retries/100writes	     10000 success	       736.4 success/s
+BenchmarkContention/mysql/approve/B1-4          	   10000	   1134935 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	      9069 p99-us	         0 retries	         0 retries/100writes	     10000 success	       881.1 success/s
+BenchmarkContention/mysql/approve/B1-16         	   10000	   1227929 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     28110 p99-us	         0 retries	         0 retries/100writes	     10000 success	       814.4 success/s
+BenchmarkContention/mysql/approve/B1-64         	   10000	   1300721 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	    107962 p99-us	         0 retries	         0 retries/100writes	     10000 success	       768.8 success/s
+BenchmarkContention/mysql/approve/B2-4          	   10000	   1618683 ns/op	       171.0 conflicts	         0 no-callback	         0 other-errors	     95053 p99-us	     10453 retries	       104.5 retries/100writes	      9829 success	       607.2 success/s
+BenchmarkContention/mysql/approve/B2-16         	   10000	   4379423 ns/op	      2749 conflicts	         0 no-callback	         0 other-errors	    199970 p99-us	     61059 retries	       610.6 retries/100writes	      7251 success	       165.6 success/s
+BenchmarkContention/mysql/approve/B2-64         	   10000	   7558865 ns/op	      7524 conflicts	         0 no-callback	         0 other-errors	    646979 p99-us	    121795 retries	      1218 retries/100writes	      2476 success	        32.76 success/s
+BenchmarkContention/mysql/approve/B3-4          	   10000	   1615900 ns/op	       167.0 conflicts	         0 no-callback	         0 other-errors	     92237 p99-us	     10846 retries	       108.5 retries/100writes	      9833 success	       608.5 success/s
+BenchmarkContention/mysql/approve/B3-16         	   10000	   4537387 ns/op	      2709 conflicts	         0 no-callback	         0 other-errors	    221799 p99-us	     60243 retries	       602.4 retries/100writes	      7291 success	       160.7 success/s
+BenchmarkContention/mysql/approve/B3-64         	   10000	   7647153 ns/op	      7520 conflicts	         0 no-callback	         0 other-errors	    664575 p99-us	    121581 retries	      1216 retries/100writes	      2480 success	        32.43 success/s
+PASS
+
+# mysql_exchange_after_2.txt
+goos: linux
+goarch: arm64
+BenchmarkContention/mysql/exchange/B0-4          	   10000	   1131664 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	      9449 p99-us	         0 retries	         0 retries/100writes	     10000 success	       883.7 success/s
+BenchmarkContention/mysql/exchange/B0-16         	   10000	   1252701 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     29232 p99-us	         0 retries	         0 retries/100writes	     10000 success	       798.3 success/s
+BenchmarkContention/mysql/exchange/B0-64         	   10000	   1271812 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	    105282 p99-us	         0 retries	         0 retries/100writes	     10000 success	       786.3 success/s
+BenchmarkContention/mysql/exchange/B1-4          	   10000	   1090152 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	      9654 p99-us	         0 retries	         0 retries/100writes	     10000 success	       917.3 success/s
+BenchmarkContention/mysql/exchange/B1-16         	   10000	   1205679 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     27359 p99-us	         0 retries	         0 retries/100writes	     10000 success	       829.4 success/s
+BenchmarkContention/mysql/exchange/B1-64         	   10000	   1256855 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	    120464 p99-us	         0 retries	         0 retries/100writes	     10000 success	       795.6 success/s
+BenchmarkContention/mysql/exchange/B2-4          	   10000	   1766106 ns/op	       187.0 conflicts	         0 no-callback	         0 other-errors	     99114 p99-us	     11196 retries	       112.0 retries/100writes	      9813 success	       555.6 success/s
+BenchmarkContention/mysql/exchange/B2-16         	   10000	   4466745 ns/op	      2704 conflicts	         0 no-callback	         0 other-errors	    201771 p99-us	     61416 retries	       614.2 retries/100writes	      7296 success	       163.3 success/s
+BenchmarkContention/mysql/exchange/B2-64         	   10000	   7865232 ns/op	      7537 conflicts	         0 no-callback	         0 other-errors	    690572 p99-us	    122008 retries	      1220 retries/100writes	      2463 success	        31.32 success/s
+BenchmarkContention/mysql/exchange/B3-4          	   10000	   1703856 ns/op	       172.0 conflicts	         0 no-callback	         0 other-errors	     97726 p99-us	     10903 retries	       109.0 retries/100writes	      9828 success	       576.8 success/s
+BenchmarkContention/mysql/exchange/B3-16         	   10000	   4304196 ns/op	      2647 conflicts	         0 no-callback	         0 other-errors	    196071 p99-us	     60773 retries	       607.7 retries/100writes	      7353 success	       170.8 success/s
+BenchmarkContention/mysql/exchange/B3-64         	   10000	   7887841 ns/op	      7538 conflicts	         0 no-callback	         0 other-errors	    688492 p99-us	    122090 retries	      1221 retries/100writes	      2462 success	        31.21 success/s
+BenchmarkContention/mysql/exchange/B4-4          	   10000	   1672419 ns/op	       163.0 conflicts	         0 no-callback	         0 other-errors	     96688 p99-us	     10073 retries	       100.7 retries/100writes	      9837 success	       588.2 success/s
+BenchmarkContention/mysql/exchange/B4-16         	   10000	   4914265 ns/op	      2720 conflicts	         0 no-callback	         0 other-errors	    221574 p99-us	     61937 retries	       619.4 retries/100writes	      7280 success	       148.1 success/s
+BenchmarkContention/mysql/exchange/B4-64         	   10000	   8582102 ns/op	      7537 conflicts	         0 no-callback	         0 other-errors	   1370266 p99-us	    122100 retries	      1221 retries/100writes	      2463 success	        28.70 success/s
+BenchmarkContention/mysql/exchange/B4-shared-client-4          	   10000	   1683042 ns/op	       167.0 conflicts	         0 no-callback	         0 other-errors	     95510 p99-us	     10633 retries	       106.3 retries/100writes	      9833 success	       584.2 success/s
+BenchmarkContention/mysql/exchange/B4-shared-client-16         	   10000	   4650534 ns/op	      2810 conflicts	         0 no-callback	         0 other-errors	    209132 p99-us	     61172 retries	       611.7 retries/100writes	      7190 success	       154.6 success/s
+BenchmarkContention/mysql/exchange/B4-shared-client-64         	   10000	   8203153 ns/op	      7534 conflicts	         0 no-callback	         0 other-errors	    698220 p99-us	    121290 retries	      1213 retries/100writes	      2466 success	        30.06 success/s
+PASS
+
+# mysql_approve_after_3.txt
+goos: linux
+goarch: arm64
+BenchmarkContention/mysql/approve/B0-4          	   10000	   1133104 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     11119 p99-us	         0 retries	         0 retries/100writes	     10000 success	       882.5 success/s
+BenchmarkContention/mysql/approve/B0-16         	   10000	   1267063 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     31221 p99-us	         0 retries	         0 retries/100writes	     10000 success	       789.2 success/s
+BenchmarkContention/mysql/approve/B0-64         	   10000	   1585681 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	    244711 p99-us	         0 retries	         0 retries/100writes	     10000 success	       630.6 success/s
+BenchmarkContention/mysql/approve/B1-4          	   10000	   1114647 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	      9857 p99-us	         0 retries	         0 retries/100writes	     10000 success	       897.1 success/s
+BenchmarkContention/mysql/approve/B1-16         	   10000	   1195917 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     27063 p99-us	         0 retries	         0 retries/100writes	     10000 success	       836.2 success/s
+BenchmarkContention/mysql/approve/B1-64         	   10000	   1345194 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	    115849 p99-us	         0 retries	         0 retries/100writes	     10000 success	       743.4 success/s
+BenchmarkContention/mysql/approve/B2-4          	   10000	   1693728 ns/op	       191.0 conflicts	         0 no-callback	         0 other-errors	     96142 p99-us	     10666 retries	       106.7 retries/100writes	      9809 success	       579.1 success/s
+BenchmarkContention/mysql/approve/B2-16         	   10000	   4279248 ns/op	      2720 conflicts	         0 no-callback	         0 other-errors	    195268 p99-us	     60915 retries	       609.1 retries/100writes	      7280 success	       170.1 success/s
+BenchmarkContention/mysql/approve/B2-64         	   10000	   7454414 ns/op	      7500 conflicts	         0 no-callback	         0 other-errors	    672195 p99-us	    121524 retries	      1215 retries/100writes	      2500 success	        33.54 success/s
+BenchmarkContention/mysql/approve/B3-4          	   10000	   1699564 ns/op	       178.0 conflicts	         0 no-callback	         0 other-errors	     95998 p99-us	     10797 retries	       108.0 retries/100writes	      9822 success	       577.9 success/s
+BenchmarkContention/mysql/approve/B3-16         	   10000	   4154263 ns/op	      2698 conflicts	         0 no-callback	         0 other-errors	    193317 p99-us	     60692 retries	       606.9 retries/100writes	      7302 success	       175.8 success/s
+BenchmarkContention/mysql/approve/B3-64         	   10000	   7536258 ns/op	      7533 conflicts	         0 no-callback	         0 other-errors	    649675 p99-us	    121395 retries	      1214 retries/100writes	      2467 success	        32.74 success/s
+PASS
+
+# mysql_exchange_after_3.txt
+goos: linux
+goarch: arm64
+BenchmarkContention/mysql/exchange/B0-4          	   10000	   1148995 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	      9621 p99-us	         0 retries	         0 retries/100writes	     10000 success	       870.3 success/s
+BenchmarkContention/mysql/exchange/B0-16         	   10000	   1278263 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     28919 p99-us	         0 retries	         0 retries/100writes	     10000 success	       782.3 success/s
+BenchmarkContention/mysql/exchange/B0-64         	   10000	   1312396 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	    109130 p99-us	         0 retries	         0 retries/100writes	     10000 success	       762.0 success/s
+BenchmarkContention/mysql/exchange/B1-4          	   10000	   1091514 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	      9786 p99-us	         0 retries	         0 retries/100writes	     10000 success	       916.2 success/s
+BenchmarkContention/mysql/exchange/B1-16         	   10000	   1208047 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     26605 p99-us	         0 retries	         0 retries/100writes	     10000 success	       827.8 success/s
+BenchmarkContention/mysql/exchange/B1-64         	   10000	   1267960 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	    115041 p99-us	         0 retries	         0 retries/100writes	     10000 success	       788.7 success/s
+BenchmarkContention/mysql/exchange/B2-4          	   10000	   1777979 ns/op	       195.0 conflicts	         0 no-callback	         0 other-errors	     98055 p99-us	     11460 retries	       114.6 retries/100writes	      9805 success	       551.5 success/s
+BenchmarkContention/mysql/exchange/B2-16         	   10000	   4549937 ns/op	      2733 conflicts	         0 no-callback	         0 other-errors	    204057 p99-us	     61757 retries	       617.6 retries/100writes	      7267 success	       159.7 success/s
+BenchmarkContention/mysql/exchange/B2-64         	   10000	   7496887 ns/op	      7503 conflicts	         0 no-callback	         0 other-errors	    705971 p99-us	    121308 retries	      1213 retries/100writes	      2497 success	        33.31 success/s
+BenchmarkContention/mysql/exchange/B3-4          	   10000	   1483541 ns/op	       147.0 conflicts	         0 no-callback	         0 other-errors	     98561 p99-us	      9412 retries	        94.12 retries/100writes	      9853 success	       664.2 success/s
+BenchmarkContention/mysql/exchange/B3-16         	   10000	   3775054 ns/op	      2555 conflicts	         0 no-callback	         0 other-errors	    184516 p99-us	     58218 retries	       582.2 retries/100writes	      7445 success	       197.2 success/s
+BenchmarkContention/mysql/exchange/B3-64         	   10000	   7165344 ns/op	      7488 conflicts	         0 no-callback	         0 other-errors	    697852 p99-us	    120804 retries	      1208 retries/100writes	      2512 success	        35.06 success/s
+BenchmarkContention/mysql/exchange/B4-4          	   10000	   1526970 ns/op	       138.0 conflicts	         0 no-callback	         0 other-errors	     96860 p99-us	      9560 retries	        95.60 retries/100writes	      9862 success	       645.9 success/s
+BenchmarkContention/mysql/exchange/B4-16         	   10000	   3845379 ns/op	      2526 conflicts	         0 no-callback	         0 other-errors	    189388 p99-us	     57518 retries	       575.2 retries/100writes	      7474 success	       194.4 success/s
+BenchmarkContention/mysql/exchange/B4-64         	   10000	   7366624 ns/op	      7476 conflicts	         0 no-callback	         0 other-errors	    692181 p99-us	    120629 retries	      1206 retries/100writes	      2524 success	        34.26 success/s
+BenchmarkContention/mysql/exchange/B4-shared-client-4          	   10000	   1484235 ns/op	       154.0 conflicts	         0 no-callback	         0 other-errors	     98091 p99-us	      9466 retries	        94.66 retries/100writes	      9846 success	       663.4 success/s
+BenchmarkContention/mysql/exchange/B4-shared-client-16         	   10000	   4013632 ns/op	      2571 conflicts	         0 no-callback	         0 other-errors	    197410 p99-us	     57203 retries	       572.0 retries/100writes	      7429 success	       185.1 success/s
+BenchmarkContention/mysql/exchange/B4-shared-client-64         	   10000	   7327823 ns/op	      7469 conflicts	         0 no-callback	         0 other-errors	    690664 p99-us	    119688 retries	      1197 retries/100writes	      2531 success	        34.54 success/s
+PASS
+
+# redis_approve_after_1.txt
+goos: linux
+goarch: arm64
+BenchmarkContention/redis/approve/B0-4          	   10000	    513242 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	      9765 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1948 success/s
+BenchmarkContention/redis/approve/B0-16         	   10000	    701372 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     33696 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1426 success/s
+BenchmarkContention/redis/approve/B0-64         	   10000	    486164 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     60808 p99-us	         0 retries	         0 retries/100writes	     10000 success	      2057 success/s
+BenchmarkContention/redis/approve/B1-4          	   10000	    419132 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	      7688 p99-us	         0 retries	         0 retries/100writes	     10000 success	      2386 success/s
+BenchmarkContention/redis/approve/B1-16         	   10000	    559409 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     27727 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1788 success/s
+BenchmarkContention/redis/approve/B1-64         	   10000	    469111 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     68708 p99-us	         0 retries	         0 retries/100writes	     10000 success	      2132 success/s
+BenchmarkContention/redis/approve/B2-4          	   10000	    763585 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     28812 p99-us	     11255 retries	       112.5 retries/100writes	     10000 success	      1310 success/s
+BenchmarkContention/redis/approve/B2-16         	   10000	   2203191 ns/op	       645.0 conflicts	         0 no-callback	         0 other-errors	    196934 p99-us	     46204 retries	       462.0 retries/100writes	      9355 success	       424.6 success/s
+BenchmarkContention/redis/approve/B2-64         	   10000	   4995657 ns/op	      5057 conflicts	         0 no-callback	         0 other-errors	   1106984 p99-us	    100885 retries	      1009 retries/100writes	      4943 success	        98.95 success/s
+BenchmarkContention/redis/approve/B3-4          	   10000	   1011600 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     45352 p99-us	     11384 retries	       113.8 retries/100writes	     10000 success	       988.5 success/s
+BenchmarkContention/redis/approve/B3-16         	   10000	   2138506 ns/op	       672.0 conflicts	         0 no-callback	         0 other-errors	    165229 p99-us	     45767 retries	       457.7 retries/100writes	      9328 success	       436.2 success/s
+BenchmarkContention/redis/approve/B3-64         	   10000	   3744632 ns/op	      5176 conflicts	         0 no-callback	         0 other-errors	    619803 p99-us	    103108 retries	      1031 retries/100writes	      4824 success	       128.8 success/s
+PASS
+
+# redis_exchange_after_1.txt
+goos: linux
+goarch: arm64
+BenchmarkContention/redis/exchange/B0-4          	   10000	    700142 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     13724 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1428 success/s
+BenchmarkContention/redis/exchange/B0-16         	   10000	    705208 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     37085 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1418 success/s
+BenchmarkContention/redis/exchange/B0-64         	   10000	    695126 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     97435 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1439 success/s
+BenchmarkContention/redis/exchange/B1-4          	   10000	    745706 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     17591 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1341 success/s
+BenchmarkContention/redis/exchange/B1-16         	   10000	    831695 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     41379 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1202 success/s
+BenchmarkContention/redis/exchange/B1-64         	   10000	    796934 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	    130946 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1255 success/s
+BenchmarkContention/redis/exchange/B2-4          	   10000	   1578096 ns/op	         2.000 conflicts	         0 no-callback	         0 other-errors	     59689 p99-us	      8741 retries	        87.41 retries/100writes	      9998 success	       633.5 success/s
+BenchmarkContention/redis/exchange/B2-16         	   10000	   3359847 ns/op	       661.0 conflicts	         0 no-callback	         0 other-errors	    345771 p99-us	     40406 retries	       404.1 retries/100writes	      9339 success	       278.0 success/s
+BenchmarkContention/redis/exchange/B2-64         	   10000	   5461825 ns/op	      4782 conflicts	         0 no-callback	         0 other-errors	    942046 p99-us	    104754 retries	      1048 retries/100writes	      5218 success	        95.54 success/s
+BenchmarkContention/redis/exchange/B3-4          	   10000	   1070227 ns/op	         4.000 conflicts	         0 no-callback	         0 other-errors	     40018 p99-us	      9360 retries	        93.60 retries/100writes	      9996 success	       934.0 success/s
+BenchmarkContention/redis/exchange/B3-16         	   10000	   2564177 ns/op	       592.0 conflicts	         0 no-callback	         0 other-errors	    244488 p99-us	     38793 retries	       387.9 retries/100writes	      9408 success	       366.9 success/s
+BenchmarkContention/redis/exchange/B3-64         	   10000	   4926358 ns/op	      4748 conflicts	         0 no-callback	         0 other-errors	    858727 p99-us	    103643 retries	      1036 retries/100writes	      5252 success	       106.6 success/s
+BenchmarkContention/redis/exchange/B4-4          	   10000	    940071 ns/op	         1.000 conflicts	         0 no-callback	         0 other-errors	     29074 p99-us	      9859 retries	        98.59 retries/100writes	      9999 success	      1064 success/s
+BenchmarkContention/redis/exchange/B4-16         	   10000	   2810510 ns/op	       502.0 conflicts	         0 no-callback	         0 other-errors	    247569 p99-us	     40301 retries	       403.0 retries/100writes	      9498 success	       337.9 success/s
+BenchmarkContention/redis/exchange/B4-64         	   10000	   5070287 ns/op	      4512 conflicts	         0 no-callback	         0 other-errors	    862876 p99-us	    103376 retries	      1034 retries/100writes	      5488 success	       108.2 success/s
+BenchmarkContention/redis/exchange/B4-shared-client-4          	   10000	   1407712 ns/op	         3.000 conflicts	         0 no-callback	         0 other-errors	     51369 p99-us	      9251 retries	        92.51 retries/100writes	      9997 success	       710.2 success/s
+BenchmarkContention/redis/exchange/B4-shared-client-16         	   10000	   3192620 ns/op	       666.0 conflicts	         0 no-callback	         0 other-errors	    237240 p99-us	     41436 retries	       414.4 retries/100writes	      9334 success	       292.4 success/s
+BenchmarkContention/redis/exchange/B4-shared-client-64         	   10000	   4528825 ns/op	      4677 conflicts	         0 no-callback	         0 other-errors	    670587 p99-us	    103222 retries	      1032 retries/100writes	      5323 success	       117.5 success/s
+PASS
+
+# redis_approve_after_2.txt
+goos: linux
+goarch: arm64
+BenchmarkContention/redis/approve/B0-4          	   10000	    543517 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	      8361 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1840 success/s
+BenchmarkContention/redis/approve/B0-16         	   10000	    809271 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     46415 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1236 success/s
+BenchmarkContention/redis/approve/B0-64         	   10000	    623884 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	    103627 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1603 success/s
+BenchmarkContention/redis/approve/B1-4          	   10000	    532215 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     10748 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1879 success/s
+BenchmarkContention/redis/approve/B1-16         	   10000	    898397 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	    101956 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1113 success/s
+BenchmarkContention/redis/approve/B1-64         	   10000	    593009 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     74441 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1686 success/s
+BenchmarkContention/redis/approve/B2-4          	   10000	   1038675 ns/op	         1.000 conflicts	         0 no-callback	         0 other-errors	     39258 p99-us	     12529 retries	       125.3 retries/100writes	      9999 success	       962.7 success/s
+BenchmarkContention/redis/approve/B2-16         	   10000	   2231065 ns/op	       735.0 conflicts	         0 no-callback	         0 other-errors	    150709 p99-us	     50930 retries	       509.3 retries/100writes	      9265 success	       415.3 success/s
+BenchmarkContention/redis/approve/B2-64         	   10000	   3471702 ns/op	      5350 conflicts	         0 no-callback	         0 other-errors	    457343 p99-us	    105338 retries	      1053 retries/100writes	      4650 success	       133.9 success/s
+BenchmarkContention/redis/approve/B3-4          	   10000	    884071 ns/op	         2.000 conflicts	         0 no-callback	         0 other-errors	     32753 p99-us	     12723 retries	       127.2 retries/100writes	      9998 success	      1131 success/s
+BenchmarkContention/redis/approve/B3-16         	   10000	   2145352 ns/op	       747.0 conflicts	         0 no-callback	         0 other-errors	    153239 p99-us	     49205 retries	       492.1 retries/100writes	      9253 success	       431.3 success/s
+BenchmarkContention/redis/approve/B3-64         	   10000	   3293220 ns/op	      5180 conflicts	         0 no-callback	         0 other-errors	    430200 p99-us	    103465 retries	      1035 retries/100writes	      4820 success	       146.4 success/s
+PASS
+
+# redis_exchange_after_2.txt
+goos: linux
+goarch: arm64
+BenchmarkContention/redis/exchange/B0-4          	   10000	    825780 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     19097 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1211 success/s
+BenchmarkContention/redis/exchange/B0-16         	   10000	   5551899 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	    528266 p99-us	         0 retries	         0 retries/100writes	     10000 success	       180.1 success/s
+BenchmarkContention/redis/exchange/B0-64         	   10000	   7584767 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	   1535763 p99-us	         0 retries	         0 retries/100writes	     10000 success	       131.8 success/s
+BenchmarkContention/redis/exchange/B1-4          	   10000	   1317538 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     69191 p99-us	         0 retries	         0 retries/100writes	     10000 success	       759.0 success/s
+BenchmarkContention/redis/exchange/B1-16         	   10000	    842460 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     64101 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1187 success/s
+BenchmarkContention/redis/exchange/B1-64         	   10000	    742886 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	    154576 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1346 success/s
+BenchmarkContention/redis/exchange/B2-4          	   10000	   1394528 ns/op	         3.000 conflicts	         0 no-callback	         0 other-errors	     61022 p99-us	      8631 retries	        86.31 retries/100writes	      9997 success	       716.9 success/s
+BenchmarkContention/redis/exchange/B2-16         	   10000	   4183065 ns/op	       685.0 conflicts	         0 no-callback	         0 other-errors	    434333 p99-us	     40745 retries	       407.4 retries/100writes	      9315 success	       222.7 success/s
+BenchmarkContention/redis/exchange/B2-64         	   10000	   5616715 ns/op	      4723 conflicts	         0 no-callback	         0 other-errors	   1151526 p99-us	    103583 retries	      1036 retries/100writes	      5277 success	        93.95 success/s
+BenchmarkContention/redis/exchange/B3-4          	   10000	    930872 ns/op	         5.000 conflicts	         0 no-callback	         0 other-errors	     35770 p99-us	      8919 retries	        89.19 retries/100writes	      9995 success	      1074 success/s
+BenchmarkContention/redis/exchange/B3-16         	   10000	   1980290 ns/op	       506.0 conflicts	         0 no-callback	         0 other-errors	    162362 p99-us	     37466 retries	       374.7 retries/100writes	      9494 success	       479.4 success/s
+BenchmarkContention/redis/exchange/B3-64         	   10000	   3624222 ns/op	      4488 conflicts	         0 no-callback	         0 other-errors	    452306 p99-us	    101126 retries	      1011 retries/100writes	      5512 success	       152.1 success/s
+BenchmarkContention/redis/exchange/B4-4          	   10000	    776770 ns/op	         4.000 conflicts	         0 no-callback	         0 other-errors	     25907 p99-us	      8947 retries	        89.47 retries/100writes	      9996 success	      1287 success/s
+BenchmarkContention/redis/exchange/B4-16         	   10000	   1605745 ns/op	       393.0 conflicts	         0 no-callback	         0 other-errors	    138532 p99-us	     34994 retries	       349.9 retries/100writes	      9607 success	       598.3 success/s
+BenchmarkContention/redis/exchange/B4-64         	   10000	   3159160 ns/op	      4137 conflicts	         0 no-callback	         0 other-errors	    414535 p99-us	     97922 retries	       979.2 retries/100writes	      5863 success	       185.6 success/s
+BenchmarkContention/redis/exchange/B4-shared-client-4          	   10000	    610488 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     20089 p99-us	      8196 retries	        81.96 retries/100writes	     10000 success	      1638 success/s
+BenchmarkContention/redis/exchange/B4-shared-client-16         	   10000	   2193312 ns/op	       521.0 conflicts	         0 no-callback	         0 other-errors	    187666 p99-us	     38573 retries	       385.7 retries/100writes	      9479 success	       432.2 success/s
+BenchmarkContention/redis/exchange/B4-shared-client-64         	   10000	   3991987 ns/op	      4515 conflicts	         0 no-callback	         0 other-errors	    521655 p99-us	    100992 retries	      1010 retries/100writes	      5485 success	       137.4 success/s
+PASS
+
+# redis_approve_after_3.txt
+goos: linux
+goarch: arm64
+BenchmarkContention/redis/approve/B0-4          	   10000	    382182 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	      5646 p99-us	         0 retries	         0 retries/100writes	     10000 success	      2617 success/s
+BenchmarkContention/redis/approve/B0-16         	   10000	    444723 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     15888 p99-us	         0 retries	         0 retries/100writes	     10000 success	      2249 success/s
+BenchmarkContention/redis/approve/B0-64         	   10000	    384156 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     44044 p99-us	         0 retries	         0 retries/100writes	     10000 success	      2603 success/s
+BenchmarkContention/redis/approve/B1-4          	   10000	    325179 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	      5580 p99-us	         0 retries	         0 retries/100writes	     10000 success	      3075 success/s
+BenchmarkContention/redis/approve/B1-16         	   10000	    356028 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     13243 p99-us	         0 retries	         0 retries/100writes	     10000 success	      2809 success/s
+BenchmarkContention/redis/approve/B1-64         	   10000	    335691 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     38108 p99-us	         0 retries	         0 retries/100writes	     10000 success	      2979 success/s
+BenchmarkContention/redis/approve/B2-4          	   10000	    518554 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     20517 p99-us	     10236 retries	       102.4 retries/100writes	     10000 success	      1928 success/s
+BenchmarkContention/redis/approve/B2-16         	   10000	   1485826 ns/op	       556.0 conflicts	         0 no-callback	         0 other-errors	    125969 p99-us	     43091 retries	       430.9 retries/100writes	      9444 success	       635.6 success/s
+BenchmarkContention/redis/approve/B2-64         	   10000	   3764962 ns/op	      5549 conflicts	         0 no-callback	         0 other-errors	    490764 p99-us	    108496 retries	      1085 retries/100writes	      4451 success	       118.2 success/s
+BenchmarkContention/redis/approve/B3-4          	   10000	   1033937 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     37682 p99-us	     12411 retries	       124.1 retries/100writes	     10000 success	       967.2 success/s
+BenchmarkContention/redis/approve/B3-16         	   10000	   1667475 ns/op	       558.0 conflicts	         0 no-callback	         0 other-errors	    138879 p99-us	     44169 retries	       441.7 retries/100writes	      9442 success	       566.2 success/s
+BenchmarkContention/redis/approve/B3-64         	   10000	   2217432 ns/op	      4753 conflicts	         0 no-callback	         0 other-errors	    280831 p99-us	     99391 retries	       993.9 retries/100writes	      5247 success	       236.6 success/s
+PASS
+
+# redis_exchange_after_3.txt
+goos: linux
+goarch: arm64
+BenchmarkContention/redis/exchange/B0-4          	   10000	    317019 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	      4384 p99-us	         0 retries	         0 retries/100writes	     10000 success	      3154 success/s
+BenchmarkContention/redis/exchange/B0-16         	   10000	    371189 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     13300 p99-us	         0 retries	         0 retries/100writes	     10000 success	      2694 success/s
+BenchmarkContention/redis/exchange/B0-64         	   10000	    343054 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     36864 p99-us	         0 retries	         0 retries/100writes	     10000 success	      2915 success/s
+BenchmarkContention/redis/exchange/B1-4          	   10000	    316992 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	      4595 p99-us	         0 retries	         0 retries/100writes	     10000 success	      3155 success/s
+BenchmarkContention/redis/exchange/B1-16         	   10000	    347908 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     11718 p99-us	         0 retries	         0 retries/100writes	     10000 success	      2874 success/s
+BenchmarkContention/redis/exchange/B1-64         	   10000	    332986 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     35571 p99-us	         0 retries	         0 retries/100writes	     10000 success	      3003 success/s
+BenchmarkContention/redis/exchange/B2-4          	   10000	    494247 ns/op	         1.000 conflicts	         0 no-callback	         0 other-errors	     16583 p99-us	      7858 retries	        78.58 retries/100writes	      9999 success	      2023 success/s
+BenchmarkContention/redis/exchange/B2-16         	   10000	   1315649 ns/op	       421.0 conflicts	         0 no-callback	         0 other-errors	    123507 p99-us	     33790 retries	       337.9 retries/100writes	      9579 success	       728.1 success/s
+BenchmarkContention/redis/exchange/B2-64         	   10000	   2360413 ns/op	      4030 conflicts	         0 no-callback	         0 other-errors	    288201 p99-us	     95283 retries	       952.8 retries/100writes	      5970 success	       252.9 success/s
+BenchmarkContention/redis/exchange/B3-4          	   10000	    504048 ns/op	         2.000 conflicts	         0 no-callback	         0 other-errors	     16194 p99-us	      7581 retries	        75.81 retries/100writes	      9998 success	      1984 success/s
+BenchmarkContention/redis/exchange/B3-16         	   10000	   1252431 ns/op	       356.0 conflicts	         0 no-callback	         0 other-errors	    123086 p99-us	     32383 retries	       323.8 retries/100writes	      9644 success	       770.0 success/s
+BenchmarkContention/redis/exchange/B3-64         	   10000	   2335117 ns/op	      4046 conflicts	         0 no-callback	         0 other-errors	    294728 p99-us	     94579 retries	       945.8 retries/100writes	      5954 success	       255.0 success/s
+BenchmarkContention/redis/exchange/B4-4          	   10000	    524648 ns/op	         1.000 conflicts	         0 no-callback	         0 other-errors	     16872 p99-us	      7982 retries	        79.82 retries/100writes	      9999 success	      1906 success/s
+BenchmarkContention/redis/exchange/B4-16         	   10000	   1365646 ns/op	       314.0 conflicts	         0 no-callback	         0 other-errors	    126365 p99-us	     33918 retries	       339.2 retries/100writes	      9686 success	       709.3 success/s
+BenchmarkContention/redis/exchange/B4-64         	   10000	   2009643 ns/op	      3862 conflicts	         0 no-callback	         0 other-errors	    263824 p99-us	     95901 retries	       959.0 retries/100writes	      6138 success	       305.4 success/s
+BenchmarkContention/redis/exchange/B4-shared-client-4          	   10000	    477998 ns/op	         3.000 conflicts	         0 no-callback	         0 other-errors	     17201 p99-us	      8714 retries	        87.14 retries/100writes	      9997 success	      2091 success/s
+BenchmarkContention/redis/exchange/B4-shared-client-16         	   10000	   1018020 ns/op	       339.0 conflicts	         0 no-callback	         0 other-errors	    103465 p99-us	     34131 retries	       341.3 retries/100writes	      9661 success	       949.0 success/s
+BenchmarkContention/redis/exchange/B4-shared-client-64         	   10000	   1693607 ns/op	      3941 conflicts	         0 no-callback	         0 other-errors	    209287 p99-us	     95319 retries	       953.2 retries/100writes	      6059 success	       357.8 success/s
+PASS
+
+# redis-cluster_approve_after_1.txt
+goos: linux
+goarch: arm64
+BenchmarkContention/redis-cluster/approve/B0-4          	   10000	    418264 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	      7216 p99-us	         0 retries	         0 retries/100writes	     10000 success	      2391 success/s
+BenchmarkContention/redis-cluster/approve/B0-16         	   10000	    500653 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     18377 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1997 success/s
+BenchmarkContention/redis-cluster/approve/B0-64         	   10000	    696147 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	    132943 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1436 success/s
+BenchmarkContention/redis-cluster/approve/B1-4          	   10000	    491888 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	      9982 p99-us	         0 retries	         0 retries/100writes	     10000 success	      2033 success/s
+BenchmarkContention/redis-cluster/approve/B1-16         	   10000	    440666 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     18780 p99-us	         0 retries	         0 retries/100writes	     10000 success	      2269 success/s
+BenchmarkContention/redis-cluster/approve/B1-64         	   10000	    446749 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     63516 p99-us	         0 retries	         0 retries/100writes	     10000 success	      2238 success/s
+BenchmarkContention/redis-cluster/approve/B2-4          	   10000	    696153 ns/op	         1.000 conflicts	         0 no-callback	         0 other-errors	     26862 p99-us	     11177 retries	       111.8 retries/100writes	      9999 success	      1436 success/s
+BenchmarkContention/redis-cluster/approve/B2-16         	   10000	   1656094 ns/op	       564.0 conflicts	         0 no-callback	         0 other-errors	    143609 p99-us	     45303 retries	       453.0 retries/100writes	      9436 success	       569.8 success/s
+BenchmarkContention/redis-cluster/approve/B2-64         	   10000	   3905260 ns/op	      5478 conflicts	         0 no-callback	         0 other-errors	    616161 p99-us	    105619 retries	      1056 retries/100writes	      4522 success	       115.8 success/s
+BenchmarkContention/redis-cluster/approve/B3-4          	   10000	   1562826 ns/op	         5.000 conflicts	         0 no-callback	         0 other-errors	     86539 p99-us	     11119 retries	       111.2 retries/100writes	      9995 success	       639.5 success/s
+BenchmarkContention/redis-cluster/approve/B3-16         	   10000	   2422171 ns/op	       731.0 conflicts	         0 no-callback	         0 other-errors	    235635 p99-us	     46316 retries	       463.2 retries/100writes	      9269 success	       382.7 success/s
+BenchmarkContention/redis-cluster/approve/B3-64         	   10000	   3609925 ns/op	      5263 conflicts	         0 no-callback	         0 other-errors	    602894 p99-us	    102971 retries	      1030 retries/100writes	      4737 success	       131.2 success/s
+PASS
+
+# redis-cluster_exchange_after_1.txt
+goos: linux
+goarch: arm64
+BenchmarkContention/redis-cluster/exchange/B0-4          	   10000	    628047 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     14061 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1592 success/s
+BenchmarkContention/redis-cluster/exchange/B0-16         	   10000	    660445 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     22350 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1514 success/s
+BenchmarkContention/redis-cluster/exchange/B0-64         	   10000	    692008 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	    134261 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1445 success/s
+BenchmarkContention/redis-cluster/exchange/B1-4          	   10000	    588403 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	      8538 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1700 success/s
+BenchmarkContention/redis-cluster/exchange/B1-16         	   10000	    712378 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     36013 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1404 success/s
+BenchmarkContention/redis-cluster/exchange/B1-64         	   10000	    569597 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     66152 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1756 success/s
+BenchmarkContention/redis-cluster/exchange/B2-4          	   10000	    783733 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     27061 p99-us	      9320 retries	        93.20 retries/100writes	     10000 success	      1276 success/s
+BenchmarkContention/redis-cluster/exchange/B2-16         	   10000	   2425709 ns/op	       652.0 conflicts	         0 no-callback	         0 other-errors	    217950 p99-us	     40003 retries	       400.0 retries/100writes	      9348 success	       385.4 success/s
+BenchmarkContention/redis-cluster/exchange/B2-64         	   10000	   6461688 ns/op	      4967 conflicts	         0 no-callback	         0 other-errors	   1112967 p99-us	    105780 retries	      1058 retries/100writes	      5033 success	        77.89 success/s
+BenchmarkContention/redis-cluster/exchange/B3-4          	   10000	   1063807 ns/op	         6.000 conflicts	         0 no-callback	         0 other-errors	     44915 p99-us	      9061 retries	        90.61 retries/100writes	      9994 success	       939.5 success/s
+BenchmarkContention/redis-cluster/exchange/B3-16         	   10000	   3154711 ns/op	       705.0 conflicts	         0 no-callback	         0 other-errors	    306384 p99-us	     40432 retries	       404.3 retries/100writes	      9295 success	       294.6 success/s
+BenchmarkContention/redis-cluster/exchange/B3-64         	   10000	   4933896 ns/op	      4826 conflicts	         0 no-callback	         0 other-errors	    699703 p99-us	    105954 retries	      1060 retries/100writes	      5174 success	       104.9 success/s
+BenchmarkContention/redis-cluster/exchange/B4-4          	   10000	    826099 ns/op	         1.000 conflicts	         0 no-callback	         0 other-errors	     24728 p99-us	      9687 retries	        96.87 retries/100writes	      9999 success	      1210 success/s
+BenchmarkContention/redis-cluster/exchange/B4-16         	   10000	   2917365 ns/op	       510.0 conflicts	         0 no-callback	         0 other-errors	    229563 p99-us	     41402 retries	       414.0 retries/100writes	      9490 success	       325.3 success/s
+BenchmarkContention/redis-cluster/exchange/B4-64         	   10000	   5106491 ns/op	      4680 conflicts	         0 no-callback	         0 other-errors	    997295 p99-us	    106762 retries	      1068 retries/100writes	      5320 success	       104.2 success/s
+BenchmarkContention/redis-cluster/exchange/B4-shared-client-4          	   10000	    907578 ns/op	         8.000 conflicts	         0 no-callback	         0 other-errors	     33541 p99-us	      9515 retries	        95.15 retries/100writes	      9992 success	      1101 success/s
+BenchmarkContention/redis-cluster/exchange/B4-shared-client-16         	   10000	   2808987 ns/op	       625.0 conflicts	         0 no-callback	         0 other-errors	    252364 p99-us	     39695 retries	       396.9 retries/100writes	      9375 success	       333.8 success/s
+BenchmarkContention/redis-cluster/exchange/B4-shared-client-64         	   10000	   5358884 ns/op	      4914 conflicts	         0 no-callback	         0 other-errors	    787161 p99-us	    106244 retries	      1062 retries/100writes	      5086 success	        94.91 success/s
+PASS
+
+# redis-cluster_approve_after_2.txt
+goos: linux
+goarch: arm64
+BenchmarkContention/redis-cluster/approve/B0-4          	   10000	    623023 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     11149 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1605 success/s
+BenchmarkContention/redis-cluster/approve/B0-16         	   10000	    646464 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     25784 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1547 success/s
+BenchmarkContention/redis-cluster/approve/B0-64         	   10000	    499037 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     56312 p99-us	         0 retries	         0 retries/100writes	     10000 success	      2004 success/s
+BenchmarkContention/redis-cluster/approve/B1-4          	   10000	    514668 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     10338 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1943 success/s
+BenchmarkContention/redis-cluster/approve/B1-16         	   10000	    452121 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     17925 p99-us	         0 retries	         0 retries/100writes	     10000 success	      2212 success/s
+BenchmarkContention/redis-cluster/approve/B1-64         	   10000	    511770 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     57146 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1954 success/s
+BenchmarkContention/redis-cluster/approve/B2-4          	   10000	   1070736 ns/op	         4.000 conflicts	         0 no-callback	         0 other-errors	     39327 p99-us	     12319 retries	       123.2 retries/100writes	      9996 success	       933.6 success/s
+BenchmarkContention/redis-cluster/approve/B2-16         	   10000	   2432950 ns/op	       792.0 conflicts	         0 no-callback	         0 other-errors	    168786 p99-us	     52015 retries	       520.1 retries/100writes	      9208 success	       378.5 success/s
+BenchmarkContention/redis-cluster/approve/B2-64         	   10000	   4236513 ns/op	      5628 conflicts	         0 no-callback	         0 other-errors	    614190 p99-us	    108207 retries	      1082 retries/100writes	      4372 success	       103.2 success/s
+BenchmarkContention/redis-cluster/approve/B3-4          	   10000	    841171 ns/op	         3.000 conflicts	         0 no-callback	         0 other-errors	     30777 p99-us	     12838 retries	       128.4 retries/100writes	      9997 success	      1188 success/s
+BenchmarkContention/redis-cluster/approve/B3-16         	   10000	   2003281 ns/op	       709.0 conflicts	         0 no-callback	         0 other-errors	    141615 p99-us	     49383 retries	       493.8 retries/100writes	      9291 success	       463.8 success/s
+BenchmarkContention/redis-cluster/approve/B3-64         	   10000	   3456202 ns/op	      5517 conflicts	         0 no-callback	         0 other-errors	    446001 p99-us	    107609 retries	      1076 retries/100writes	      4483 success	       129.7 success/s
+PASS
+
+# redis-cluster_exchange_after_2.txt
+goos: linux
+goarch: arm64
+BenchmarkContention/redis-cluster/exchange/B0-4          	   10000	    564591 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     11068 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1771 success/s
+BenchmarkContention/redis-cluster/exchange/B0-16         	   10000	    922994 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     61230 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1083 success/s
+BenchmarkContention/redis-cluster/exchange/B0-64         	   10000	   1062366 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	    223144 p99-us	         0 retries	         0 retries/100writes	     10000 success	       941.3 success/s
+BenchmarkContention/redis-cluster/exchange/B1-4          	   10000	    755796 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     19417 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1323 success/s
+BenchmarkContention/redis-cluster/exchange/B1-16         	   10000	   2387665 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	    277108 p99-us	         0 retries	         0 retries/100writes	     10000 success	       418.8 success/s
+BenchmarkContention/redis-cluster/exchange/B1-64         	   10000	   2126641 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	    740601 p99-us	         0 retries	         0 retries/100writes	     10000 success	       470.2 success/s
+BenchmarkContention/redis-cluster/exchange/B2-4          	   10000	   7028316 ns/op	         5.000 conflicts	         0 no-callback	         0 other-errors	    376366 p99-us	     11011 retries	       110.1 retries/100writes	      9995 success	       142.2 success/s
+BenchmarkContention/redis-cluster/exchange/B2-16         	   10000	   8159074 ns/op	       779.0 conflicts	         0 no-callback	         0 other-errors	   1319952 p99-us	     43250 retries	       432.5 retries/100writes	      9221 success	       113.0 success/s
+BenchmarkContention/redis-cluster/exchange/B2-64         	   10000	  14474540 ns/op	      4669 conflicts	         0 no-callback	         0 other-errors	   7995064 p99-us	     99890 retries	       998.9 retries/100writes	      5331 success	        36.83 success/s
+BenchmarkContention/redis-cluster/exchange/B3-4          	   10000	   1192180 ns/op	         1.000 conflicts	         0 no-callback	         0 other-errors	     46608 p99-us	      9042 retries	        90.42 retries/100writes	      9999 success	       838.7 success/s
+BenchmarkContention/redis-cluster/exchange/B3-16         	   10000	   2764975 ns/op	       644.0 conflicts	         0 no-callback	         0 other-errors	    248486 p99-us	     39803 retries	       398.0 retries/100writes	      9356 success	       338.4 success/s
+BenchmarkContention/redis-cluster/exchange/B3-64         	   10000	   5275767 ns/op	      4836 conflicts	         0 no-callback	         0 other-errors	   1092000 p99-us	    104634 retries	      1046 retries/100writes	      5164 success	        97.88 success/s
+BenchmarkContention/redis-cluster/exchange/B4-4          	   10000	    746579 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     26237 p99-us	      8851 retries	        88.51 retries/100writes	     10000 success	      1339 success/s
+BenchmarkContention/redis-cluster/exchange/B4-16         	   10000	   2007503 ns/op	       413.0 conflicts	         0 no-callback	         0 other-errors	    160973 p99-us	     38778 retries	       387.8 retries/100writes	      9587 success	       477.6 success/s
+BenchmarkContention/redis-cluster/exchange/B4-64         	   10000	   3833855 ns/op	      4466 conflicts	         0 no-callback	         0 other-errors	    473437 p99-us	    103343 retries	      1033 retries/100writes	      5534 success	       144.3 success/s
+BenchmarkContention/redis-cluster/exchange/B4-shared-client-4          	   10000	    556508 ns/op	         3.000 conflicts	         0 no-callback	         0 other-errors	     20412 p99-us	      8099 retries	        80.99 retries/100writes	      9997 success	      1796 success/s
+BenchmarkContention/redis-cluster/exchange/B4-shared-client-16         	   10000	   1303050 ns/op	       440.0 conflicts	         0 no-callback	         0 other-errors	    120089 p99-us	     35423 retries	       354.2 retries/100writes	      9560 success	       733.7 success/s
+BenchmarkContention/redis-cluster/exchange/B4-shared-client-64         	   10000	   3013430 ns/op	      4513 conflicts	         0 no-callback	         0 other-errors	    372002 p99-us	    102482 retries	      1025 retries/100writes	      5487 success	       182.1 success/s
+PASS
+
+# redis-cluster_approve_after_3.txt
+goos: linux
+goarch: arm64
+BenchmarkContention/redis-cluster/approve/B0-4          	   10000	    497878 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	      7826 p99-us	         0 retries	         0 retries/100writes	     10000 success	      2009 success/s
+BenchmarkContention/redis-cluster/approve/B0-16         	   10000	    521831 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     18524 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1916 success/s
+BenchmarkContention/redis-cluster/approve/B0-64         	   10000	    503528 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     75843 p99-us	         0 retries	         0 retries/100writes	     10000 success	      1986 success/s
+BenchmarkContention/redis-cluster/approve/B1-4          	   10000	    390342 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	      6362 p99-us	         0 retries	         0 retries/100writes	     10000 success	      2562 success/s
+BenchmarkContention/redis-cluster/approve/B1-16         	   10000	    393012 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     13411 p99-us	         0 retries	         0 retries/100writes	     10000 success	      2544 success/s
+BenchmarkContention/redis-cluster/approve/B1-64         	   10000	    407074 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     41824 p99-us	         0 retries	         0 retries/100writes	     10000 success	      2457 success/s
+BenchmarkContention/redis-cluster/approve/B2-4          	   10000	    665549 ns/op	         2.000 conflicts	         0 no-callback	         0 other-errors	     25110 p99-us	     11781 retries	       117.8 retries/100writes	      9998 success	      1502 success/s
+BenchmarkContention/redis-cluster/approve/B2-16         	   10000	   1388279 ns/op	       562.0 conflicts	         0 no-callback	         0 other-errors	    117006 p99-us	     45089 retries	       450.9 retries/100writes	      9438 success	       679.8 success/s
+BenchmarkContention/redis-cluster/approve/B2-64         	   10000	   3211169 ns/op	      5504 conflicts	         0 no-callback	         0 other-errors	    743209 p99-us	    106930 retries	      1069 retries/100writes	      4496 success	       140.0 success/s
+BenchmarkContention/redis-cluster/approve/B3-4          	   10000	    604003 ns/op	         1.000 conflicts	         0 no-callback	         0 other-errors	     21250 p99-us	     11244 retries	       112.4 retries/100writes	      9999 success	      1655 success/s
+BenchmarkContention/redis-cluster/approve/B3-16         	   10000	   1082371 ns/op	       421.0 conflicts	         0 no-callback	         0 other-errors	    102244 p99-us	     42584 retries	       425.8 retries/100writes	      9579 success	       885.0 success/s
+BenchmarkContention/redis-cluster/approve/B3-64         	   10000	   2040478 ns/op	      5036 conflicts	         0 no-callback	         0 other-errors	    281929 p99-us	    101426 retries	      1014 retries/100writes	      4964 success	       243.3 success/s
+PASS
+
+# redis-cluster_exchange_after_3.txt
+goos: linux
+goarch: arm64
+BenchmarkContention/redis-cluster/exchange/B0-4          	   10000	    345305 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	      5385 p99-us	         0 retries	         0 retries/100writes	     10000 success	      2896 success/s
+BenchmarkContention/redis-cluster/exchange/B0-16         	   10000	    379777 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     13080 p99-us	         0 retries	         0 retries/100writes	     10000 success	      2633 success/s
+BenchmarkContention/redis-cluster/exchange/B0-64         	   10000	    375358 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     37475 p99-us	         0 retries	         0 retries/100writes	     10000 success	      2664 success/s
+BenchmarkContention/redis-cluster/exchange/B1-4          	   10000	    312740 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	      4063 p99-us	         0 retries	         0 retries/100writes	     10000 success	      3198 success/s
+BenchmarkContention/redis-cluster/exchange/B1-16         	   10000	    304432 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	      9306 p99-us	         0 retries	         0 retries/100writes	     10000 success	      3285 success/s
+BenchmarkContention/redis-cluster/exchange/B1-64         	   10000	    311915 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     29029 p99-us	         0 retries	         0 retries/100writes	     10000 success	      3206 success/s
+BenchmarkContention/redis-cluster/exchange/B2-4          	   10000	    514756 ns/op	         0 conflicts	         0 no-callback	         0 other-errors	     18518 p99-us	      8247 retries	        82.47 retries/100writes	     10000 success	      1943 success/s
+BenchmarkContention/redis-cluster/exchange/B2-16         	   10000	    992754 ns/op	       350.0 conflicts	         0 no-callback	         0 other-errors	    102738 p99-us	     33163 retries	       331.6 retries/100writes	      9650 success	       972.0 success/s
+BenchmarkContention/redis-cluster/exchange/B2-64         	   10000	   2389434 ns/op	      4416 conflicts	         0 no-callback	         0 other-errors	    270701 p99-us	    103222 retries	      1032 retries/100writes	      5584 success	       233.7 success/s
+BenchmarkContention/redis-cluster/exchange/B3-4          	   10000	    480781 ns/op	         4.000 conflicts	         0 no-callback	         0 other-errors	     18604 p99-us	      7624 retries	        76.24 retries/100writes	      9996 success	      2079 success/s
+BenchmarkContention/redis-cluster/exchange/B3-16         	   10000	    994876 ns/op	       341.0 conflicts	         0 no-callback	         0 other-errors	    104585 p99-us	     32202 retries	       322.0 retries/100writes	      9659 success	       970.9 success/s
+BenchmarkContention/redis-cluster/exchange/B3-64         	   10000	   2380202 ns/op	      4314 conflicts	         0 no-callback	         0 other-errors	    276042 p99-us	    100949 retries	      1009 retries/100writes	      5686 success	       238.9 success/s
+BenchmarkContention/redis-cluster/exchange/B4-4          	   10000	    527906 ns/op	         1.000 conflicts	         0 no-callback	         0 other-errors	     15778 p99-us	      8278 retries	        82.78 retries/100writes	      9999 success	      1894 success/s
+BenchmarkContention/redis-cluster/exchange/B4-16         	   10000	   1171980 ns/op	       315.0 conflicts	         0 no-callback	         0 other-errors	    109600 p99-us	     34366 retries	       343.7 retries/100writes	      9685 success	       826.4 success/s
+BenchmarkContention/redis-cluster/exchange/B4-64         	   10000	   2645620 ns/op	      4164 conflicts	         0 no-callback	         0 other-errors	    302109 p99-us	    100526 retries	      1005 retries/100writes	      5836 success	       220.6 success/s
+BenchmarkContention/redis-cluster/exchange/B4-shared-client-4          	   10000	    496410 ns/op	         1.000 conflicts	         0 no-callback	         0 other-errors	     17140 p99-us	      8112 retries	        81.12 retries/100writes	      9999 success	      2014 success/s
+BenchmarkContention/redis-cluster/exchange/B4-shared-client-16         	   10000	    989824 ns/op	       371.0 conflicts	         0 no-callback	         0 other-errors	    103596 p99-us	     31764 retries	       317.6 retries/100writes	      9629 success	       972.8 success/s
+BenchmarkContention/redis-cluster/exchange/B4-shared-client-64         	   10000	   2180894 ns/op	      4269 conflicts	         0 no-callback	         0 other-errors	    266740 p99-us	    100039 retries	      1000 retries/100writes	      5731 success	       262.8 success/s
+PASS

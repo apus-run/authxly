@@ -22,6 +22,10 @@ type WorkerConfig struct {
 	// StopOnError restores the former exit behavior for unhandled failures.
 	// OnError and successfully recorded outbox retries still allow Run to continue.
 	StopOnError bool
+	// Concurrency caps simultaneous callbacks per delivery queue in Run
+	// and RunOnce. Zero and one are serial. Values above 32 are invalid.
+	// Multiple callbacks may complete out of order. Cleanup stays serial.
+	Concurrency int
 }
 
 type WorkReport struct {

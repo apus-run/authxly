@@ -55,16 +55,24 @@ for dir in storage/db storage/rdb contrib/{authnly,authzly,oidcclient,zitadel} e
   run_mod "$dir"
 done
 
+# The adapter uses the new protocol.Host fields before the coordinated
+# release pins are available. Keep the independent check outside go.work.
 if [ "${AUTHXLY_PG:-0}" = "1" ]; then
   echo "==> [contrib/fosite] isolated PostgreSQL primary and replica"
   (
     cd "$ROOT_DIR/contrib/fosite"
+    if grep -Eq '^[[:space:]]+github.com/apus-run/authxly v1\.[01]\.' go.mod; then
+      export GOWORK="$ROOT_DIR/go.work"
+    fi
     # run.sh uses the local toolchain, so select the module's Go version first.
     GOROOT="$("$GO_BIN" env GOROOT)"
     export GOROOT PATH="$GOROOT/bin:$PATH"
     go vet -mod=readonly ./...
     bash run.sh -race
   )
+elif [ "$WORKSPACE" = off ] && grep -Eq '^[[:space:]]+github.com/apus-run/authxly v1\.[01]\.' "$ROOT_DIR/contrib/fosite/go.mod"; then
+  echo "==> [contrib/fosite] independent candidate modules"
+  python3 "$ROOT_DIR/scripts/preview.py"
 else
   # PostgreSQL fixtures call t.Skip outside the isolated cluster.
   run_mod "contrib/fosite"

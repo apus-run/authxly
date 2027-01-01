@@ -107,7 +107,9 @@ func (l Ledger) DeliverEvents(c context.Context, limit int, deliver model.Delive
 	if deliver == nil {
 		return 0, model.ErrInvalid
 	}
-	return l.drainWork(c, workEvents, limit, &batch{}, func(ctx context.Context, w workItem) error { return deliver(ctx, w.Event) })
+	return l.drainWork(c, workEvents, limit, &batch{}, func(ctx context.Context, w workItem) deliveryResult {
+		return deliveryResult{failure: deliver(ctx, w.Event)}
+	})
 }
 
 // OutboxOldest reports the timestamp at the live queue head. With managed
@@ -180,80 +182,22 @@ func (l Ledger) RetryLogouts(c context.Context, limit int, end model.EndSession)
 	if end == nil {
 		return 0, model.ErrInvalid
 	}
-	return l.endBatch(c, limit, &batch{}, end)
-}
-
-func (l Ledger) endBatch(c context.Context, limit int, b *batch, end model.EndSession) (int, error) {
-	return l.drainWork(c, workLogouts, limit, b, func(ctx context.Context, w workItem) error {
-		return l.RetryLogout(ctx, w.Ref, end)
+	return l.drainWork(c, workLogouts, limit, &batch{}, func(ctx context.Context, w workItem) deliveryResult {
+		return deliveryResult{failure: l.RetryLogout(ctx, w.Ref, end)}
 	})
 }
 
-// Claim just before delivery, so a slow callback cannot consume the
-// lease budget of other items in its batch. The initial size bounds work.
-func (l Ledger) drainWork(c context.Context, prefix string, limit int, b *batch, run func(context.Context, workItem) error) (int, error) {
-	if limit < 1 || limit > 1000 {
-		return 0, model.ErrInvalid
-	}
-	var budget int
-	if err := l.Store.View(c, func(r store.Reader) error {
-		n, e := r.QueueSize(c, prefix)
-		budget = int(min(n, uint64(limit)))
-		return e
-	}); err != nil {
-		return 0, err
-	}
-	for i := 0; i < budget; i++ {
-		if err := context.Cause(c); err != nil {
-			return b.delivered, err
-		}
-		var w workItem
-		var jobs []store.Job
-		err := l.Store.Update(c, func(t store.Tx) error {
-			jobs = nil
-			var err error
-			jobs, err = t.Claim(c, store.Claim{Queue: prefix, Now: l.now(), Lease: 30 * time.Second, Limit: 1, Ordered: prefix == workEvents && b.policy == nil})
-			if err != nil || len(jobs) == 0 {
-				return err
-			}
-			w, err = l.decodeJob(jobs[0])
-			return err
-		})
-		if err != nil {
-			return b.delivered, err
-		}
-		if len(jobs) == 0 {
-			break
-		}
-		ctx, cancel := context.WithTimeout(c, 25*time.Second)
-		failure := run(ctx, w)
-		cancel()
-		skipped := prefix == workNotifications && errors.Is(failure, model.ErrNoLogoutTarget)
-		if skipped {
-			failure = nil
-		}
-		dead, err := l.ackWork(c, jobs[0], w, b.policy, failure, skipped)
-		if err != nil {
-			return b.delivered, errors.Join(failure, err)
-		}
-		// Count only committed outcomes, including after a storage retry.
-		switch {
-		case skipped:
-			b.skipped++
-		case failure == nil:
-			b.delivered++
-		case b.policy == nil && prefix != workNotifications:
-			return b.delivered, failure
-		default:
-			if dead {
-				b.dead++
-			} else {
-				b.retried++
-			}
-			b.failures = append(b.failures, failure)
-		}
-	}
-	return b.delivered, nil
+func (l Ledger) endBatch(c context.Context, limit int, b *batch, end model.EndSession) (int, error) {
+	return l.drainWork(c, workLogouts, limit, b, func(ctx context.Context, w workItem) deliveryResult {
+		return l.retryLogout(ctx, w.Ref, end)
+	})
+}
+
+// Store calls around EndSession can fail independently of the callback.
+type deliveryResult struct {
+	failure    error
+	storage    error
+	noCallback bool
 }
 
 // ackWork confirms ownership, updates retry state and appends any

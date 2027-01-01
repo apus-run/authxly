@@ -18,6 +18,7 @@ const ResumePath = "/interaction/resume"
 type Service struct {
 	DB                ledger.Ledger
 	Audience          string
+	Resources         []string
 	Policy            model.Policy
 	Status            model.SessionStatus
 	Remember, Offline bool
@@ -49,12 +50,32 @@ func (s *Service) read(ctx context.Context, id string) (model.Interaction, error
 		return model.Interaction{}, &model.Denial{Reason: model.ReasonExpired}
 	}
 	switch {
-	case row.Login != nil && row.Login.Issuer == s.DB.Issuer && row.Login.Audience == s.Audience:
-	case row.Consent != nil && row.Consent.Grant.Issuer == s.DB.Issuer && row.Consent.Grant.Audience == s.Audience:
+	case row.Login != nil && row.Login.Issuer == s.DB.Issuer && s.allows(row.Login.Audience):
+	case row.Consent != nil && row.Consent.Grant.Issuer == s.DB.Issuer && s.allows(row.Consent.Grant.Audience):
 	default:
 		return model.Interaction{}, model.ErrDenied
 	}
 	return row, nil
+}
+
+func (s *Service) allows(audience string) bool {
+	return audience == s.Audience || slices.Contains(s.Resources, audience)
+}
+
+// StoredAudience resolves a browser continuation before deriving the proof.
+// The subsequent operation checks the proof and the selected audience again.
+func (s *Service) StoredAudience(ctx context.Context, id, verifier string) (string, error) {
+	if verifier != "" {
+		id = resumeHandle(id, verifier)
+	}
+	row, err := s.read(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	if row.Login != nil {
+		return row.Login.Audience, nil
+	}
+	return row.Consent.Grant.Audience, nil
 }
 
 func loginPrompt(id string, st *model.LoginState) model.Prompt {
@@ -62,7 +83,7 @@ func loginPrompt(id string, st *model.LoginState) model.Prompt {
 	if st.Force || st.MaxAge != nil {
 		kind = model.PromptReauthenticate
 	}
-	return model.Prompt{ID: model.InteractionID(id), Kind: kind, ClientID: st.ClientID, Force: st.Force, MaxAge: st.MaxAge}
+	return model.Prompt{ID: model.InteractionID(id), Kind: kind, ClientID: st.ClientID, Audience: st.Audience, Force: st.Force, MaxAge: st.MaxAge}
 }
 
 func (s *Service) Get(ctx context.Context, id model.InteractionID) (model.Prompt, error) {
@@ -97,7 +118,7 @@ func (s *Service) prompt(ctx context.Context, id string, row model.Interaction) 
 	if err := s.bound(ctx, string(g.SessionRef), g.Access()); err != nil {
 		return model.Prompt{}, err
 	}
-	return model.Prompt{ID: model.InteractionID(id), Kind: model.PromptConsent, ClientID: g.ClientID, Subject: g.Subject, Scopes: slices.Clone(g.Scopes)}, nil
+	return model.Prompt{ID: model.InteractionID(id), Kind: model.PromptConsent, ClientID: g.ClientID, Audience: g.Audience, Subject: g.Subject, Scopes: slices.Clone(g.Scopes)}, nil
 }
 
 func (s *Service) Login(ctx context.Context, id model.InteractionID, who model.Identity) (model.Completion, error) {
@@ -144,7 +165,7 @@ func (s *Service) Deny(ctx context.Context, id model.InteractionID, who model.Id
 	return s.consent(ctx, id, who, nil)
 }
 
-func (s *Service) consent(ctx context.Context, id model.InteractionID, who model.Identity, d *model.GrantDecision) (model.Completion, error) {
+func (s Service) consent(ctx context.Context, id model.InteractionID, who model.Identity, d *model.GrantDecision) (model.Completion, error) {
 	row, err := s.read(ctx, string(id))
 	if err != nil {
 		return model.Completion{}, err
@@ -153,6 +174,7 @@ func (s *Service) consent(ctx context.Context, id model.InteractionID, who model
 	if row.Resume != nil || p == nil || p.Confirmation != nil || !who.SatisfiesAuth("", false, nil, time.Now()) || p.Grant.Subject != who.Subject || p.Grant.SessionRef != who.SessionRef {
 		return model.Completion{}, model.ErrDenied
 	}
+	s.Audience = p.Grant.Audience
 	a, err := s.pending(ctx, string(id), p.Proof, who)
 	if err != nil {
 		return model.Completion{}, err

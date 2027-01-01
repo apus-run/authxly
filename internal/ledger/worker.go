@@ -19,7 +19,7 @@ type Worker struct {
 
 // Worker creates an independent scheduler. Use Run or schedule RunOnce yourself.
 func (a Ledger) Worker(cfg model.WorkerConfig) (*Worker, error) {
-	if a.Store == nil || cfg.BatchSize < 0 || cfg.BatchSize > 1000 || cfg.Interval < 0 || cfg.MaxBackoff < 0 {
+	if a.Store == nil || cfg.Concurrency < 0 || cfg.Concurrency > 32 || cfg.BatchSize < 0 || cfg.BatchSize > 1000 || cfg.Interval < 0 || cfg.MaxBackoff < 0 {
 		return nil, model.ErrInvalid
 	}
 	if err := setRetryDefaults(&cfg.Retry); err != nil {
@@ -62,17 +62,23 @@ func (w *Worker) queues() []workerQueue {
 
 // process runs one bounded queue pass. The boolean identifies callback errors
 // already committed as outbox retries or dead letters, for StopOnError.
-func (w *Worker) process(ctx context.Context, q workerQueue, r *model.WorkReport) (error, bool) {
+func (w *Worker) process(ctx context.Context, q workerQueue, r *model.WorkReport, schedule *queueSchedule) (error, bool) {
 	l, cfg := w.ledger, w.cfg
-	b := batch{policy: &cfg.Retry}
+	b := batch{policy: &cfg.Retry, schedule: schedule, concurrency: cfg.Concurrency}
+	limit := cfg.BatchSize
+	if schedule != nil && schedule.probing() {
+		limit = 1
+	}
 	var err error
 	switch q {
 	case sessionQueue:
-		r.Sessions, err = l.endBatch(ctx, cfg.BatchSize, &b, cfg.EndSession)
+		r.Sessions, err = l.endBatch(ctx, limit, &b, cfg.EndSession)
 	case notificationQueue:
-		r.Notifications, err = l.notifyBatch(ctx, cfg.BatchSize, &b, cfg.NotifyLogout)
+		r.Notifications, err = l.notifyBatch(ctx, limit, &b, cfg.NotifyLogout)
 	case eventQueue:
-		r.Events, err = l.drainWork(ctx, workEvents, cfg.BatchSize, &b, func(c context.Context, item workItem) error { return cfg.Deliver(c, item.Event) })
+		r.Events, err = l.drainWork(ctx, workEvents, limit, &b, func(c context.Context, item workItem) deliveryResult {
+			return deliveryResult{failure: cfg.Deliver(c, item.Event)}
+		})
 		r.Retried, r.Dead = b.retried, b.dead
 	case cleanupQueue:
 		r.Removed, err = l.Cleanup(ctx, cfg.BatchSize)
@@ -82,6 +88,13 @@ func (w *Worker) process(ctx context.Context, q workerQueue, r *model.WorkReport
 		processed = r.Removed
 	}
 	r.Backlog = r.Backlog || processed == cfg.BatchSize
+	if schedule != nil {
+		if err != nil {
+			schedule.storageFailures++
+		} else {
+			schedule.storageFailures = 0
+		}
+	}
 	handled := q == eventQueue && err == nil && len(b.failures) > 0
 	if err = errors.Join(err, errors.Join(b.failures...)); err != nil {
 		if cfg.OnError == nil && cfg.Observer == nil && ctx.Err() == nil {
@@ -105,7 +118,7 @@ func (w *Worker) RunOnce(ctx context.Context) (model.WorkReport, error) {
 		if ctx.Err() != nil {
 			break
 		}
-		if err, _ := w.process(ctx, q, &r); err != nil {
+		if err, _ := w.process(ctx, q, &r, nil); err != nil {
 			failures = append(failures, err)
 		}
 	}
@@ -133,7 +146,7 @@ func (w *Worker) observe(ctx context.Context, r model.WorkReport, start time.Tim
 }
 
 // Run starts one loop per enabled queue and waits for all callbacks to stop.
-// Full, successful batches drain immediately. Each queue backs off separately.
+// Full batches drain immediately until storage fails or a queue trips.
 // By default only cancellation stops the worker and Run returns its cause.
 func (w *Worker) Run(ctx context.Context) error {
 	if w == nil || w.ledger.Store == nil {
@@ -143,43 +156,83 @@ func (w *Worker) Run(ctx context.Context) error {
 	defer cancel(nil)
 	var wg sync.WaitGroup
 	var mu sync.Mutex
+	var uncertain []error
 	report := func(err error, handled bool) {
+		mu.Lock()
+		defer mu.Unlock()
 		if w.cfg.OnError != nil {
-			mu.Lock()
-			defer mu.Unlock()
 			w.cfg.OnError(err)
-		} else if w.cfg.StopOnError && !handled {
+			return
+		}
+		if w.cfg.StopOnError && !handled {
 			cancel(err)
+			if context.Cause(ctx) == err {
+				return
+			}
+		}
+		// A queue can finish a write while another queue or the
+		// parent stops Run. Keep uncertain replies at shutdown.
+		if ctx.Err() != nil && errors.Is(err, model.ErrCommitUnknown) {
+			uncertain = append(uncertain, err)
 		}
 	}
 	for _, q := range w.queues() {
 		wg.Go(func() { w.runQueue(ctx, q, report) })
 	}
 	wg.Wait()
+	if len(uncertain) > 0 {
+		return errors.Join(append(uncertain, context.Cause(ctx))...)
+	}
 	return context.Cause(ctx)
 }
 
-// The timer and failure count belong to one queue in one invocation of Run.
+// Each Run owns independent state for each queue. A positive trip count
+// means that the next pass, after the timer, may probe just one job.
+type queueSchedule struct {
+	consecutive, trips, storageFailures int
+}
+
+func (s *queueSchedule) probing() bool { return s.trips > 0 }
+
+// confirmed is called only after the callback outcome is durably recorded.
+// A skipped job or an empty poll cannot close an open circuit.
+func (s *queueSchedule) confirmed(failed bool) {
+	const threshold = 10
+	if !failed {
+		s.consecutive, s.trips = 0, 0
+		return
+	}
+	s.consecutive++
+	if s.consecutive >= threshold {
+		s.trips++
+	}
+}
+
 func (w *Worker) runQueue(ctx context.Context, q workerQueue, report func(error, bool)) {
-	failures := 0
+	var schedule queueSchedule
 	for ctx.Err() == nil {
 		var r model.WorkReport
 		start := time.Now()
-		err, handled := w.process(ctx, q, &r)
+		previousTrips := schedule.trips
+		err, handled := w.process(ctx, q, &r, &schedule)
 		w.observe(ctx, r, start, err)
+		if err != nil && (ctx.Err() == nil || errors.Is(err, model.ErrCommitUnknown)) {
+			report(err, handled)
+		}
 		if ctx.Err() != nil {
 			return
 		}
 		delay := w.cfg.Interval
-		if err != nil {
-			report(err, handled)
-			failures++
-			delay = backoff(delay, w.cfg.MaxBackoff, failures)
-		} else {
-			failures = 0
-			if r.Backlog {
-				continue
-			}
+		switch {
+		case schedule.trips > previousTrips:
+			// A sibling confirmation may fail after the circuit opened.
+			delay = backoff(delay, w.cfg.MaxBackoff, max(schedule.trips, schedule.storageFailures))
+		case schedule.storageFailures > 0:
+			delay = backoff(delay, w.cfg.MaxBackoff, schedule.storageFailures)
+		case schedule.probing():
+			// Empty or skipped probe. Poll again at the normal interval.
+		case previousTrips > 0 || r.Backlog:
+			continue
 		}
 		select {
 		case <-ctx.Done():

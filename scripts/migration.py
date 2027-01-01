@@ -364,3 +364,138 @@ def transfer(root, source, target, checkpoint, maintenance):
                 if dict(dst.execute("select k,v from authxly_kv")) != data:
                     raise RuntimeError("handoff mismatch")
     print("verified", source, "->", target, len(data), "durable rows, two imports", flush=True)
+
+
+def previous_consumer(go, env, core, target):
+    """Compile and run an unchanged release host against the new modules."""
+    repo = Path(__file__).resolve().parents[1]
+    with tempfile.TemporaryDirectory(prefix="authxly-oldhost-") as work:
+        host = Path(work)
+        fixtures = ["scripts/testdata/migration/" + name for name in
+                    ("host_test.go", "current.go", "registration.go", "previous_test.go", "rollback10_test.go")]
+        fixtures.extend(["scripts/testdata/logout_test.go", "scripts/testdata/zitadel/provider_test.go",
+                         "examples/service_test.go"])
+        for filename in fixtures:
+            (host / Path(filename).name).write_bytes(subprocess.check_output(
+                ["git", "show", "v1.0.0:" + filename], cwd=repo))
+        modules = [core, core + "/storage/db", core + "/contrib/fosite", core + "/contrib/oidcclient",
+                   core + "/contrib/zitadel"]
+        (host / "go.mod").write_text("module example.org/host\n\ngo 1.27\n" +
+                                    "".join(f"require {name} {target}\n" for name in modules))
+        subprocess.run([go, "test", "-mod=mod", "-race", "-c", "-o", "previous", "."],
+                       cwd=host, env=env, check=True)
+        for name in modules:
+            dep = json.loads(subprocess.check_output([go, "list", "-m", "-json", name], cwd=host, env=env))
+            if dep.get("Replace") or dep["Version"] != target:
+                raise RuntimeError(f"{name} did not resolve to {target}")
+        for phase in ("seed", "before"):
+            subprocess.run([host / "previous", "-test.run=^(TestPreviousHost|TestLogoutFailure|Example_service)$"], cwd=host,
+                           env=dict(env, AX_PHASE=phase), check=True)
+        print("PASS v1.0.0 host source unchanged on", target, flush=True)
+
+
+def cutover_sources(cache, core, previous, bridge, index):
+    """Require every historical host before preparing a local candidate."""
+    sources = []
+    for version, tree, option in (("v1.0.1", previous, "--previous-source"),
+                                  ("v1.0.2", bridge, "--bridge-source"),
+                                  ("v1.1.0", index, "--index-source")):
+        if tree:
+            tree = tree.resolve()
+            changelog = tree / "CHANGELOG.md"
+            raw = changelog.read_text() if changelog.is_file() else ""
+            release = re.search(r"^## \[(\d+\.\d+\.\d+)\]", raw, re.M)
+            if not release or "v" + release[1] != version:
+                raise ValueError(f"{option} must point to the {version} checkout: {tree}")
+            sources.append((tree, version))
+            continue
+        names = [core, core + "/storage/db"]
+        if version == "v1.1.0":
+            names.append(core + "/contrib/fosite")
+        if not all((cache / name / "@v" / (version + ".zip")).is_file() for name in names):
+            raise ValueError(f"{version} is required. Supply {option} or cache the published modules")
+    return sources
+
+
+def index_cutover(go, env, core, target, resources=False):
+    """Use the same database for upgrade, rollback and the final restart."""
+    from check_index_queues import check_sqlite
+
+    fixture = Path(__file__).parent / "testdata/migration/index_test.go"
+    with tempfile.TemporaryDirectory(prefix="authxly-index-") as tmp:
+        root = Path(tmp)
+        previous = "v1.0.1"
+        bridge = "v1.0.2"
+        index = "v1.1.0" if resources else target
+        for version in dict.fromkeys(("v1.0.0", previous, bridge, index, target)):
+            host = root / ("host-" + version)
+            host.mkdir()
+            (host / "index_test.go").write_bytes(fixture.read_bytes())
+            modules = [core, core + "/storage/db"]
+            if resources and version in (index, target):
+                modules.append(core + "/contrib/fosite")
+                shared = fixture.parents[3] / "internal/providercheck/resource_host_test.go"
+                (host / shared.name).write_bytes(shared.read_bytes().replace(
+                    b"package providercheck_test", b"package consumer", 1))
+                probe = fixture.with_name("resource_test.go").read_text()
+                # Compile the old host without a reference to the new field.
+                enable = "c.Resources = []string{secondAPI}" if version == target else ""
+                (host / "resource_test.go").write_text(
+                    probe.replace("package providercheck_test", "package consumer", 1) +
+                    "\nfunc enableResources(c *ax.Config) { " + enable + " }\n")
+            requirements = "".join(f"require {name} {version}\n" for name in modules)
+            (host / "go.mod").write_text("module example.org/index\n\ngo 1.27\n" + requirements)
+            subprocess.run([go, "test", "-mod=mod", "-race", "-c", "-o", root / version, "."],
+                           cwd=host, env=env, check=True)
+            for name in modules:
+                dep = json.loads(subprocess.check_output([go, "list", "-m", "-json", name], cwd=host, env=env))
+                if dep.get("Replace") or dep["Version"] != version:
+                    raise RuntimeError(f"{name} did not resolve to {version}")
+            subprocess.run([go, "mod", "verify"], cwd=host, env=env, check=True)
+
+        def run_host(version, phase):
+            subprocess.run([root / version, "-test.run=^TestIndexCutover$"], cwd=root,
+                           env=dict(env, AX_INDEX_PHASE=phase), check=True)
+            print("PASS", version, phase, flush=True)
+
+        run_host("v1.0.0", "seed")
+        run_host(previous, "before")
+        run_host("v1.0.0", "patch-rollback")
+        run_host(previous, "patch-resume")
+        db = root / "handoff.db"
+        frozen = db.read_bytes()
+        check_sqlite(db)
+        run_host(bridge, "trial")
+        if frozen != db.read_bytes():
+            raise RuntimeError("read-only trial modified the database")
+        run_host(bridge, "live")
+        run_host(previous, "rollback")
+        check_sqlite(db)
+        run_host(bridge, "resume")
+        frozen = db.read_bytes()
+        run_host(index, "resume")
+        if frozen != db.read_bytes():
+            raise RuntimeError("candidate trial modified the database")
+        run_host(index, "append")
+        # Never hand the live data to a pre-bridge process after this point.
+        run_host(bridge, "mixed")
+        if resources:
+            run_host(index, "reopen")
+        run_host(target, "reopen")
+        run_host(bridge, "cleanup")
+        run_host(target, "empty")
+        try:
+            check_sqlite(db)
+        except ValueError as err:
+            if not str(err).startswith("order:"):
+                raise
+            print("BLOCKED pre-v1.0.2 downgrade after index cleanup", flush=True)
+        else:
+            raise RuntimeError("missing queue history after cleanup")
+
+        if resources:
+            for version, phase in ((index, "baseline"), (target, "enabled"),
+                                   (index, "rollback"), (target, "restored")):
+                subprocess.run([root / version, "-test.run=^TestResourceCutover$"], cwd=root,
+                               env=dict(env, AX_RESOURCE_PHASE=phase), check=True)
+                print("PASS", version, "resources", phase, flush=True)

@@ -2,10 +2,12 @@ package fosite
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/check"
 	"github.com/apus-run/authxly/internal/protocol"
 )
 
@@ -63,6 +65,10 @@ func (c providerConfig) pushAuthRequest(w http.ResponseWriter, r *http.Request, 
 			ClockSkew:     h.Extensions.JAR.Skew(),
 		})
 		if err != nil {
+			if errors.Is(err, check.InvalidTarget) {
+				reject(400, "invalid_target")
+				return
+			}
 			reject(400, "invalid_request_object")
 			return
 		}
@@ -73,6 +79,10 @@ func (c providerConfig) pushAuthRequest(w http.ResponseWriter, r *http.Request, 
 	}
 	v.Set("client_id", string(entry.ID))
 	if err := c.validateRegistration(entry, v, h.Tokens.Refresh); err != nil {
+		if errors.Is(err, check.InvalidTarget) {
+			reject(400, "invalid_target")
+			return
+		}
 		rejectGrant(w, err, "invalid_request")
 		return
 	}

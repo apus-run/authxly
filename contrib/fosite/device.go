@@ -19,6 +19,7 @@ import (
 type Devices struct {
 	db          protocol.Engine
 	audience    string
+	resources   []string
 	status      ax.SessionStatus
 	policy      ax.Policy
 	allowLookup func(context.Context) error
@@ -36,6 +37,7 @@ func NewDevices(a *ax.Authority, cfg Config) (*Devices, error) {
 	return &Devices{
 		db:          h.Engine(),
 		audience:    c.Audience,
+		resources:   h.Resources,
 		policy:      h.Browser.Policy,
 		status:      h.Browser.Status,
 		allowLookup: h.Extensions.Device.AllowLookup,
@@ -64,7 +66,7 @@ func (d *Devices) lookup(ctx context.Context, userCode string) (protocol.DeviceR
 		}
 	}
 	state, ok, err := d.db.LookupDeviceByUserCode(ctx, userCode)
-	if ok && state.Audience != d.audience {
+	if ok && state.Audience != d.audience && !slices.Contains(d.resources, state.Audience) {
 		return protocol.DeviceRequest{}, false, ax.ErrDenied
 	}
 	return state, ok, err
@@ -131,6 +133,9 @@ func (c providerConfig) beginDeviceAuth(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	for k, vals := range v {
+		if k == "resource" {
+			continue
+		}
 		if len(vals) != 1 || (k != "scope" && (!entry.Public || k != "client_id")) {
 			reject(400, "invalid_request")
 			return
@@ -141,13 +146,18 @@ func (c providerConfig) beginDeviceAuth(w http.ResponseWriter, r *http.Request, 
 		reject(400, "invalid_scope")
 		return
 	}
+	target, err := c.target(v, entry, "")
+	if err != nil {
+		reject(400, "invalid_target")
+		return
+	}
 	deviceCode := random()
 	userCode, err := ax.GenerateUserCode()
 	if err != nil {
 		reject(503, "temporarily_unavailable")
 		return
 	}
-	if err := db.BeginDevice(r.Context(), digest(deviceCode), userCode, entry, c.Audience, scopes, h.Extensions.Device.Lifetime(), h.Extensions.Device.PollInterval()); err != nil {
+	if err := db.BeginDevice(r.Context(), digest(deviceCode), userCode, entry, target, scopes, h.Extensions.Device.Lifetime(), h.Extensions.Device.PollInterval()); err != nil {
 		rejectGrant(w, err, "invalid_request")
 		return
 	}
@@ -174,6 +184,9 @@ func (c providerConfig) pollDevice(w http.ResponseWriter, r *http.Request, db pr
 		return
 	}
 	for k, vals := range v {
+		if k == "resource" {
+			continue
+		}
 		if len(vals) != 1 || (k != "grant_type" && k != "device_code" && (!entry.Public || k != "client_id")) {
 			reject(400, "invalid_request")
 			return
@@ -187,6 +200,10 @@ func (c providerConfig) pollDevice(w http.ResponseWriter, r *http.Request, db pr
 	accessTok := random()
 	denial := string(ax.DeviceAccessDenied)
 	check := func(status ax.DeviceStatus, g ax.Grant) error {
+		if _, err := c.target(v, entry, g.Audience); err != nil {
+			denial = "invalid_target"
+			return ax.ErrDenied
+		}
 		// A public client must also present a live device code before
 		// the replay store is touched.
 		if err := c.consumeProof(r, db, h); err != nil {
@@ -196,7 +213,7 @@ func (c providerConfig) pollDevice(w http.ResponseWriter, r *http.Request, db pr
 		if status != ax.DeviceApproved {
 			return nil
 		}
-		if g.GrantType != ax.GrantTypeDeviceCode || g.ClientRevision != entry.Revision || g.Audience != c.Audience {
+		if g.GrantType != ax.GrantTypeDeviceCode || g.ClientRevision != entry.Revision {
 			return ax.ErrDenied
 		}
 		return h.Bound(r.Context(), string(g.SessionRef), g.Access())

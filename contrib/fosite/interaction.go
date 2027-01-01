@@ -2,11 +2,13 @@ package fosite
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
 
 	ax "github.com/apus-run/authxly"
+	"github.com/apus-run/authxly/internal/check"
 	"github.com/apus-run/authxly/internal/endpoints"
 	"github.com/apus-run/authxly/internal/protocol"
 	"github.com/apus-run/authxly/internal/ssohttp"
@@ -99,6 +101,10 @@ func interaction(mux *endpoints.Router, db protocol.Engine, h protocol.Host, c p
 				MaxLifetime:   h.Extensions.JAR.LifetimeLimit(),
 				ClockSkew:     h.Extensions.JAR.Skew(),
 			})
+			if errors.Is(err, check.InvalidTarget) {
+				oauthErrorWriter(w)(400, "invalid_target")
+				return
+			}
 			if err != nil {
 				w.WriteHeader(400)
 				return
@@ -111,6 +117,10 @@ func interaction(mux *endpoints.Router, db protocol.Engine, h protocol.Host, c p
 			return
 		}
 		if err := c.validateRegistration(client, q, h.Tokens.Refresh); err != nil {
+			if errors.Is(err, check.InvalidTarget) {
+				oauthErrorWriter(w)(400, "invalid_target")
+				return
+			}
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -120,7 +130,11 @@ func interaction(mux *endpoints.Router, db protocol.Engine, h protocol.Host, c p
 			w.WriteHeader(400)
 			return
 		}
-		_, dest, err := flow.Start(w, r, client, q, ar.GetRequestedAt())
+		selected := *flow
+		if q.Has("resource") {
+			selected.Audience = q.Get("resource")
+		}
+		_, dest, err := selected.Start(w, r, client, q, ar.GetRequestedAt())
 		switch err {
 		case nil:
 			http.Redirect(w, r, dest, http.StatusSeeOther)

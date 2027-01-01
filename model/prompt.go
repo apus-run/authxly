@@ -18,5 +18,7 @@ type Prompt struct {
 	Scopes   []string
 	Force    bool
 	MaxAge   *time.Duration
+	// Audience is the resource selected for this interaction.
+	Audience string
 }
 type Completion struct{ ResumeURL string }

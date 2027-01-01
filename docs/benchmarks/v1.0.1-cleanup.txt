@@ -1,0 +1,150 @@
+before
+goos: darwin
+goarch: arm64
+cpu: Apple M4 Pro
+BenchmarkCleanup/memory/plain-4   	       1	    617834 ns/op
+BenchmarkCleanup/memory/grant-4   	       1	   9713750 ns/op
+BenchmarkCleanup/sqlite/plain-4   	       1	  14505584 ns/op
+BenchmarkCleanup/sqlite/grant-4   	       1	 129729250 ns/op
+PASS
+goos: linux
+goarch: arm64
+BenchmarkCleanup/redis/plain-4   	       1	   8433015 ns/op
+BenchmarkCleanup/redis/grant-4   	       1	75563167198 ns/op
+PASS
+after
+goos: darwin
+goarch: arm64
+cpu: Apple M4 Pro
+BenchmarkCleanup/memory/plain-4   	       1	   9123708 ns/op
+BenchmarkCleanup/memory/grant-4   	       1	  32914501 ns/op
+BenchmarkCleanup/sqlite/plain-4   	       1	  76021917 ns/op
+BenchmarkCleanup/sqlite/grant-4   	       1	 363098000 ns/op
+PASS
+goos: linux
+goarch: arm64
+BenchmarkCleanup/redis/plain-4   	       1	   9387034 ns/op
+BenchmarkCleanup/redis/grant-4   	       1	1223029963 ns/op
+PASS
+after
+goos: darwin
+goarch: arm64
+cpu: Apple M4 Pro
+BenchmarkCleanup/memory/plain-4   	       1	  11111126 ns/op
+BenchmarkCleanup/memory/grant-4   	       1	  42708917 ns/op
+BenchmarkCleanup/sqlite/plain-4   	       1	  47626167 ns/op
+BenchmarkCleanup/sqlite/grant-4   	       1	 607405751 ns/op
+PASS
+goos: linux
+goarch: arm64
+BenchmarkCleanup/redis/plain-4   	       1	   9043782 ns/op
+BenchmarkCleanup/redis/grant-4   	       1	1216127102 ns/op
+PASS
+before
+goos: darwin
+goarch: arm64
+cpu: Apple M4 Pro
+BenchmarkCleanup/memory/plain-4   	       1	    559792 ns/op
+BenchmarkCleanup/memory/grant-4   	       1	  11197125 ns/op
+BenchmarkCleanup/sqlite/plain-4   	       1	  18739666 ns/op
+BenchmarkCleanup/sqlite/grant-4   	       1	 148355875 ns/op
+PASS
+goos: linux
+goarch: arm64
+BenchmarkCleanup/redis/plain-4   	       1	   5669800 ns/op
+BenchmarkCleanup/redis/grant-4   	       1	53060490574 ns/op
+PASS
+before
+goos: darwin
+goarch: arm64
+cpu: Apple M4 Pro
+BenchmarkCleanup/memory/plain-4   	       1	    508918 ns/op
+BenchmarkCleanup/memory/grant-4   	       1	  17006083 ns/op
+BenchmarkCleanup/sqlite/plain-4   	       1	  10569000 ns/op
+BenchmarkCleanup/sqlite/grant-4   	       1	 291338791 ns/op
+PASS
+goos: linux
+goarch: arm64
+BenchmarkCleanup/redis/plain-4   	       1	  64838751 ns/op
+BenchmarkCleanup/redis/grant-4   	       1	80339292259 ns/op
+PASS
+after
+goos: darwin
+goarch: arm64
+cpu: Apple M4 Pro
+BenchmarkCleanup/memory/plain-4   	       1	   9504459 ns/op
+BenchmarkCleanup/memory/grant-4   	       1	  46850917 ns/op
+BenchmarkCleanup/sqlite/plain-4   	       1	  24850166 ns/op
+BenchmarkCleanup/sqlite/grant-4   	       1	 463437833 ns/op
+PASS
+goos: linux
+goarch: arm64
+BenchmarkCleanup/redis/plain-4   	       1	  12147019 ns/op
+BenchmarkCleanup/redis/grant-4   	       1	1751299769 ns/op
+PASS
+before
+goos: linux
+goarch: arm64
+BenchmarkCleanup/postgres/plain-4   	       1	 165586278 ns/op
+BenchmarkCleanup/postgres/grant-4   	       1	2309232475 ns/op
+PASS
+goos: linux
+goarch: arm64
+BenchmarkCleanup/mysql/plain-4   	       1	 632267947 ns/op
+BenchmarkCleanup/mysql/grant-4   	       1	10989798832 ns/op
+PASS
+after
+goos: linux
+goarch: arm64
+BenchmarkCleanup/postgres/plain-4   	       1	 427192618 ns/op
+BenchmarkCleanup/postgres/grant-4   	       1	9745211020 ns/op
+PASS
+goos: linux
+goarch: arm64
+BenchmarkCleanup/mysql/plain-4   	       1	 473861209 ns/op
+BenchmarkCleanup/mysql/grant-4   	       1	8139075211 ns/op
+PASS
+after
+goos: linux
+goarch: arm64
+BenchmarkCleanup/postgres/plain-4   	       1	 208516228 ns/op
+BenchmarkCleanup/postgres/grant-4   	       1	5112272618 ns/op
+PASS
+goos: linux
+goarch: arm64
+BenchmarkCleanup/mysql/plain-4   	       1	 972104664 ns/op
+BenchmarkCleanup/mysql/grant-4   	       1	4392317321 ns/op
+PASS
+before
+goos: linux
+goarch: arm64
+BenchmarkCleanup/postgres/plain-4   	       1	  41445203 ns/op
+BenchmarkCleanup/postgres/grant-4   	       1	1465954831 ns/op
+PASS
+goos: linux
+goarch: arm64
+BenchmarkCleanup/mysql/plain-4   	       1	 332872796 ns/op
+BenchmarkCleanup/mysql/grant-4   	       1	1238075128 ns/op
+PASS
+before
+goos: linux
+goarch: arm64
+BenchmarkCleanup/postgres/plain-4   	       1	  40343152 ns/op
+BenchmarkCleanup/postgres/grant-4   	       1	1239322328 ns/op
+PASS
+goos: linux
+goarch: arm64
+BenchmarkCleanup/mysql/plain-4   	       1	 118779366 ns/op
+BenchmarkCleanup/mysql/grant-4   	       1	1726478248 ns/op
+PASS
+after
+goos: linux
+goarch: arm64
+BenchmarkCleanup/postgres/plain-4   	       1	 106095124 ns/op
+BenchmarkCleanup/postgres/grant-4   	       1	1493015008 ns/op
+PASS
+goos: linux
+goarch: arm64
+BenchmarkCleanup/mysql/plain-4   	       1	 337997715 ns/op
+BenchmarkCleanup/mysql/grant-4   	       1	1558576172 ns/op
+PASS

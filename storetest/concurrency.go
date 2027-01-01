@@ -58,7 +58,7 @@ func independent(t *testing.T, s ax.Store) {
 
 // Two writers observe absence and each tries to insert the opposite key.
 // A serial outcome has exactly one winner, even across callback retries.
-func skew(t *testing.T, s ax.Store) {
+func skew(t *testing.T, s ax.Store, queue bool) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	var entered atomic.Int32
@@ -67,12 +67,24 @@ func skew(t *testing.T, s ax.Store) {
 	for _, pair := range [][2]string{{"left", "right"}, {"right", "left"}} {
 		go func() {
 			results <- s.Update(ctx, func(tx ax.Tx) error {
-				_, err := tx.State().Get(ctx, pair[0])
-				if err == nil {
-					return ax.ErrDenied
-				}
-				if !errors.Is(err, ax.ErrNotFound) {
-					return err
+				// Substitute an empty Claim for the left key to test
+				// queue phantoms in the same commit as a business write.
+				if queue && pair[0] == "left" {
+					jobs, err := tx.Claim(ctx, port.Claim{Queue: "left", Limit: 1, Now: time.Now(), Lease: time.Minute})
+					if err != nil {
+						return err
+					}
+					if len(jobs) != 0 {
+						return ax.ErrDenied
+					}
+				} else {
+					_, err := tx.State().Get(ctx, pair[0])
+					if err == nil {
+						return ax.ErrDenied
+					}
+					if !errors.Is(err, ax.ErrNotFound) {
+						return err
+					}
 				}
 				if entered.Add(1) == 2 {
 					close(barrier)
@@ -81,6 +93,9 @@ func skew(t *testing.T, s ax.Store) {
 				case <-barrier:
 				case <-ctx.Done():
 					return ctx.Err()
+				}
+				if queue && pair[1] == "left" {
+					return tx.Enqueue(ctx, "left", time.Time{}, []byte("job"))
 				}
 				return tx.StateTx().Set(ctx, pair[1], []byte("yes"))
 			})

@@ -184,7 +184,7 @@ func handler(c providerConfig, h protocol.Host, layers ...ax.EndpointMiddleware)
 			return
 		}
 		out, err := h.ResolveClaims(r.Context(), ax.ClaimsRequest{
-			Subject: access.Subject, ClientID: access.ClientID, Audience: c.Audience, GrantedScopes: access.Scopes, Target: ax.ClaimsTargetUserInfo,
+			Subject: access.Subject, ClientID: access.ClientID, Audience: access.Audience, GrantedScopes: access.Scopes, Target: ax.ClaimsTargetUserInfo,
 		})
 		if err != nil {
 			w.WriteHeader(http.StatusServiceUnavailable)

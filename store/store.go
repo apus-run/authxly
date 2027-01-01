@@ -44,6 +44,8 @@ type Tx interface {
 // ErrCommitUnknown if the outcome cannot be confirmed. Callbacks must not
 // nest transactions or perform external effects. DeleteExpired removes at most
 // limit records whose retention has ended, including the exact boundary.
+// Cleanup can commit in batches. On error the count includes only confirmed
+// deletions from completed batches, excluding any unknown commit.
 type Store interface {
 	View(context.Context, func(Reader) error) error
 	Update(context.Context, func(Tx) error) error

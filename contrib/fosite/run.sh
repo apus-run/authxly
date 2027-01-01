@@ -56,7 +56,7 @@ if [[ "${1:-}" == "--soak" ]]; then
 fi
 if [[ "${1:-}" == "--protocol" ]]; then
   shift
-  go test -mod=readonly -timeout=10m "$@" ../../scripts/testdata/protocol_bench_test.go
+  go test -mod=readonly "$@" ../../scripts/testdata/{protocol,cleanup}_bench_test.go
   exit
 fi
 go test -mod=readonly -timeout=120s -count=1 -v "$@" ./...

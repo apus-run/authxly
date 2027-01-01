@@ -10,6 +10,8 @@ Fosite 和 ZITADEL 账本适配器共用 [Interactions](interactions.go) 和[同
 
 **升级提示**　[候选版变更与验收](docs/RELEASE_CANDIDATE.md#v100-rc2-候选版验收)列出后通道退出、PAR、配置错误和存储的行为变化。升级前请确认 RP 已登记最终 HTTPS 地址，并显式配置上游登录成功回调。
 
+**v1.2.0 候选版**　Fosite 可在 `ax.Config` 或独立机器授权的 `fosite.ServiceConfig` 中设置 `Resources: []string{"https://api.example/billing"}`。同时把该值登记到获准客户端的 `Audiences`，再由宿主策略审批。每次请求只选一个资源。授权页通过 `Prompt.Audience` 展示目标。详见[资源选择](docs/SPEC.md#v120-fosite-资源选择)与[回退边界](docs/API_FREEZE.md#v120-候选版)。
+
 ## 安装与能力范围
 
 按需选择下列模块。根模块要求 Go 1.25.0，子模块的最低版本见[模块清单](docs/RELEASE_CANDIDATE.md#3-模块与依赖)。
@@ -81,7 +83,7 @@ mux.Handle("/", handler)
 
 - **交互**　`authority.Interactions()` 只交给可信宿主。标准表单直接配置 `browser.UI`。
 - **管理**　`authority.Admin()` 查询和撤销授权，`authority.Outbox()` 处理事件。外部目录的客户端登记由该目录管理。
-- **后台任务**　`authority.Worker(ax.WorkerConfig{EndSession: browser.EndSession})` 返回 Worker 和错误。已有调度器调用 `RunOnce(ctx)`，否则由宿主启动 `Run(ctx)`。
+- **后台任务**　`authority.Worker(ax.WorkerConfig{EndSession: browser.EndSession})` 返回 Worker 和错误。已有调度器调用 `RunOnce(ctx)`，否则由宿主启动 `Run(ctx)`。v1.1.0 候选版的 `Concurrency` 为各投递队列设置相同的并发上限（每个队列默认串行，最多 32）。升级前请核对[兼容版本与回退边界](docs/API_FREEZE.md#v110-候选版)。
 - **装配**　见[完整宿主](examples/hostui.go)、[中间件组合](examples/composition.go)及[机器授权](examples/service_test.go)。避免记录凭据、查询串和表单。
 
 ## 领域模型和存储
@@ -128,7 +130,7 @@ for {
 
 ## 运行与集成
 
-- **事件投递**　`admin.Worker` 自动退避，多次失败后转入死信队列。`admin.Outbox().Status(ctx)` 查看积压，`admin.Outbox().DeadLetter(ctx)` 查看队首，修复消费端后调用 `admin.Outbox().Requeue(ctx, letter.Event.ID)`。重投保留原事件 ID。确认无需再投递时用 `admin.Outbox().Discard(ctx, letter.Event.ID)` 永久删除队首死信。需要严格先进先出时使用 `admin.Outbox().DeliverOrdered`。[调度与迁移](docs/SPEC.md#10-事件与恢复)
+- **事件投递**　`Worker.Run` 在零星回调失败时继续处理满批积压，连续失败 10 次后暂停该队列并逐次探测。只有事件耗尽单条重试预算才转入死信队列。`admin.Outbox().Status(ctx)` 查看积压，`admin.Outbox().DeadLetter(ctx)` 查看队首，修复消费端后调用 `admin.Outbox().Requeue(ctx, letter.Event.ID)`。重投保留原事件 ID。确认无需再投递时用 `admin.Outbox().Discard(ctx, letter.Event.ID)` 永久删除队首死信。需要严格先进先出时使用 `admin.Outbox().DeliverOrdered`。[调度与迁移](docs/SPEC.md#10-事件与恢复)
 - **观测**　使用 `obs := ax.LogObserver(logger)` 或自定义 `ax.Observer`。用 `obs.Store(store)` 包装存储一次并复用，把 `obs.Middleware` 放在端点中间件最外层，把 `obs` 传给 `WorkerConfig.Observer`。[示例](observe_test.go)
 - **远程签名**　用 `ax.NewRemoteKey` 绑定版本化公钥和带上下文的回调，交给 `ax.NewRotatingKeySet`。两个引擎都通过 `Config.Keys` 使用。参见[签名约定](docs/SPEC.md#7-签名密钥与声明)。
 - **多租户**　可配置 `https://id.example/t/acme`。挂载完整路径，给每个 issuer 分配单独的存储命名空间。参见[按主机与路径分派](examples/multi_issuer.go)和[发现地址](docs/SPEC.md#121-多租户)。
@@ -150,4 +152,4 @@ GOPROXY=direct python3 scripts/check_consumer.py --migration
 - v0.10.2 调整了[内省时间校验](docs/SPEC.md#53-内省与撤销)和 Fosite 的间接依赖。详见[性能对照](docs/STORAGE_BENCHMARKS.md)、[依赖检查](docs/DEPENDENCIES.md)和[长测与故障恢复记录](docs/STABILITY.md)。
 - [协议规格](docs/SPEC.md)说明路由、交互、存储和恢复契约。[轻量接入决策](tasks/spec-authxly-kiss.md)记录参考项目与取舍。
 - [发布与验收记录](docs/RELEASE_CANDIDATE.md)列出测试证据、复跑条件、[正式版本](docs/RELEASE_CANDIDATE.md#53-正式版本安装验收)和已知限制。
-- [公开 API 快照](PUBLIC-API.txt)覆盖八个模块的十五个公开包。迁移演练需要完整历史标签。开发时可用 `python3 scripts/check_consumer.py --preview` 预演。版本变更见 [CHANGELOG](CHANGELOG.md)。
+- [公开 API 快照](PUBLIC-API.txt)覆盖八个模块的十五个公开包。迁移演练需要完整历史标签。开发时可用 `python3 scripts/check_consumer.py --preview` 预演，未缓存的中间版本须[提供对应的源码快照](docs/API_FREEZE.md#v120-候选版)。版本变更见 [CHANGELOG](CHANGELOG.md)。

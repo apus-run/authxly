@@ -125,8 +125,11 @@ func (c providerConfig) protocol(cl ax.Client, redirectURI string, active *ax.Si
 }
 
 func (c providerConfig) redeem(w http.ResponseWriter, r *http.Request, db protocol.Engine, h protocol.Host, v url.Values) {
-	// tokenHandler already checked grant_type. Only client_id is optional.
+	// tokenHandler already checked grant_type. client_id and resource are optional.
 	fields := 4
+	if v.Has("resource") {
+		fields++
+	}
 	if ids, ok := v["client_id"]; ok {
 		if len(ids) != 1 || ids[0] == "" {
 			w.WriteHeader(400)
@@ -150,7 +153,7 @@ func (c providerConfig) redeem(w http.ResponseWriter, r *http.Request, db protoc
 		reject(503, "temporarily_unavailable")
 		return
 	}
-	if b == nil || g.GrantType != ax.GrantTypeAuthorizationCode || g.Audience != c.Audience {
+	if b == nil || g.GrantType != ax.GrantTypeAuthorizationCode {
 		reject(400, "invalid_grant")
 		return
 	}
@@ -185,22 +188,6 @@ func (c providerConfig) redeem(w http.ResponseWriter, r *http.Request, db protoc
 	oidcReq := rec.OIDC.restore(client, g)
 	oidcSess := oidcReq.Session.(*openid.DefaultSession)
 	oidcSess.IDTokenHeaders().Add("kid", kid)
-	if open && h.Claims != nil {
-		extra, err := h.ResolveClaims(ctx, ax.ClaimsRequest{
-			Subject:       access.Subject,
-			ClientID:      access.ClientID,
-			Audience:      c.Audience,
-			GrantedScopes: access.Scopes,
-			Target:        ax.ClaimsTargetIDToken,
-		})
-		if err != nil {
-			reject(503, "temporarily_unavailable")
-			return
-		}
-		for ck, cv := range extra {
-			oidcSess.Claims.Add(ck, cv)
-		}
-	}
 	if m.CreateAuthorizeCodeSession(ctx, signature, rec.Code.restore(client, g)) != nil || m.CreatePKCERequestSession(ctx, signature, rec.PKCE.restore(client, g)) != nil || (open && m.CreateOpenIDConnectSession(ctx, code, oidcReq) != nil) {
 		reject(503, "temporarily_unavailable")
 		return
@@ -220,6 +207,10 @@ func (c providerConfig) redeem(w http.ResponseWriter, r *http.Request, db protoc
 		reject(400, "invalid_grant")
 		return
 	}
+	if _, err := c.target(v, entry, g.Audience); err != nil {
+		reject(400, "invalid_target")
+		return
+	}
 	if err := c.consumeProof(r, db, h); err != nil {
 		rejectGrant(w, err, "invalid_dpop_proof")
 		return
@@ -227,6 +218,22 @@ func (c providerConfig) redeem(w http.ResponseWriter, r *http.Request, db protoc
 	if err := h.Bound(ctx, ref, access); err != nil {
 		rejectGrant(w, err, "invalid_grant")
 		return
+	}
+	if open && h.Claims != nil {
+		extra, err := h.ResolveClaims(ctx, ax.ClaimsRequest{
+			Subject:       access.Subject,
+			ClientID:      access.ClientID,
+			Audience:      access.Audience,
+			GrantedScopes: access.Scopes,
+			Target:        ax.ClaimsTargetIDToken,
+		})
+		if err != nil {
+			reject(503, "temporarily_unavailable")
+			return
+		}
+		for ck, cv := range extra {
+			oidcSess.Claims.Add(ck, cv)
+		}
 	}
 	res, e := p.NewAccessResponse(ctx, ar)
 	if e != nil || len(m.AccessTokens) != 1 || len(m.RefreshTokens) != 0 || len(m.PKCES) != 0 || len(m.IDSessions) != 0 {

@@ -22,6 +22,19 @@ func Namespace(store Source, id string) *Store {
 	return &Store{backend: scoped{b, strconv.Itoa(len(id)) + ":" + id + ":"}}
 }
 
+// Match the exact namespace seen by the innermost driver. Encryption
+// wrappers may see only part of it, depending on decorator order.
+func namespaceOf(b Backend) string {
+	switch v := b.(type) {
+	case scoped:
+		return namespaceOf(v.Backend) + v.prefix
+	case protectedStore:
+		return namespaceOf(v.store)
+	default:
+		return ""
+	}
+}
+
 type scoped struct {
 	Backend
 	prefix string

@@ -154,6 +154,9 @@ func (s *Store) Migrate(ctx context.Context) error {
 
 type driver struct{ s *Store }
 
+// Keep one database transaction for the bounded expiry scan and delete.
+func (driver) SingleExpiryBatch() bool { return true }
+
 func (d driver) View(ctx context.Context, ns string, fn func(kv.Reader) error) error {
 	_, err := d.transaction(ctx, ns, nil, func(t *tx) error { return fn(&t.reader) })
 	return err
@@ -293,6 +296,14 @@ func (d driver) transaction(ctx context.Context, ns string, write *publication, 
 		// Take SQLite's native reserved lock before validating, avoiding a
 		// deferred read-to-write upgrade after another connection commits.
 		if err := g.Exec("UPDATE " + t.table + " SET v=v WHERE 0").Error; err != nil {
+			if conflict(err) {
+				return true, nil
+			}
+			return false, err
+		}
+	}
+	if dialect == "mysql" {
+		if err := t.guardAppends(ctx); err != nil {
 			if conflict(err) {
 				return true, nil
 			}

@@ -1,4 +1,4 @@
-"""Enforce the RC freeze against a published Git tree, not a mutable checkout."""
+"""Enforce the v1.2 API against the published freeze plus reviewed additions."""
 import difflib
 import os
 from pathlib import Path
@@ -30,7 +30,19 @@ def inventory(tree, env):
 
 def compare(old, current, work, tool, env):
     frozen = (old / SNAPSHOT).read_text()
-    identical(frozen, (current / SNAPSHOT).read_text(), SNAPSHOT)
+    # Only allow these exact trailing additions to the published snapshot.
+    expected = frozen
+    for suffix, field in [
+        ("StopOnError bool", "Concurrency int"),
+        ("Keys KeySet", "Resources []string"),
+        ("ResourceAuth github.com/apus-run/authxly.ResourceAuth\n    DPoP *github.com/apus-run/authxly.DPoPConfig", "Resources []string"),
+        ("Scopes []string\n    Force bool\n    MaxAge *time.Duration", "Audience string"),
+    ]:
+        marker = "    " + suffix + "\n}"
+        if expected.count(marker) != 1:
+            raise SystemExit("unexpected frozen field layout for " + field)
+        expected = expected.replace(marker, marker[:-1] + "    " + field + "\n}")
+    identical(expected, (current / SNAPSHOT).read_text(), SNAPSHOT)
     before = inventory(old, env)
     after = inventory(current, env)
     identical("\n".join(before) + "\n", "\n".join(after) + "\n", "packages and Go versions")
@@ -39,16 +51,24 @@ def compare(old, current, work, tool, env):
         raise SystemExit("baseline package inventory does not match " + SNAPSHOT)
     actual = subprocess.check_output(["go", "run", "-mod=readonly", "scripts/public_api.go"],
                                      cwd=current, env=env, text=True)
-    identical(frozen, actual, SNAPSHOT)
+    identical(expected, actual, SNAPSHOT)
     for name in packages:
         for path, tree in (("old.api", old), ("new.api", current)):
             subprocess.run([tool, "-w", work / path, name], cwd=tree, env=env, check=True)
         # apidiff exits successfully even when it reports incompatibilities.
         report = subprocess.check_output([tool, work / "old.api", work / "new.api"], env=env, text=True)
-        if report.strip():
+        core = "github.com/apus-run/authxly"
+        additions = {
+            core: ["Config.Resources", "FormPrompt.Audience"],
+            core + "/model": ["Prompt.Audience", "WorkerConfig.Concurrency"],
+            core + "/contrib/fosite": ["ServiceConfig.Resources"],
+        }.get(name, [])
+        allowed = ("Compatible changes:" + "".join(f"\n- {field}: added" for field in additions)
+                   if additions else "")
+        if report.strip() != allowed:
             raise SystemExit(f"API freeze violation in {name}\n{report}")
     print(f"OK v0.10.2: {len({row.split()[2] for row in before})} modules, {len(packages)} packages, "
-          "identical signatures and empty apidiff")
+          "only reviewed v1.1 and v1.2 fields added")
 
 
 def main():

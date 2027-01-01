@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -58,6 +59,7 @@ func TestRealRedisContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	storetest.Run(t, func() ax.Store { return kv.Namespace(s, rand.Text()) })
+	checkQueueRevisions(t, s)
 }
 
 func TestRejectInvalidConfig(t *testing.T) {
@@ -157,6 +159,7 @@ func TestRedisClusterContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	storetest.Run(t, func() ax.Store { return kv.Namespace(s, rand.Text()) })
+	checkQueueRevisions(t, s)
 }
 
 func TestDeferredBacklog(t *testing.T) {
@@ -184,5 +187,33 @@ func TestDeferredBacklog(t *testing.T) {
 		return tx.Ack(ctx, jobs[0], now)
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRedisCleanupThousand(t *testing.T) {
+	s, _ := openMiniRedisStore(t)
+	c := t.Context()
+	at := time.Now()
+	for i := 0; i < 1000; i += 20 {
+		if err := s.Update(c, func(tx ax.Tx) error {
+			for j := range 20 {
+				k := "receipt/" + strconv.Itoa(i+j)
+				if err := tx.StateTx().Set(c, k, []byte{1}); err != nil {
+					return err
+				}
+				if err := tx.StateTx().Expire(c, k, at); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := s.DeleteExpired(c, at, 1000); err != nil || n != 1000 {
+		t.Fatal(n, err)
+	}
+	if n, err := s.DeleteExpired(c, at, 1000); err != nil || n != 0 {
+		t.Fatal(n, err)
 	}
 }

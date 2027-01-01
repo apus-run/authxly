@@ -70,3 +70,17 @@ func TestMySQLLeaseNoChange(t *testing.T) {
 		t.Fatalf("missing job: %v", err)
 	}
 }
+
+func TestQueueAfterSignedRange(t *testing.T) {
+	s, _ := openSQLiteStore(t, filepath.Join(t.TempDir(), "queue.db"))
+	c := t.Context()
+	if err := s.View(c, func(r ax.Reader) error {
+		jobs, err := r.Jobs(c, port.QueueQuery{Queue: "events", Limit: 1, After: 1 << 63})
+		if len(jobs) != 0 {
+			t.Fatal(jobs)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

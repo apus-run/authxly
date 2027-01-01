@@ -25,6 +25,8 @@ type ServiceConfig struct {
 	Allow        ax.AllowService
 	ResourceAuth ax.ResourceAuth
 	DPoP         *ax.DPoPConfig
+	// Resources adds absolute, fragment-free resource URIs to Audience.
+	Resources []string
 }
 
 // NewService serves client_credentials, OAuth metadata and optional resource
@@ -33,10 +35,16 @@ func NewService(cfg ServiceConfig, layers ...ax.EndpointMiddleware) (http.Handle
 	if check.Nil(cfg.Store) || cfg.Allow == nil {
 		return nil, fmt.Errorf("fosite: service requires Store and Allow: %w", ax.ErrInvalid)
 	}
+	for _, target := range cfg.Resources {
+		if !check.Resource(target) {
+			return nil, fmt.Errorf("fosite: invalid resource URI: %w", ax.ErrInvalid)
+		}
+	}
 	c := providerConfig{Issuer: cfg.Issuer, Audience: cfg.Audience, serviceOnly: true}
 	h := protocol.Host{
 		Issuer:         c.Issuer,
 		Audience:       c.Audience,
+		Resources:      slices.Clone(cfg.Resources),
 		Store:          cfg.Store,
 		ClientRegistry: cfg.Clients,
 		Tokens:         ax.Tokens{AllowService: cfg.Allow, ResourceAuth: cfg.ResourceAuth},
@@ -69,11 +77,14 @@ func (c providerConfig) issueServiceToken(w http.ResponseWriter, r *http.Request
 		reject(status, code)
 		return
 	}
-	if !slices.Contains(entry.GrantTypes, ax.GrantTypeClientCredentials) || !slices.Contains(entry.Audiences, c.Audience) {
+	if !slices.Contains(entry.GrantTypes, ax.GrantTypeClientCredentials) || !v.Has("resource") && len(h.Resources) == 0 && !slices.Contains(entry.Audiences, c.Audience) {
 		reject(400, "unauthorized_client")
 		return
 	}
 	for k, vals := range v {
+		if k == "resource" {
+			continue
+		}
 		if len(vals) != 1 || (k != "grant_type" && k != "scope") {
 			reject(400, "invalid_request")
 			return
@@ -91,11 +102,16 @@ func (c providerConfig) issueServiceToken(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
+	target, err := c.target(v, entry, "")
+	if err != nil {
+		reject(400, "invalid_target")
+		return
+	}
 	if err := c.consumeProof(r, db, h); err != nil {
 		rejectGrant(w, err, "invalid_dpop_proof")
 		return
 	}
-	svc := ax.ServiceIdentity{ClientID: entry.ID, Audience: c.Audience, Scopes: scopes}
+	svc := ax.ServiceIdentity{ClientID: entry.ID, Audience: target, Scopes: scopes}
 	if err := h.AllowMachine(r.Context(), svc); err != nil {
 		rejectGrant(w, err, "access_denied")
 		return

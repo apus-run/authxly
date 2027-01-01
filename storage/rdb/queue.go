@@ -18,6 +18,7 @@ import (
 const applyQueues = `
 for i=first,#KEYS,3 do
  local q,z,due=KEYS[i],KEYS[i+1],KEYS[i+2]
+ local claimChanged=false
  local count=tonumber(ARGV[pos])
  pos=pos+1
  for j=1,count do
@@ -25,7 +26,10 @@ for i=first,#KEYS,3 do
   pos=pos+4
   local former=redis.call('HGET',q,'d'..id)
   if former then redis.call('ZREM',due,former) end
+  if op~='push' then claimChanged=true end
   if op=='push' then
+   -- Replacing a job is not a pure append, even for a raw KV writer.
+   if former then claimChanged=true end
    local seq=redis.call('HINCRBY',q,'seq',1)
    redis.call('ZADD',z,seq,id)
    redis.call('HSET',q,'i'..id,data,'n'..id,at)
@@ -46,12 +50,13 @@ for i=first,#KEYS,3 do
   end
  end
  redis.call('HSET',q,'rev',rev)
+ if claimChanged then redis.call('HSET',q,'claimRev',rev) end
 end
 `
 
 var readJobs = rdb.NewScript(guard + `
 local z=KEYS[n+2]
-local out={1,redis.call('HGET',k,'rev') or '',redis.call('HGET',k,'seq') or '0',redis.call('ZCARD',z)}
+local out={1,redis.call('HGET',k,'rev') or '',redis.call('HGET',k,'seq') or '0',redis.call('ZCARD',z),redis.call('HGET',k,'claimRev') or ''}
 local id,after,limit,at=unpack(ARGV,pos,pos+3)
 local function add(id,seq)
  local ready=redis.call('HGET',k,'n'..id) or ''
@@ -113,6 +118,20 @@ type delta struct {
 	change int
 }
 
+// A point hit on an untouched ID does not depend on changes to other
+// jobs. Scans can depend on any staged change, including a removal.
+func (d *delta) affects(id string) bool {
+	if d == nil {
+		return false
+	}
+	for _, op := range d.ops {
+		if id == "" || op.id == id {
+			return true
+		}
+	}
+	return false
+}
+
 func (t *tx) delta(q string) *delta {
 	if d := t.queues[q]; d != nil {
 		return d
@@ -136,6 +155,7 @@ func (r *reader) list(c context.Context, f kv.Filter, d *delta) ([]port.Job, uin
 			}
 		}
 	}
+	previous, seen := r.versions[key]
 	data, err := r.read(c, readJobs, key, []string{key + ":order", key + ":ready"}, args...)
 	if err != nil {
 		return nil, 0, err
@@ -157,7 +177,7 @@ func (r *reader) list(c context.Context, f kv.Filter, d *delta) ([]port.Job, uin
 		v.Item = bytes.Clone(v.Item)
 		out = append(out, v)
 	}
-	for _, v := range data[2:] {
+	for _, v := range data[3:] {
 		values := v.([]any)
 		position, err := strconv.ParseUint(values[1].(string), 10, 64)
 		if err != nil {
@@ -182,6 +202,13 @@ func (r *reader) list(c context.Context, f kv.Filter, d *delta) ([]port.Job, uin
 				appendJob(j)
 			}
 		}
+	}
+	// The script validated the prior dependency before returning both
+	// versions in one snapshot. read installed rev. Keep it on any
+	// stronger observation, including staged writes and ready filtering.
+	if (!seen || previous.claimOnly) && !d.affects(f.ID) && f.ReadyAt.IsZero() &&
+		len(out) > 0 && (f.ID != "" || len(out) == f.Limit) {
+		r.versions[key] = observation{version: data[2].(string), claimOnly: true}
 	}
 	return out, uint64(count), nil
 }

@@ -99,6 +99,10 @@ func TestServiceOnly(t *testing.T) {
 			t.Errorf("unexpected response for %s", grant)
 		}
 	}
+	explicit := url.Values{"grant_type": {"client_credentials"}, "scope": {"read"}, "resource": {"orders"}}
+	if request("/token", "worker", explicit, 400)["error"] != "invalid_target" {
+		t.Fatal("accepted explicit non-URI default")
+	}
 	form := url.Values{"grant_type": {"client_credentials"}, "scope": {"write"}}
 	if request("/token", "", form, 401)["error"] != "invalid_client" {
 		t.Fatal("missing Basic authentication")

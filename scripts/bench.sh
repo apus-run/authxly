@@ -9,9 +9,18 @@ go version
 checked_bench() {
   "$@" | awk '{ print; fflush() } /--- FAIL:|^FAIL/ { failed=1 } END { exit failed }'
 }
-if [[ "${1:-}" == "--protocol" ]]; then
-  args=(-run '^$' -bench '^BenchmarkProtocol$' -benchmem -benchtime="${OPS:-200}x" -count="${COUNT:-3}" -cpu="${CPU:-1,4}" -ldflags=-s -p=2)
-  checked_bench go test -mod=readonly -timeout=10m "${args[@]}" ./scripts/testdata/protocol_bench_test.go
+bench=
+case "${1:-}" in
+  --protocol) bench=BenchmarkProtocol; ops=200; cpu=1,4 ;;
+  --contention) bench=BenchmarkContention; ops=10000; cpu=4,16,64 ;;
+  --cleanup) bench=BenchmarkCleanup; ops=1; cpu=4 ;;
+esac
+if [[ -n "${bench:-}" ]]; then
+  # BENCH_FILTER='sqlite/approve/B1$' selects a single contention scenario.
+  timeout=10m
+  if [[ "$bench" == BenchmarkContention ]]; then timeout=24h; fi
+  args=(-run '^$' -bench "^${bench}$/${BENCH_FILTER:-.}" -benchmem -benchtime="${OPS:-$ops}x" -count="${COUNT:-3}" -cpu="${CPU:-$cpu}" -ldflags=-s -p=2 -timeout="${TIMEOUT:-$timeout}")
+  checked_bench go test -mod=readonly "${args[@]}" ./scripts/testdata/{protocol,cleanup}_bench_test.go
   if [[ "${AUTHXLY_PG:-0}" == 1 ]]; then
     export GOROOT="$(go env GOROOT)"
     export PATH="$GOROOT/bin:$PATH"

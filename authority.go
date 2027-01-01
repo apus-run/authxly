@@ -3,13 +3,14 @@ package authxly
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/apus-run/authxly/internal/check"
 	"github.com/apus-run/authxly/internal/ledger"
 )
 
-// Config binds one issuer and audience to a dedicated store namespace.
+// Config binds one issuer and a default audience to a dedicated store namespace.
 // Leave Clients nil to use the local directory. Host services must support
 // concurrent use. New snapshots options but does not own the services.
 type Config struct {
@@ -24,6 +25,8 @@ type Config struct {
 	Tokens     Tokens
 	Claims     ClaimsSource
 	Keys       KeySet
+	// Resources adds absolute, fragment-free resource URIs for Fosite.
+	Resources []string
 }
 
 // Authority owns one validated configuration. It starts no goroutines.
@@ -35,6 +38,7 @@ type Authority struct {
 }
 
 func (c Config) snapshot() Config {
+	c.Resources = slices.Clone(c.Resources)
 	if c.Tokens.Refresh != nil {
 		r := *c.Tokens.Refresh
 		c.Tokens.Refresh = &r
@@ -67,6 +71,11 @@ func New(c Config) (*Authority, error) {
 		return nil, fmt.Errorf("authxly: nil Claims: %w", ErrInvalid)
 	case c.Keys != nil && check.Nil(c.Keys):
 		return nil, fmt.Errorf("authxly: nil Keys: %w", ErrInvalid)
+	}
+	for _, target := range c.Resources {
+		if !check.Resource(target) {
+			return nil, fmt.Errorf("authxly: invalid resource URI: %w", ErrInvalid)
+		}
 	}
 	admin.consents = c.Consents
 	admin.ledger.Registry = c.Clients

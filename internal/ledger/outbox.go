@@ -146,6 +146,9 @@ func (a Ledger) removeDead(ctx context.Context, id string, requeue bool) error {
 }
 
 type batch struct {
+	concurrency                       int
+	tripped                           bool           // stop claiming even if a sibling subsequently succeeds
+	schedule                          *queueSchedule // nil outside Worker.Run
 	policy                            *model.RetryPolicy
 	delivered, retried, dead, skipped int
 	failures                          []error

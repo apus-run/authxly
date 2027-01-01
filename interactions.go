@@ -18,7 +18,7 @@ const (
 	PromptConsent        = model.PromptConsent
 )
 
-// Prompt contains ID, Kind and ClientID. Consent adds Subject and Scopes.
+// Prompt contains ID, Kind, ClientID and Audience. Consent adds Subject and Scopes.
 // Force and MaxAge describe the required authentication. Use FormPrompt
 // when rendering the HTTP adapter's Action and CSRF fields.
 type Prompt = model.Prompt
@@ -39,5 +39,6 @@ type Interactions interface {
 func newInteractions(c Config) Interactions {
 	db := ledger.Ledger{Issuer: c.Issuer, Store: c.Store, Registry: c.Clients}
 	svc := interaction.NewService(db, c.Audience, c.Policy, c.Status, c.Consents, c.Tokens.Refresh)
+	svc.Resources = c.Resources
 	return &svc
 }

@@ -145,8 +145,8 @@ func (l Ledger) DeliverLogoutJobs(c context.Context, limit int, notify model.Not
 }
 
 func (l Ledger) notifyBatch(ctx context.Context, limit int, b *batch, notify model.NotifyLogout) (model.LogoutDeliveryReport, error) {
-	_, err := l.drainWork(ctx, workNotifications, limit, b, func(c context.Context, w workItem) error {
-		return notify(c, *w.LogoutJob)
+	_, err := l.drainWork(ctx, workNotifications, limit, b, func(c context.Context, w workItem) deliveryResult {
+		return deliveryResult{failure: notify(c, *w.LogoutJob)}
 	})
 	return model.LogoutDeliveryReport{Delivered: b.delivered, Skipped: b.skipped, Failed: b.retried}, err
 }

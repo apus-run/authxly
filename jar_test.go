@@ -8,13 +8,14 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
 	ax "github.com/apus-run/authxly"
 )
 
-func signTestJAR(t *testing.T, priv *ecdsa.PrivateKey, typ, alg, kid string, claims map[string]any) string {
+func signTestJAR(t *testing.T, priv *ecdsa.PrivateKey, typ, alg, kid string, claims any) string {
 	t.Helper()
 	hdr := map[string]any{"alg": alg}
 	if typ != "" {
@@ -79,6 +80,14 @@ func TestVerifyRequestObjectJAR(t *testing.T) {
 		} else if err != nil || got.Get("max_age") != tc.want {
 			t.Errorf("max_age %#v: %v %v", tc.age, got, err)
 		}
+	}
+
+	// JSON object decoding must not silently choose one of two targets,
+	// even if both strings are individually valid absolute URIs.
+	duplicate := json.RawMessage(fmt.Sprintf(`{"iss":"web-1","aud":%q,"exp":%d,"resource":"urn:a","resource":"urn:b"}`, issuer, now.Add(time.Minute).Unix()))
+	raw := signTestJAR(t, priv, "oauth-authz-req+jwt", ax.AlgES256, "client-k1", duplicate)
+	if _, err := ax.VerifyRequestObject(ax.JARVerifyInput{RequestObject: raw, ClientID: "web-1", Issuer: issuer, Keys: keys, Now: now}); !errors.Is(err, ax.ErrDenied) {
+		t.Fatalf("duplicate resource: %v", err)
 	}
 
 	validJWT := signTestJAR(t, priv, "oauth-authz-req+jwt", ax.AlgES256, "client-k1", map[string]any{

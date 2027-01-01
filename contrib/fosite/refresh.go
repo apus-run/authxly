@@ -24,6 +24,9 @@ func (c providerConfig) rotateRefresh(w http.ResponseWriter, r *http.Request, db
 		return
 	}
 	for k, vals := range v {
+		if k == "resource" {
+			continue
+		}
 		if len(vals) != 1 || (k != "grant_type" && k != "refresh_token" && k != "scope" && (!entry.Public || k != "client_id")) {
 			reject(400, "invalid_request")
 			return
@@ -44,7 +47,7 @@ func (c providerConfig) rotateRefresh(w http.ResponseWriter, r *http.Request, db
 		reject(400, "invalid_grant")
 		return
 	}
-	if !rg.MatchesClient(entry) || rg.Audience != c.Audience {
+	if !rg.MatchesClient(entry) {
 		reject(400, "invalid_grant")
 		return
 	}
@@ -76,6 +79,10 @@ func (c providerConfig) rotateRefresh(w http.ResponseWriter, r *http.Request, db
 			reject(400, "invalid_scope")
 			return
 		}
+	}
+	if _, err := c.target(v, entry, rg.Audience); err != nil {
+		reject(400, "invalid_target")
+		return
 	}
 	if err := h.BoundRefresh(r.Context(), string(rg.SessionRef), access, rg.OfflineSurvivesLogout); err != nil {
 		rejectGrant(w, err, "invalid_grant")

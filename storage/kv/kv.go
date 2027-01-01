@@ -66,7 +66,7 @@ func (s *Store) View(ctx context.Context, fn func(ax.Reader) error) error {
 	if fn == nil || ctx == nil {
 		return ax.ErrInvalid
 	}
-	return s.backend.View(ctx, "", func(r Reader) error { return fn(records{r}) })
+	return s.backend.View(ctx, "", func(r Reader) error { return fn(records{r, namespaceOf(s.backend)}) })
 }
 
 func (s *Store) Update(ctx context.Context, fn func(ax.Tx) error) error {
@@ -74,7 +74,7 @@ func (s *Store) Update(ctx context.Context, fn func(ax.Tx) error) error {
 		return ax.ErrInvalid
 	}
 	return s.backend.Update(ctx, "", func(t Tx) error {
-		m := &mutation{records: records{t}, tx: t, ctx: ctx}
+		m := &mutation{records: records{t, namespaceOf(s.backend)}, tx: t, ctx: ctx}
 		defer func() { m.grant, m.token, m.ctx = nil, nil, nil }()
 		return fn(m)
 	})
@@ -84,7 +84,10 @@ func (s *Store) DeleteExpired(ctx context.Context, before time.Time, limit int) 
 	return sweep(ctx, s.backend, before, limit)
 }
 
-type records struct{ raw Reader }
+type records struct {
+	raw Reader
+	ns  string
+}
 type mutation struct {
 	records
 	tx  Tx

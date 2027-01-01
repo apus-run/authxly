@@ -22,6 +22,8 @@ func (c providerConfig) validateRegistration(client ax.Client, q url.Values, ref
 	}
 	for k, values := range q {
 		switch k {
+		case "resource":
+			continue
 		case "client_id", "redirect_uri", "scope", "state", "code_challenge", "code_challenge_method", "response_type", "nonce", "prompt", "max_age":
 		default:
 			return ax.ErrDenied
@@ -44,7 +46,11 @@ func (c providerConfig) validateRegistration(client ax.Client, q url.Values, ref
 		return ax.ErrDenied
 	}
 	scopes := strings.Split(q.Get("scope"), " ")
-	if !client.Allows(ax.GrantTypeAuthorizationCode, c.Audience, scopes) {
+	target, err := c.target(q, client, "")
+	if err != nil {
+		return err
+	}
+	if !client.Allows(ax.GrantTypeAuthorizationCode, target, scopes) {
 		return ax.ErrDenied
 	}
 	if slices.Contains(scopes, "offline_access") && (refresh == nil || !slices.Contains(client.GrantTypes, ax.GrantTypeRefreshToken)) {
