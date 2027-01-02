@@ -1,0 +1,16 @@
+# macOS
+.DS_Store
+
+# Go build/test artifacts
+*.test
+*.out
+coverage.*
+/bin/
+
+# Python
+__pycache__/
+*.py[cod]
+
+# Local env
+.env
+.env.local

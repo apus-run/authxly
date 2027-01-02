@@ -1,0 +1,14 @@
+go 1.27.5
+
+use (
+	.
+	./contrib/authnly
+	./contrib/authzly
+	./contrib/fosite
+	./contrib/oidcclient
+	./contrib/zitadel
+	./examples
+	./internal/providercheck
+	./storage/db
+	./storage/rdb
+)
