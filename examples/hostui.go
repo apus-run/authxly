@@ -1,0 +1,108 @@
+package consumer
+
+import (
+	"html/template"
+	"net/http"
+
+	galadb "github.com/apus-run/gala/components/db"
+
+	ax "github.com/apus-run/authxly"
+	opimpl "github.com/apus-run/authxly/contrib/fosite"
+	dbstore "github.com/apus-run/authxly/storage/db"
+	"github.com/apus-run/authxly/storage/kv"
+)
+
+var (
+	consentPage = template.Must(template.New("consent").Parse(`<!doctype html>
+<html lang="zh-CN"><body>
+<h1>授权确认</h1>
+<p>当前账号：{{.Subject}}</p>
+<p>应用标识：{{.ClientID}}</p>
+<form method="post" action="{{.Action}}">
+{{range .Scopes}}
+{{if eq . "openid"}}<input type="hidden" name="scope" value="openid">openid（必需）
+{{else if eq . "offline_access"}}<label><input type="checkbox" name="offline" value="yes">允许离线访问</label>
+{{else}}<label><input type="checkbox" name="scope" value="{{.}}">{{.}}</label>{{end}}
+{{end}}
+<input type="hidden" name="id" value="{{.ID}}">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<button type="submit" name="decision" value="approve">同意授权</button>
+<button type="submit" name="decision" value="deny">拒绝</button>
+</form>
+</body></html>`))
+
+	loginPage = template.Must(template.New("login").Parse(`<!doctype html>
+<html lang="zh-CN"><body>
+<h1>{{if .Force}}请重新验证身份{{else}}统一身份登录{{end}}</h1>
+<p>应用标识：{{.ClientID}}</p>
+<form method="post" action="/login">
+<input type="hidden" name="id" value="{{.ID}}">
+<button type="submit">前往登录</button>
+</form>
+<form method="post" action="{{.Action}}">
+<input type="hidden" name="id" value="{{.ID}}">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<button name="decision" value="resume">登录完成，继续授权</button>
+</form>
+</body></html>`))
+
+	logoutPage = template.Must(template.New("logout").Parse(`<!doctype html>
+<html lang="zh-CN"><body>
+<h1>退出当前登录会话</h1>
+<p>当前账号：{{.Subject}}{{if .ClientID}} · 发起应用：{{.ClientID}}{{end}}</p>
+<p>退出将撤销当前会话关联的授权，不保证清除其他应用本地会话。</p>
+<form method="post" action="{{.Action}}">
+<input type="hidden" name="id" value="{{.ID}}">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<button type="submit" name="decision" value="confirm">确认退出</button>
+<button type="submit" name="decision" value="cancel">取消</button>
+</form>
+</body></html>`))
+)
+
+func setSafeHTMLHeaders(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; form-action 'self'")
+}
+
+// InteractionUI is shared by both providers. The host authenticates at /login
+// with its own CSRF protection and returns to /interaction?id=… after login.
+var InteractionUI = ax.FormUI("/interaction", func(w http.ResponseWriter, _ *http.Request, p ax.FormPrompt) {
+	renderPrompt(w, p)
+})
+
+func renderPrompt(w http.ResponseWriter, p ax.FormPrompt) {
+	setSafeHTMLHeaders(w)
+	if p.Kind == ax.PromptConsent {
+		_ = consentPage.Execute(w, p)
+		return
+	}
+	w.WriteHeader(http.StatusUnauthorized)
+	_ = loginPage.Execute(w, p)
+}
+
+// RenderLogout writes a hardened HTML logout confirmation page with explicit confirm and cancel controls.
+func RenderLogout(w http.ResponseWriter, _ *http.Request, v ax.LogoutConfirmation) {
+	setSafeHTMLHeaders(w)
+	_ = logoutPage.Execute(w, v)
+}
+
+// MountFull demonstrates full host assembly with ReadProfile, SSO login/reauth, and RP-Initiated logout UI.
+func MountFull(mux *http.ServeMux, provider galadb.Provider, config ax.Config, c opimpl.Config) error {
+	db, err := dbstore.New(provider)
+	if err != nil {
+		return err
+	}
+	config.Store = kv.Namespace(db, config.Issuer)
+	a, err := ax.New(config)
+	if err != nil {
+		return err
+	}
+	c.Browser.UI = InteractionUI
+	c.Browser.Logout = RenderLogout
+	return Mount(mux, a, c)
+}

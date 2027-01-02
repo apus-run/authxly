@@ -1,0 +1,8 @@
+github.com/apus-run/authnly v0.2.1 h1:nELw4q+p3HmPGQ8eaa6Unkc2mlTafrXawTHvJxlH1VQ=
+github.com/apus-run/authnly v0.2.1/go.mod h1:+xOYaLolSrMVGXtK9Qg76/6UAaMPTHnv7lf0FdOOPsI=
+github.com/apus-run/authxly v1.0.0 h1:VtBdpPWcuvc7qYT0k2hvnAVE2Ha1Xpy6ww9GZgKNYsE=
+github.com/apus-run/authxly v1.0.0/go.mod h1:2ULcSkfiBGq8DYd5IW0Jjo1/PWBidQT+9mAl9C2c3KE=
+github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
+github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
+go.yaml.in/yaml/v3 v3.0.6 h1:zcDfvjXEqTQmpjniUBLc91xYJMB2c4QOFxEF/LCEckM=
+go.yaml.in/yaml/v3 v3.0.6/go.mod h1:HVTZu1O7/Vkt2N+BFy8Zza+lnLsABggaTM2ZpNIGuKg=
