@@ -12,7 +12,47 @@
 
 补丁版沿用 v1.2.0 的公开接口、配置和持久化格式。换发排队与内存发布锁只在本进程内生效。升级或回退前停写，等待队列中的请求、发布者和 Worker 退出，先核对未确认的提交。按原顺序恢复分区和加密包装，核对检查点、撤销、租约、回执和资源配置后再开放写入。内存存储不提供跨进程持久化。
 
-在下节命令中增加 `--patch-source /path/to/v1.2.0`，可使用四份本地历史源码在同一 SQLite 数据库上演练 v1.2.0 → v1.2.1 → v1.2.0 → v1.2.1。省略该选项只覆盖原有的索引和资源兼容性演练。
+使用下方四份源码在同一 SQLite 数据库上演练 v1.2.0 → v1.2.1 → v1.2.0 → v1.2.1。省略 `--patch-source` 时只覆盖原有的索引和资源兼容性演练。
+
+## 历史源码快照
+
+三个 `baseline/*` 分支分别从迁移演练归档创建，每个分支只有一个独立根提交。已从远端重新检出并按原归档的 `SHA256SUMS` 校验，849 个文件全部一致。以下四份源码已通过 `--index-migration` 的 SQLite 升级、回退和再次升级演练。它们保留候选版 Go 源码、模块与工作区清单、版本说明和许可。快照没有正式版本标签，也不包含完整的开发历史或主线工具。请从主线运行演练和压测脚本，把这些目录作为输入。复测时固定到表中的提交，不要以 `main` 上的合并改造结果代替中间版本。
+
+| 候选版 | 远端分支或主线提交 | 固定提交 | 文件数 | 参数与用途 |
+|---|---|---|---:|---|
+| v1.0.1 | [baseline/v1.0.1](https://github.com/apus-run/authxly/tree/baseline/v1.0.1) | `36294b051597c9e20e7a650ad3adb2f1c9d060a1` | 279 | `--previous-source`，保留链表读写 |
+| v1.0.2 | [baseline/v1.0.2](https://github.com/apus-run/authxly/tree/baseline/v1.0.2) | `58360066711277cf66f63c396ba4380b32e164a0` | 284 | `--bridge-source`，链表写入、双格式读取与清理，含 64 位游标和 SQL 范围修复。也是 R6、A26 的历史对照 |
+| v1.1.0 | [baseline/v1.1.0](https://github.com/apus-run/authxly/tree/baseline/v1.1.0) | `6e2483b129fbd60d8f4e6f7feab403c2b3989757` | 286 | `--index-source`，队列索引写入，含游标、Redis 点查与 Worker 错误处理修复 |
+| v1.2.0 | [main 历史提交](https://github.com/apus-run/authxly/commit/e23074630411935895c410f254c030a3278a5250) | `e23074630411935895c410f254c030a3278a5250` | — | `--patch-source`，资源授权、补丁回退与 v1.2.1 性能对照 |
+
+从官方仓库完整克隆的主线根目录执行以下命令。已克隆单个分支时，显式抓取下列分支。浅克隆要先补齐主线历史。脚本依赖 Git 跟踪的文件、历史标签、v1.0.0 模块及已缓存的外部 Go 依赖。请保留各工作树的 Git 元数据。
+
+```sh
+git fetch --tags origin 'refs/heads/baseline/*:refs/remotes/origin/baseline/*'
+src=$(mktemp -d)
+git worktree add --detach "$src/v1.0.1" 36294b051597c9e20e7a650ad3adb2f1c9d060a1
+git worktree add --detach "$src/v1.0.2" 58360066711277cf66f63c396ba4380b32e164a0
+git worktree add --detach "$src/v1.1.0" 6e2483b129fbd60d8f4e6f7feab403c2b3989757
+git worktree add --detach "$src/v1.2.0" e23074630411935895c410f254c030a3278a5250
+```
+
+在同一终端运行 [SQLite 独立宿主演练](../scripts/check_consumer.py)。将 `--index-migration` 换成 `--preview` 可同时检查独立安装和历史升级。
+
+```sh
+python3 -B scripts/check_consumer.py --index-migration \
+  --previous-source "$src/v1.0.1" --bridge-source "$src/v1.0.2" \
+  --index-source "$src/v1.1.0" --patch-source "$src/v1.2.0"
+```
+
+演练和压测结束后，在同一终端执行以下命令移除本次创建的工作树。若目录内有改动，先检查和保存改动。
+
+```sh
+for v in v1.0.1 v1.0.2 v1.1.0 v1.2.0
+do
+  git worktree remove "${src:?}/$v"
+done
+rmdir "$src"
+```
 
 ## v1.2.0 候选版
 
@@ -23,15 +63,9 @@
 3. 回退前停止新建非默认授权，盘点 PAR、在途登录和同意、设备码、授权码、刷新族及未过期访问令牌。先在新版本撤销须立即失效的授权并向相应资源服务核对内省结果。停止写入和 Worker，交接当前分区、租约、检查点和回执。
 4. 回到 v1.1.0 后验证默认流程。非默认交互和设备确认无法继续，换码及刷新被拒绝，通知客户端重新授权。未撤销的访问令牌仍可能可用。保留最新撤销状态，禁止用旧备份覆盖当前分区。首次写入队列索引后的最低版本限制继续生效。
 
-[SQLite 跨版本演练](../scripts/testdata/migration/resource_test.go)在同一数据库上使用分离的宿主进程。它先签发默认令牌，再启用非默认资源，随后回退、重新升级并核对授权及撤销。演练只在短期凭据仍有效时复用它们。发布前用三个独立的 Git 源码快照复跑，已缓存对应正式版时可省略相应参数。`--preview` 与 `--index-migration` 都要求三个中间版本齐全。脚本核对每个本地快照的 CHANGELOG 首个版本，缺失版本或传错目录会中止演练。
+[SQLite 跨版本演练](../scripts/testdata/migration/resource_test.go)在同一数据库上使用分离的宿主进程。它先签发默认令牌，再启用非默认资源，随后回退、重新升级并核对授权及撤销。演练只在短期凭据仍有效时复用它们。按[历史源码快照](#历史源码快照)准备三个中间版本，已缓存对应正式版时可省略相应参数。脚本核对各目录 CHANGELOG 的首个版本，缺失版本或传错目录会中止演练。
 
-```sh
-python3 scripts/check_consumer.py --index-migration \
-  --previous-source /path/to/v1.0.1 --bridge-source /path/to/v1.0.2 \
-  --index-source /path/to/v1.1.0
-```
-
-将 `--index-migration` 换成 `--preview` 可同时检查独立安装和历史升级。正式发布前，Fosite 清单仍固定到旧版根模块。直接开发使用仓库的 go.work。默认 `./verify.sh` 在临时模块代理中验证依赖新版根模块的适配器，不改项目清单。
+正式发布前，Fosite 清单仍固定到旧版根模块。直接开发使用仓库的 go.work。默认 `./verify.sh` 在临时模块代理中验证依赖新版根模块的适配器，不改项目清单。
 
 ## v1.1.0 候选版
 
@@ -65,13 +99,7 @@ SELECT q FROM authxly_kv_jobs UNION SELECT q FROM authxly_kv_order
 
 **首次写入新索引后**　按分区持久记录最低可用版本 v1.0.2，即使队列已清空也不得继续降级。保留最新分区，核对检查点、撤销状态、过期租约和业务结果。此时保留队列属于系统数据，不能再按首次切换流程迁走。
 
-**本地演练**　[独立宿主检查](../scripts/check_consumer.py)使用临时文件代理和 SQLite 数据库。v1.0.0 源码标签、模块及外部依赖需已缓存。以下命令使用三个独立的源码目录，未指定的版本会从模块缓存读取。v1.0.1、v1.0.2、v1.1.0 缺少任一版本都会终止演练。
-
-```sh
-python3 scripts/check_consumer.py --index-migration \
-  --previous-source /path/to/v1.0.1 --bridge-source /path/to/v1.0.2 \
-  --index-source /path/to/v1.1.0
-```
+**本地演练**　按[历史源码快照](#历史源码快照)准备目录并运行独立宿主检查。演练使用临时文件代理和 SQLite 数据库。v1.0.1、v1.0.2、v1.1.0 缺少任一版本都会中止演练。
 
 [演练用例](../scripts/testdata/migration/index_test.go)检查只读试运行、恢复写入、回退、再次升级和重启清理。v1.1.0 实际写入新索引，v1.0.2 接手后新增旧链表授权并清理两种格式。覆盖默认分区、嵌套分区和不同加密包装顺序。演练先由 v1.0.1 推进检查点并领取任务，再退回 v1.0.0 核对。首次写入新索引后，跨 v1.1.0 和 v1.0.2 传递分页游标及有效租约，核对旧检查点和失效租约被拒绝、撤销和回执仍有效。全量 `--preview` 还会验证早期版本到 v1.0.2 的迁移和回退。早期模块缓存缺失时，预演从本地对应模块的历史 Git 标签生成临时文件代理，保留当时的 go.mod。该过程不会向全局模块缓存写入模拟版本，正式版检查仍使用实际发布的模块。
 

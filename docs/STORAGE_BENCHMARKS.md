@@ -20,7 +20,7 @@
 
 ### 接续顺序
 
-1. 用 `git worktree add --detach /tmp/authxly-v120 e230746` 检出对照。对两份源码用当前 [build_contention.py](../scripts/build_contention.py) 构建，例如 `python3 -B scripts/build_contention.py --special /tmp/authxly-v120 /tmp/before` 和 `python3 -B scripts/build_contention.py --special . /tmp/after`。容器内执行时另加 `--linux`。只用可丢弃的数据库与 Redis 实例。原有临时容器已停止，需新建。
+1. 按[历史源码快照](API_FREEZE.md#历史源码快照)检出工作树，保留同一终端的 `$src`。v1.2.1 只与 `$src/v1.2.0` 配对。用 `OUT=$(mktemp -d)` 创建输出目录，分别运行 `python3 -B scripts/build_contention.py --special "$src/v1.2.0" "$OUT/before"` 和 `python3 -B scripts/build_contention.py --special . "$OUT/after"`。容器内执行时另加 `--linux`。只用可丢弃的数据库与 Redis 实例。原有临时容器已停止，需新建。
 2. 按 [report_special.py](../scripts/report_special.py) 的 `batches()` 清单对照已完成批次。默认参数为 `-test.run='^$' -test.benchtime=10000x -test.cpu=4,16,64 -test.count=1 -test.benchmem -test.timeout=24h`。用 `-test.bench` 筛选单后端、操作和负载。B7 使用 `BenchmarkContention` 换发 B2、B3、两种 B4，临时构建设置 `AX_SLOTS=0/1/2/4/8` 中的单个值，0 表示不限。混合与故障分别用 `BenchmarkMixed`、`BenchmarkAdmissionFaults`。B5、B6 关闭组设置 `AX_BENCH_EVENTS=off`。B8 用 `BenchmarkBacklog` 和空库 B0、B1，增加 1 并发。仅 S1 使用对照内存实现配候选门控，仅 M1 使用候选加 `AX_SLOTS=0`。B9、B10 分别用 `BenchmarkTopology` 和 `BenchmarkLifecycle`。独立剖面不纳入统计。环境或探针变化影响可比性时重跑对应配对组。
 3. 全部专项齐备后用 `python3 -B scripts/report_special.py 完整归档.txt` 校验。当前部分归档应被全量校验拒绝。固定策略后再独立运行两版 B0～B4 六后端矩阵共 1,080 组，执行 `python3 -B scripts/report_contention.py --v121 before.txt after.txt`。按 [Spec 第 8.4 节](../tasks/spec-authxly-v1x.md#84-v121v130-验收矩阵)逐项判定，未达标路径保留原实现。最后更新验收记录。
 
@@ -116,18 +116,22 @@ python3 -B scripts/report_contention.py --r6 \
 cmp /tmp/authxly-r6.csv docs/benchmarks/v1.2.0-r6-comparison.csv
 ```
 
-复跑时将 `BASE` 指向 v1.0.2 的 Git 工作区，`OUT` 指向新目录。下面展示单批命令。网络后端在对应隔离容器内执行 Linux 版。PostgreSQL 设置 `AX_TEST=temporary` 和 PG 连接环境变量，其他后端不设置 `AX_TEST`，按需提供 `AUTHXLY_MYSQL_DSN`、`AUTHXLY_REDIS` 或 `AUTHXLY_REDIS_CLUSTER`。每批使用独立测试库或空的专用实例。归档按版本拼接各批输出，每批前加一行 `# 后端_操作_版本_轮次.txt`，版本为 before 或 after。
+复跑 R6 时从[历史源码快照](API_FREEZE.md#历史源码快照)获取 v1.0.2（`baseline/v1.0.2`，`5836006`）与 v1.2.0（`e230746`）。以下示例使用同一份主线探针构建两版并运行单批测试。网络后端在对应隔离容器内执行 Linux 版。PostgreSQL 设置 `AX_TEST=temporary` 和 PG 连接环境变量，其他后端不设置 `AX_TEST`，按需提供 `AUTHXLY_MYSQL_DSN`、`AUTHXLY_REDIS` 或 `AUTHXLY_REDIS_CLUSTER`。每批使用独立测试库或空的专用实例。归档按版本拼接各批输出，每批前加一行 `# 后端_操作_版本_轮次.txt`，版本为 before 或 after。
 
 ```sh
+BASE="$src/v1.0.2"
+OUT=$(mktemp -d)
 python3 -B scripts/build_contention.py "$BASE" "$OUT/before"
-python3 -B scripts/build_contention.py . "$OUT/after"
+python3 -B scripts/build_contention.py "$src/v1.2.0" "$OUT/after"
 python3 -B scripts/build_contention.py --linux "$BASE" "$OUT/before.linux"
-python3 -B scripts/build_contention.py --linux . "$OUT/after.linux"
+python3 -B scripts/build_contention.py --linux "$src/v1.2.0" "$OUT/after.linux"
 db=memory op=exchange version=after round=1
 "$OUT/$version" -test.run='^$' -test.bench="^BenchmarkContention$/^${db}$/^${op}$" \
   -test.benchmem -test.benchtime=10000x -test.count=1 -test.cpu=4,16,64 -test.timeout=24h \
   > "$OUT/${db}_${op}_${version}_${round}.txt" 2>&1
 ```
+
+**v1.0.2 的探针边界**　当前主线的普通构建可运行 v1.0.2 的 `BenchmarkContention`。在这个快照上使用 `--special` 或 `--diagnostics` 时，`scripts/contention_probe.py` 在旧版 `storage/db/queue.go` 找不到 `seen[op.job.Queue] = true`，构建会中止。复跑 R6 使用上面的普通构建。A26 的 B1 吞吐和 B/op 对照应给三版使用相同的普通探针。若需要在旧版采集专项诊断，先在主线适配并校验探针，保留快照原样。专项缺测不得按零值计入验收。
 
 ### 真实数据库集成
 

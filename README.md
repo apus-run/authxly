@@ -142,7 +142,10 @@ for {
 ./verify.sh --root-only
 ./verify.sh --workspace
 python3 scripts/check_api.py
-python3 scripts/check_consumer.py --preview
+# 按 docs/API_FREEZE.md 的“历史源码快照”一节准备 $src 后执行
+python3 -B scripts/check_consumer.py --preview \
+  --previous-source "${src:?}/v1.0.1" --bridge-source "$src/v1.0.2" \
+  --index-source "$src/v1.1.0" --patch-source "$src/v1.2.0"
 
 # 在已发布的候选版标签目录中执行以下两条命令
 GOPROXY=direct python3 scripts/check_consumer.py --candidate
@@ -152,4 +155,4 @@ GOPROXY=direct python3 scripts/check_consumer.py --migration
 - v0.10.2 调整了[内省时间校验](docs/SPEC.md#53-内省与撤销)和 Fosite 的间接依赖。详见[性能对照](docs/STORAGE_BENCHMARKS.md)、[依赖检查](docs/DEPENDENCIES.md)和[长测与故障恢复记录](docs/STABILITY.md)。
 - [协议规格](docs/SPEC.md)说明路由、交互、存储和恢复契约。[轻量接入决策](tasks/spec-authxly-kiss.md)记录参考项目与取舍。
 - [发布与验收记录](docs/RELEASE_CANDIDATE.md)列出测试证据、复跑条件、[正式版本](docs/RELEASE_CANDIDATE.md#53-正式版本安装验收)和已知限制。
-- [公开 API 快照](PUBLIC-API.txt)覆盖八个模块的十五个公开包。迁移演练需要完整历史标签。开发时可用 `python3 scripts/check_consumer.py --preview` 预演，未缓存的中间版本须[提供对应的源码快照](docs/API_FREEZE.md#v120-候选版)。版本变更见 [CHANGELOG](CHANGELOG.md)。
+- [公开 API 快照](PUBLIC-API.txt)覆盖八个模块的十五个公开包。迁移演练需要历史标签及候选版源码。按[历史源码快照](docs/API_FREEZE.md#历史源码快照)获取三个 `baseline/*` 分支和 v1.2.0 对照，运行 `--index-migration` 或 `--preview`。后续改造见 [AI 交接提示词](tasks/Authxly-AI-handoff.md)。版本变更见 [CHANGELOG](CHANGELOG.md)。
